@@ -160,6 +160,9 @@ class GenerationJob:
     guidance: float | None = None
     negative_prompt: str | None = None
     image_path: Path | None = None
+    #: Instruction-edit references. Kept separate from image_path because img2img
+    #: has exactly one starting image and different denoising semantics.
+    image_paths: tuple[Path, ...] = ()
     image_strength: float | None = None
     #: True when `steps` comes from the model's sampler preset rather than from
     #: the request. Only then may the step count be left out of the call, which is
@@ -661,9 +664,11 @@ class ModelEngine:
             kwargs["negative_prompt"] = job.negative_prompt
 
         if job.kind == "edit":
-            # Instruction editing: the reference images are conditioning
-            # tokens, not a noised starting latent.
-            kwargs["image_paths"] = [str(job.image_path)] if job.image_path else []
+            # Instruction editing: references are conditioning tokens, not a
+            # noised starting latent. image_path remains a compatibility input
+            # for callers that can only supply one file.
+            references = job.image_paths or ((job.image_path,) if job.image_path else ())
+            kwargs["image_paths"] = [str(path) for path in references]
         elif job.image_path is not None:
             kwargs["image_path"] = str(job.image_path)
             kwargs["image_strength"] = job.image_strength
@@ -690,6 +695,19 @@ class ModelEngine:
     def _ensure_model(self, spec: ModelSpec, kind: str) -> Any:
         target = (spec.key, kind)
         if self._loaded == target and self._model is not None:
+            return self._model
+
+        if (
+            self._loaded is not None
+            and self._model is not None
+            and self._loaded[0] == spec.key
+            and spec.edit is not None
+            and spec.edit.shares_weights
+            and spec.edit.family == spec.family
+            and {self._loaded[1], kind} == {"txt2img", "edit"}
+        ):
+            self._loaded = target
+            self._snapshot.kind = kind
             return self._model
 
         if self._model is not None:

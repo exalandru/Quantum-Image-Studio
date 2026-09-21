@@ -251,7 +251,7 @@ def build_v1_router(admission: Admission, auth: params.Depends) -> APIRouter:
     async def edit_images(
         request: Request,
         prompt: Annotated[str, Form()],
-        image: Annotated[UploadFile, File()],
+        image: Annotated[list[UploadFile], File()],
         mask: Annotated[UploadFile | None, File()] = None,
         model: Annotated[str | None, Form()] = None,
         n: Annotated[int, Form()] = 1,
@@ -300,17 +300,27 @@ def build_v1_router(admission: Admission, auth: params.Depends) -> APIRouter:
                 code="unsupported_parameter",
             )
 
+        max_images = spec.edit.max_images if kind == "edit" and spec.edit is not None else 1
+        if len(image) > max_images:
+            raise APIError(
+                f"Model '{spec.key}' accepts at most {max_images} reference image(s).",
+                param="image",
+                code="unsupported_parameter",
+            )
+
         width, height = admission.resolve_size(spec, size)
         steps_val = steps or spec.default_steps
         steps_from_preset = steps is None and spec.preset is not None
         seeds = admission.seeds_for(seed, n)
 
-        in_file = (
+        in_files = [
             admission.scratch_dir
-            / f"in_{uuid.uuid4().hex}{Path(image.filename or '').suffix or '.png'}"
-        )
-        await _save_upload(image, in_file, settings.server.max_upload_mb)
+            / f"in_{uuid.uuid4().hex}{Path(upload.filename or '').suffix or '.png'}"
+            for upload in image
+        ]
         try:
+            for upload, in_file in zip(image, in_files, strict=True):
+                await _save_upload(upload, in_file, settings.server.max_upload_mb)
             images = await admission.run_jobs(
                 spec,
                 kind="edit" if kind == "edit" else "txt2img",
@@ -321,12 +331,14 @@ def build_v1_router(admission: Admission, auth: params.Depends) -> APIRouter:
                 seeds=seeds,
                 guidance=guidance,
                 negative_prompt=negative_prompt,
-                image_path=in_file,
+                image_path=in_files[0] if kind == "img2img" else None,
+                image_paths=tuple(in_files) if kind == "edit" else (),
                 image_strength=image_strength,
                 steps_from_preset=steps_from_preset,
             )
         finally:
-            in_file.unlink(missing_ok=True)
+            for in_file in in_files:
+                in_file.unlink(missing_ok=True)
 
         if fmt == "raw":
             return Response(content=images[0], media_type="image/png")

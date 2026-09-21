@@ -310,6 +310,20 @@ def test_png_is_produced_in_memory(loaded):
     assert Image.open(io.BytesIO(data)).format == "PNG"
 
 
+def test_edit_forwards_every_reference_image():
+    eng = ModelEngine(progress_log_every=0)
+    edit_job = job(
+        "qwen-image-2.1",
+        kind="edit",
+        image_paths=("/tmp/one.png", "/tmp/two.png"),
+    )
+
+    kwargs = eng._generate_kwargs(edit_job)
+
+    assert kwargs["image_paths"] == ["/tmp/one.png", "/tmp/two.png"]
+    assert "image_path" not in kwargs
+
+
 def test_arguments_passed_to_mflux(loaded):
     """Checks the per-family wiring: negative_prompt and guidance are only
     forwarded when the model accepts them."""

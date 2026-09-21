@@ -26,7 +26,13 @@ def test_status_lists_the_whole_catalogue_disabled_models_included(monkeypatch, 
     monkeypatch.setenv("QDS_SERVER_CONFIG", str(config))
     rows = {row["key"]: row for row in cache_status()}
 
-    assert len(rows) == 17
+    # Derived from the catalogue, not a literal: the property under test is
+    # "every entry is listed", and a hardcoded count only goes stale when a
+    # model is added — failing loudly in an unrelated test instead of here.
+    from qds.registry import BASE_SPECS
+
+    assert set(rows) == {spec.key for spec in BASE_SPECS}
+    assert "qwen-image-2.1" in rows
     assert rows["ideogram-4"]["enabled"] is False
     assert rows["z-image-turbo"]["enabled"] is True
 
@@ -239,3 +245,68 @@ def test_fetch_reports_a_failed_upscaler_rather_than_claiming_success(monkeypatc
 
 def test_an_unknown_key_names_the_upscalers_too():
     assert fetch_module.fetch("no-such-thing") == 2
+
+
+# ── What a 401 actually means ──────────────────────────────────────────────
+#
+# `huggingface_hub` raises `RepositoryNotFoundError` for *every* 401, so a
+# stale token reached the user as "the repository or file was not found" and
+# sent two people looking for a wrong URL. The status code and the server's own
+# message are the evidence; the repo id was never in doubt.
+
+
+def _repo_not_found(status: int, body: str):
+    """A `RepositoryNotFoundError` as the hub raises it, with a real httpx response.
+
+    A hand-rolled stub would let the production code read an attribute the real
+    exception does not carry, so the witness uses the genuine types.
+    """
+    import httpx
+    from huggingface_hub.errors import RepositoryNotFoundError
+
+    response = httpx.Response(
+        status_code=status,
+        content=body.encode(),
+        headers={"content-type": "application/json"},
+        request=httpx.Request("GET", "https://huggingface.co/api/models/Qwen/Qwen-Image-2.1"),
+    )
+    return RepositoryNotFoundError(f"{status} Client Error. {body}", response=response)
+
+
+def _no_response_error():
+    """The same class, built without a usable response — the defensive path."""
+    from huggingface_hub.errors import RepositoryNotFoundError
+
+    return RepositoryNotFoundError.__new__(RepositoryNotFoundError, "no response attached")
+
+
+def test_an_expired_token_says_so_rather_than_not_found():
+    reason = fetch_module._known_reason(
+        _repo_not_found(401, '{"error":"OAuth token has expired: \\"exp\\" claim timestamp check failed"}')
+    )
+    assert reason is not None
+    assert "expired" in reason.lower()
+    assert "Models tab" in reason
+    # The defect: a credential problem described as a missing repository.
+    assert "not found" not in reason.lower()
+
+
+def test_a_401_without_a_token_asks_for_one_rather_than_blaming_the_repo():
+    body = '{"error":"Invalid credentials in Authorization header"}'
+    reason = fetch_module._known_reason(_repo_not_found(401, body))
+    assert reason is not None
+    assert "token" in reason.lower()
+    assert "not found" not in reason.lower()
+
+
+def test_a_404_still_reports_a_missing_repository():
+    reason = fetch_module._known_reason(_repo_not_found(404, '{"error":"Repo not found"}'))
+    assert reason is not None
+    assert "not found" in reason.lower()
+
+
+def test_a_repository_error_without_a_response_still_reads_sensibly():
+    reason = fetch_module._known_reason(_no_response_error())
+    assert reason is not None
+    assert "not found" in reason.lower()
+

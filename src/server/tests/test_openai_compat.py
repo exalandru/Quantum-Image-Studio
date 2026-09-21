@@ -211,6 +211,52 @@ def edit(client: TestClient, **data):
     )
 
 
+def _qwen21_client(tmp_path, engine):
+    settings = Settings.model_validate(
+        {
+            "server": {
+                "image_store": str(tmp_path / "images"),
+                "log_file": None,
+            },
+            "default_model": "qwen-image-2.1",
+            "models": {"qwen-image-2.1": {"enabled": True}},
+        }
+    )
+    return make_client(create_app(settings, engine))
+
+
+def test_qwen21_edit_accepts_multiple_reference_images(tmp_path, engine):
+    with _qwen21_client(tmp_path, engine) as client:
+        assert client.get("/v1/capabilities").json()["models"]["qwen-image-2.1"]["max_reference_images"] == 10
+        response = client.post(
+            "/v1/images/edits",
+            data={"prompt": "combine them"},
+            files=[
+                ("image", ("one.png", tiny_png("blue"), "image/png")),
+                ("image", ("two.png", tiny_png("red"), "image/png")),
+            ],
+        )
+
+    assert response.status_code == 200
+    assert len(engine.jobs[0].image_paths) == 2
+
+
+def test_qwen21_edit_rejects_more_than_ten_reference_images(tmp_path, engine):
+    with _qwen21_client(tmp_path, engine) as client:
+        response = client.post(
+            "/v1/images/edits",
+            data={"prompt": "too many"},
+            files=[
+                ("image", (f"{index}.png", tiny_png(), "image/png"))
+                for index in range(11)
+            ],
+        )
+
+    assert response.status_code == 400
+    assert response.json()["error"]["param"] == "image"
+    assert engine.jobs == []
+
+
 def test_edits_uses_the_edit_variant_when_available(client, engine):
     assert edit(client).status_code == 200
     job = engine.jobs[0]
@@ -383,7 +429,9 @@ def test_capabilities(client):
     payload = client.get("/v1/capabilities").json()
     assert payload["max_n"] == 4
     assert payload["models"]["flux2-klein"]["supports_edit"] is True
+    assert payload["models"]["flux2-klein"]["max_reference_images"] == 1
     assert payload["models"]["z-image"]["supports_edit"] is False
+    assert payload["models"]["z-image"]["max_reference_images"] == 0
 
 
 def test_empty_prompt_returns_a_formatted_error(client):

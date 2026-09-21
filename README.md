@@ -117,6 +117,7 @@ Multiple models available : From lightweight and fast to more accurate and slow.
 |---|---|---|---|
 | **Qwen Image Flash** | NVIDIA Open Model | ~15 GB | Qwen-Image distilled to 4 steps |
 | **Qwen Image 2512** | Apache-2.0 | ~55 GB | 20B, strong text rendering, optional editing |
+| **Qwen Image 2.1** | Qwen Research | ~50 GB | 7B single-stream DiT (32 blocks), RGBA VAE, up to 10 reference images, 40 steps |
 |-| | | |
 | **Krea 2 Turbo** | Krea 2 Community 🔒 | ~20 GB | 12B distilled, 8 steps, stylized work |
 |-| | | |

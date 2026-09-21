@@ -19,6 +19,7 @@ from typing import Any
 from qds.anima import config as anima_config
 from qds.flux2_dev import config as flux2_dev_config
 from qds.logs import SERVER_LOGGER
+from qds.qwen21 import config as qwen21_config
 from qds.qwen_flash import config as qwen_flash_config
 from qds.sd35 import config as sd35_config
 
@@ -40,6 +41,8 @@ class EditSpec:
     #: download on first call).
     shares_weights: bool
     enabled_by_default: bool
+    #: Maximum number of condition images accepted by one edit request.
+    max_images: int = 1
 
 
 @dataclass(frozen=True)
@@ -79,6 +82,7 @@ class ModelSpec:
     #: Bounds enforced by the model itself. Checked before loading: on a 28 GB
     #: model, discovering the limit after the download is not an option.
     min_dimension: int = DIMENSION_STEP
+    dimension_step: int = DIMENSION_STEP
     max_dimension: int | None = None
     edit: EditSpec | None = None
     enabled: bool = True
@@ -545,6 +549,37 @@ BASE_SPECS: tuple[ModelSpec, ...] = (
         ),
     ),
     ModelSpec(
+        key="qwen-image-2.1",
+        display_name="Qwen Image 2.1",
+        group_label="Qwen Image",
+        family="qwen21",
+        repo="Qwen/Qwen-Image-2.1",
+        model_config_name="qwen_image_21",
+        model_path="Qwen/Qwen-Image-2.1",
+        default_width=2048,
+        default_height=2048,
+        default_steps=40,
+        default_guidance=1.0,
+        supports_guidance=True,
+        supports_negative_prompt=True,
+        supports_image_to_image=False,
+        scheduler="linear",
+        license="Qwen Research",
+        gated=False,
+        enabled=False,
+        dimension_step=32,
+        min_dimension=32,
+        quantize=8,
+        edit=EditSpec(
+            family="qwen21",
+            model_config_name="qwen_image_21",
+            model_path=None,
+            shares_weights=True,
+            enabled_by_default=True,
+            max_images=qwen21_config.MAX_REFERENCE_IMAGES,
+        ),
+    ),
+    ModelSpec(
         key="z-image-turbo",
         display_name="Z-Image Turbo",
         group_label="Z-Image",
@@ -904,6 +939,7 @@ _CAPABILITIES: dict[str, QuantizationCapability] = {
     # `components.components_for(family)`, and the only thing that changes with a
     # longer list is how many times it goes round.
     "sd35": _GENERIC,
+    "qwen21": _GENERIC,
 }
 
 #: Edit variants are reached through their parent model, and `Flux2KleinEdit` has
@@ -928,24 +964,24 @@ def capability_for(family: str) -> QuantizationCapability:
     return _CAPABILITIES.get(family, _UNKNOWN)
 
 
-def normalize_dimension(value: int) -> int:
-    """Truncate down to a multiple of 16, the way mflux does internally.
+def normalize_dimension(value: int, step: int = DIMENSION_STEP) -> int:
+    """Truncate down to a multiple of step (default 16), the way mflux does internally.
 
     We do it here so we can explicitly reject what mflux would accept while
     producing a 0 (and an obscure crash further down).
     """
-    if value < DIMENSION_STEP:
-        raise ValueError(f"Dimension too small: {value} (minimum {DIMENSION_STEP})")
-    return DIMENSION_STEP * (value // DIMENSION_STEP)
+    if value < step:
+        raise ValueError(f"Dimension too small: {value} (minimum {step})")
+    return step * (value // step)
 
 
-def parse_size(size: str) -> tuple[int, int]:
+def parse_size(size: str, step: int = DIMENSION_STEP) -> tuple[int, int]:
     """Parse an OpenAI `"WxH"` size and normalize it. `"auto"` is handled elsewhere."""
     try:
         raw_width, raw_height = (int(part) for part in size.lower().split("x"))
     except (ValueError, AttributeError) as exc:
         raise ValueError(f"size must look like 'WxH' (e.g. 1024x1024), got {size!r}") from exc
-    return normalize_dimension(raw_width), normalize_dimension(raw_height)
+    return normalize_dimension(raw_width, step=step), normalize_dimension(raw_height, step=step)
 
 
 def build_registry(
@@ -1020,7 +1056,7 @@ def _apply_override(spec: ModelSpec, override: Any) -> ModelSpec:
     changes: dict[str, Any] = {"enabled": override.enabled}
 
     if override.default_size is not None:
-        width, height = parse_size(override.default_size)
+        width, height = parse_size(override.default_size, step=spec.dimension_step)
         changes["default_width"] = width
         changes["default_height"] = height
     if override.preset is not None:
@@ -1132,6 +1168,7 @@ _LOCAL_MODEL_CONFIGS: dict[str, Any] = {
     "sd35_large": sd35_config.sd35_large_model_config,
     "sd35_large_turbo": sd35_config.sd35_large_turbo_model_config,
     "qwen_image_flash": qwen_flash_config.qwen_image_flash_model_config,
+    "qwen_image_21": qwen21_config.qwen_image_21_model_config,
 }
 
 
@@ -1278,6 +1315,11 @@ def family_structure(family: str) -> tuple[Any, Any]:
         # `model_config_for(spec)` supplies, not in component layout.
         return SD35, SD35WeightDefinition
 
+    if family == "qwen21":
+        from qds.qwen21 import Qwen21, Qwen21WeightDefinition
+
+        return Qwen21, Qwen21WeightDefinition
+
     raise ValueError(f"No component-wise conversion is established for family {family!r}")
 
 
@@ -1357,6 +1399,11 @@ def load_model(spec: ModelSpec, *, kind: str = "txt2img") -> Any:
         # unlike Anima — SD 3.5's variants are three shapes, not three files.
         return SD35(model_config=model_config, model_path=model_path, quantize=quantize)
 
+    if family == "qwen21":
+        from qds.qwen21 import Qwen21
+
+        return Qwen21(model_config=model_config, model_path=model_path, quantize=quantize)
+
     if family == "krea2":
         # Importing the package is also what registers `er_sde` as a scheduler —
         # a side effect of `mflux/models/krea2/__init__.py` — so the import has
@@ -1432,6 +1479,11 @@ def latent_creator_for(family: str) -> Any | None:
         from mflux.models.qwen.latent_creator.qwen_latent_creator import QwenLatentCreator
 
         return QwenLatentCreator
+
+    if family == "qwen21":
+        from qds.qwen21.latent_creator import Qwen21LatentCreator
+
+        return Qwen21LatentCreator
 
     if family == "krea2":
         from mflux.models.krea2.latent_creator import Krea2LatentCreator

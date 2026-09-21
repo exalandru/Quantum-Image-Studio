@@ -52,6 +52,7 @@ function capabilities(patch: Partial<ModelCapabilities> = {}): ModelCapabilities
     supports_negative_prompt: true,
     supports_image_to_image: false,
     supports_edit: false,
+    max_reference_images: 0,
     ...patch,
   };
 }

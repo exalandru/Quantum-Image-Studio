@@ -95,7 +95,7 @@ def test_each_release_lists_its_lightest_model_first():
         "Anima": ["anima-turbo", "anima"],
         "Stable Diffusion 3.5": ["sd35-large-turbo", "sd35-large", "sd35-medium"],
         "Krea 2": ["krea-2-turbo"],
-        "Qwen Image": ["qwen-image-flash", "qwen-image-2512"],
+        "Qwen Image": ["qwen-image-flash", "qwen-image-2512", "qwen-image-2.1"],
         "Z-Image": ["z-image-turbo", "z-image"],
         "ERNIE Image": ["ernie-image-turbo", "ernie-image"],
         "FIBO": ["fibo-lite", "fibo"],
@@ -333,6 +333,12 @@ def test_flux2_edit_shares_weights_and_is_on_by_default():
     assert spec.edit is not None
     assert spec.edit.shares_weights is True
     assert edit_enabled(spec) is True
+
+
+def test_qwen21_edit_accepts_ten_reference_images():
+    spec = BASE_SPECS_BY_KEY["qwen-image-2.1"]
+    assert spec.edit is not None
+    assert spec.edit.max_images == 10
 
 
 def test_qwen_edit_is_off_by_default_due_to_separate_download():

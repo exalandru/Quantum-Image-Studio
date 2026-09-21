@@ -720,6 +720,39 @@ def run_guarded(action: Any, *, what: str, log: logging.Logger | None = None) ->
         return 1
 
 
+def _repository_reason(exc: BaseException) -> str:
+    """Tell a missing repository apart from a refused credential.
+
+    `huggingface_hub` raises `RepositoryNotFoundError` for *every* 401, so a
+    stale token used to be reported as "the repository or file was not found" —
+    which sends people looking for a wrong repo id or a wrong URL, neither of
+    which was ever the problem. The status code is the evidence: 401 is about
+    the credential, 404 is about the repository.
+    """
+    response = getattr(exc, "response", None)
+    status = getattr(response, "status_code", None)
+    if status != 401:
+        return f"the repository or file was not found ({exc})."
+
+    server_message = ""
+    if response is not None:
+        try:
+            server_message = str(response.json().get("error", ""))
+        except Exception:
+            server_message = ""
+
+    if "expire" in server_message.lower():
+        return (
+            "the HuggingFace token has expired. Save a fresh one in the Models tab. "
+            "Tokens obtained by signing in expire after 30 days; a token created "
+            "under Settings -> Access Tokens on huggingface.co does not."
+        )
+    return (
+        "HuggingFace refused the credentials. Save a valid HuggingFace token in the "
+        f"Models tab{f' ({server_message})' if server_message else ''}."
+    )
+
+
 def _known_reason(exc: BaseException) -> str | None:
     """A plain sentence for the failures we expect, or None for a genuine bug."""
     name = type(exc).__name__
@@ -731,7 +764,7 @@ def _known_reason(exc: BaseException) -> str | None:
             "HuggingFace token in the Models tab."
         )
     if name in {"RepositoryNotFoundError", "EntryNotFoundError", "RevisionNotFoundError"}:
-        return f"the repository or file was not found ({exc})."
+        return _repository_reason(exc)
     if name in {"HfHubHTTPError", "LocalEntryNotFoundError", "ConnectionError"}:
         return f"HuggingFace could not be reached ({exc})."
     if isinstance(exc, OSError) and getattr(exc, "errno", None) == 28:

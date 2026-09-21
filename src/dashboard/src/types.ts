@@ -111,6 +111,7 @@ export type ModelCapabilities = {
   supports_negative_prompt: boolean;
   supports_image_to_image: boolean;
   supports_edit: boolean;
+  max_reference_images: number;
 };
 
 /** One entry of `/v1/models`, with its capabilities under `mflux`. */

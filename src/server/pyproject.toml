@@ -1,6 +1,6 @@
 [project]
 name = "qds"
-version = "2.2.1"
+version = "2.3.0"
 description = "Quantum Diffusion Server: a local, OpenAI-Images-compatible image generation server for Apple Silicon"
 readme = "README.md"
 license = "Apache-2.0"
@@ -18,6 +18,9 @@ classifiers = [
 ]
 dependencies = [
     "mflux==0.19.0",
+    # Qwen Image 2.1's processor contract starts at 5.17; keep this direct so
+    # mflux's broader transitive range cannot silently resolve an older build.
+    "transformers>=5.17,<6",
     "fastapi>=0.115",
     "uvicorn[standard]>=0.34",
     "python-multipart>=0.0.20",
@@ -50,6 +53,16 @@ dependencies = [
     # and changed what a cancelled request returns, and both are things QDS
     # depends on. The next bump should be a deliberate act, not a resolution.
     "mcp==2.0.0",
+    # Qwen Image 2.1's conditioner is a Qwen3-VL VLM, and its processor is loaded
+    # through transformers. Every path into it imports torchvision at module
+    # scope — `AutoProcessor` builds the video branch (`Qwen3VLVideoProcessor`),
+    # and even the slow `Qwen2VLImageProcessor` does `from torchvision.transforms
+    # .v2 import functional`. So there is no torchvision-free way to reach the
+    # published preprocessing, and reimplementing smart-resize/patchify by hand
+    # would trade 9 MB for a silent divergence from the checkpoint's contract.
+    # Paired with torch 2.14 (torchvision 0.29 pins it exactly); torch itself is
+    # already here via mflux, at 553 MB, which is what makes 9 MB the easy call.
+    "torchvision>=0.29",
 ]
 
 [project.urls]
@@ -69,10 +82,10 @@ dev = [
     # Reference implementations, for `tests/test_anima.py` only. QDS ships an MLX
     # port of Anima's DiT and text adapter; these are what the port is checked
     # against, tensor for tensor, so they are a test dependency and never a
-    # runtime one — the server never imports diffusers. torchvision comes with
-    # them because the Cosmos reference resizes its padding mask through it.
-    "diffusers==0.39.0",
-    "torchvision>=0.20",
+    # runtime one — the server never imports diffusers.
+    # Qwen Image 2.1 landed after the 0.40.0 release. Pin the upstream integration
+    # commit so parity tests never depend on an untracked /tmp checkout or git main.
+    "diffusers @ git+https://github.com/huggingface/diffusers.git@6256aa7666cedd47443adc8f82da9a10e110b09c",
 ]
 
 [build-system]

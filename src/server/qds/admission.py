@@ -123,6 +123,7 @@ def _capabilities(spec: ModelSpec) -> dict:
         "supports_negative_prompt": spec.supports_negative_prompt,
         "supports_image_to_image": spec.supports_image_to_image,
         "supports_edit": edit_enabled(spec),
+        "max_reference_images": spec.edit.max_images if edit_enabled(spec) and spec.edit else 0,
     }
 
 
@@ -262,7 +263,7 @@ class Admission:
             width, height = spec.default_width, spec.default_height
         else:
             try:
-                width, height = parse_size(size)
+                width, height = parse_size(size, step=spec.dimension_step)
             except ValueError as exc:
                 raise APIError(str(exc), param="size", code="invalid_size") from exc
         # Checked on the default too, not just on an explicit size: otherwise a
@@ -486,6 +487,7 @@ class Admission:
         guidance: float | None,
         negative_prompt: str | None,
         image_path: Path | None = None,
+        image_paths: tuple[Path, ...] = (),
         image_strength: float | None = None,
         steps_from_preset: bool = False,
     ) -> list[bytes]:
@@ -508,6 +510,7 @@ class Admission:
                             guidance=guidance,
                             negative_prompt=negative_prompt,
                             image_path=image_path,
+                            image_paths=image_paths,
                             image_strength=image_strength,
                             steps_from_preset=steps_from_preset,
                         )

@@ -160,6 +160,9 @@ _COMPONENTS: dict[str, tuple[ComponentSpec, ...]] = {
         _component(TEXT_ENCODER, "Text encoder (CLIP-L)"),
         _component(VAE, "VAE"),
     ),
+    # Qwen Image 2.1: three components (transformer, text_encoder, vae),
+    # all three convertible and quantized (Qwen3-VL text encoder supports quantization).
+    "qwen21": _standard(),
 }
 
 

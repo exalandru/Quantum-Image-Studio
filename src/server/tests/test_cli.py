@@ -60,6 +60,30 @@ def test_the_declared_version_matches_the_distributions():
     )
 
 
+def test_the_dashboard_declares_the_same_version_as_the_server():
+    """The dashboard is shipped *inside* the wheel, so it is the same release.
+
+    `package.json` was the one declaration the previous guard did not cover, and
+    a bump that regenerated `uv.lock` while leaving the dashboard behind produced
+    an app whose bundle and whose UI disagreed about their own version.
+    """
+    import json
+    import tomllib
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[3]
+    server = tomllib.loads(
+        (root / "src/server/pyproject.toml").read_text(encoding="utf-8")
+    )["project"]["version"]
+    dashboard = json.loads(
+        (root / "src/dashboard/package.json").read_text(encoding="utf-8")
+    )["version"]
+    assert server == dashboard, (
+        f"src/server/pyproject.toml says {server!r}, "
+        f"src/dashboard/package.json says {dashboard!r}"
+    )
+
+
 @pytest.mark.parametrize(
     ("command", "target"),
     [
