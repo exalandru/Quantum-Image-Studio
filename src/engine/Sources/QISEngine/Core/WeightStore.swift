@@ -61,6 +61,18 @@ public final class WeightStore {
         return array
     }
 
+    /// Explicitly marks all keys with the given prefix as intentionally skipped so `finish()` passes.
+    @discardableResult
+    public func skip(prefix: String) -> Int {
+        var count = 0
+        for key in tensors.keys where key.hasPrefix(prefix) {
+            if used.insert(key).inserted {
+                count += 1
+            }
+        }
+        return count
+    }
+
     public func finish() throws {
         let left = tensors.keys.filter { !used.contains($0) }.sorted()
         if !left.isEmpty { throw WeightError.unused(left) }

@@ -1,8 +1,9 @@
 """Dump Krea 2 Turbo goldens from mflux 0.19 (the ground truth of the MLX Swift port).
 
-Dev tooling only: never shipped. Run with the QDS virtualenv, which carries mflux:
+Dev tooling only: never shipped. Run with the goldens virtualenv (tools/goldens/setup-venv.sh: mflux 0.19 on MLX core 0.32.4,
+the core mlx-swift 0.33.0 embeds):
 
-    HF_HOME="$QUANTUM_DEV_DATA/AI Models/Diffusion" .venv/bin/python tools/goldens/krea2_capture.py \
+    HF_HOME="$QUANTUM_DEV_DATA/AI Models/Diffusion" build/goldens-venv/bin/python tools/goldens/krea2_capture.py \
         --out $QUANTUM_DEV_DATA/QIS/goldens/krea2 [--part text|transformer|e2e|vae|all]
 
 Every tensor is written as float32 safetensors (the runtime dtype is recorded in meta.json),

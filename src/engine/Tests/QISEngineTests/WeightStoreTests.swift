@@ -74,4 +74,17 @@ final class WeightStoreTests: XCTestCase {
         _ = try store.take("vae.b", shape: [2])
         try store.finish()
     }
+
+    func testSkipPrefixMarksMatchingKeys() throws {
+        let store = WeightStore(tensors: [
+            "language_model.w": MLXArray.zeros([2]),
+            "visual.block.0": MLXArray.zeros([2]),
+            "visual.block.1": MLXArray.zeros([2]),
+        ])
+        _ = try store.take("language_model.w", shape: [2])
+        let skipped = store.skip(prefix: "visual.")
+        XCTAssertEqual(skipped, 2)
+        XCTAssertEqual(store.consumedCount, 3)
+        try store.finish()
+    }
 }

@@ -1,8 +1,8 @@
 """Dump Ideogram 4 (FP8) goldens from mflux 0.19, the ground truth of the MLX Swift port.
 
-Dev tooling only. Run with the QDS virtualenv:
+Dev tooling only. Run with the goldens virtualenv (tools/goldens/setup-venv.sh: mflux 0.19 on MLX core 0.32.4):
 
-    HF_HOME="$QUANTUM_DEV_DATA/AI Models/Diffusion" .venv/bin/python tools/goldens/ideogram4_capture.py \
+    HF_HOME="$QUANTUM_DEV_DATA/AI Models/Diffusion" build/goldens-venv/bin/python tools/goldens/ideogram4_capture.py \
         --out $QUANTUM_DEV_DATA/QIS/goldens/ideogram4
 
 Method: mflux's own `generate_image` is run twice. Run 1 is UNCOMPILED (AppleSiliconUtil.is_m1_or_m2
