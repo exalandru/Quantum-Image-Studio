@@ -1,3 +1,130 @@
 import Foundation
+import MLX
+import QISEngine
 
-print("Usage: qis-bench <command> [options]")
+private let defaultSnapshotPath =
+    "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--krea--Krea-2-Turbo/snapshots/98e0fe118d17c9e3547fbb2e25acdbae2cadf7c7"
+
+private func printUsage() {
+    print(
+        """
+        Usage: qis-bench krea2 --prompt "..." --width 1024 --height 1024 --steps 8 --seed 42 --scheduler er_sde --out /path/x.png [--snapshot /path/to/snapshot]
+        """
+    )
+}
+
+private func run() throws {
+    let args = Array(CommandLine.arguments.dropFirst())
+    guard let command = args.first, command == "krea2" else {
+        printUsage()
+        exit(args.isEmpty ? 0 : 2)
+    }
+
+    var prompt: String?
+    var width = 1024
+    var height = 1024
+    var steps = 8
+    var seed: UInt64 = 42
+    var scheduler: Krea2SchedulerKind = .erSDE
+    var outPath: String?
+    var snapshotPath = ProcessInfo.processInfo.environment["QIS_KREA2_SNAPSHOT"] ?? defaultSnapshotPath
+
+    var i = 1
+    while i < args.count {
+        let flag = args[i]
+        guard i + 1 < args.count else {
+            fputs("Missing value for \(flag)\n", stderr)
+            printUsage()
+            exit(2)
+        }
+        let val = args[i + 1]
+        switch flag {
+        case "--prompt":
+            prompt = val
+        case "--width":
+            guard let v = Int(val), v > 0 else {
+                fputs("Invalid --width: \(val)\n", stderr)
+                exit(2)
+            }
+            width = v
+        case "--height":
+            guard let v = Int(val), v > 0 else {
+                fputs("Invalid --height: \(val)\n", stderr)
+                exit(2)
+            }
+            height = v
+        case "--steps":
+            guard let v = Int(val), v > 0 else {
+                fputs("Invalid --steps: \(val)\n", stderr)
+                exit(2)
+            }
+            steps = v
+        case "--seed":
+            guard let v = UInt64(val) else {
+                fputs("Invalid --seed: \(val)\n", stderr)
+                exit(2)
+            }
+            seed = v
+        case "--scheduler":
+            guard let s = Krea2SchedulerKind(rawValue: val) else {
+                fputs("Invalid --scheduler: \(val) (expected er_sde or euler)\n", stderr)
+                exit(2)
+            }
+            scheduler = s
+        case "--out":
+            outPath = val
+        case "--snapshot":
+            snapshotPath = val
+        default:
+            fputs("Unknown option: \(flag)\n", stderr)
+            printUsage()
+            exit(2)
+        }
+        i += 2
+    }
+
+    guard let prompt, let outPath else {
+        fputs("Both --prompt and --out are required.\n", stderr)
+        printUsage()
+        exit(2)
+    }
+
+    GPU.resetPeakMemory()
+    let paths = Krea2ModelPaths(snapshotRoot: URL(fileURLWithPath: snapshotPath, isDirectory: true))
+    let pipeline = Krea2Pipeline(paths: paths)
+    let (decoded, metrics) = try pipeline.generateWithMetrics(
+        prompt: prompt,
+        width: width,
+        height: height,
+        steps: steps,
+        seed: seed,
+        scheduler: scheduler
+    )
+
+    let outURL = URL(fileURLWithPath: outPath)
+    try writeKrea2PNG(decoded, to: outURL)
+
+    let stepList = metrics.stepSeconds.enumerated()
+        .map { String(format: "s%d=%.3fs", $0.offset, $0.element) }
+        .joined(separator: " ")
+    let meanStep = metrics.stepSeconds.isEmpty
+        ? 0.0
+        : metrics.stepSeconds.reduce(0, +) / Double(metrics.stepSeconds.count)
+    let peakGB = Double(metrics.peakMemoryBytes) / 1e9
+
+    print("qis-bench krea2 (\(width)x\(height), steps=\(steps), seed=\(seed), scheduler=\(scheduler.rawValue))")
+    print(String(format: "  load:       %.3f s", metrics.loadSeconds))
+    print(String(format: "  encode:     %.3f s", metrics.encodeSeconds))
+    print(String(format: "  steps:      mean %.3f s [%@]", meanStep, stepList))
+    print(String(format: "  decode:     %.3f s", metrics.decodeSeconds))
+    print(String(format: "  total:      %.3f s", metrics.totalSeconds))
+    print(String(format: "  peakMemory: %.2f GB (%lld bytes)", peakGB, Int64(metrics.peakMemoryBytes)))
+    print("  out:        \(outURL.path)")
+}
+
+do {
+    try run()
+} catch {
+    fputs("qis-bench error: \(error)\n", stderr)
+    exit(1)
+}

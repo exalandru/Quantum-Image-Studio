@@ -26,6 +26,11 @@ enum TestPaths {
         isDirectory: true
     )
 
+    static let transformerWeightsURL = URL(
+        fileURLWithPath: ProcessInfo.processInfo.environment["QIS_TRANSFORMER_WEIGHTS"]
+            ?? snapshotRoot.appendingPathComponent("turbo.safetensors").path
+    )
+
     static func requireVAEWeights() throws -> URL {
         try XCTSkipUnless(
             FileManager.default.fileExists(atPath: vaeWeightsURL.path),
@@ -48,6 +53,14 @@ enum TestPaths {
             "Tokenizer directory missing: \(tokenizerDirectoryURL.path)"
         )
         return tokenizerDirectoryURL
+    }
+
+    static func requireTransformerWeights() throws -> URL {
+        try XCTSkipUnless(
+            FileManager.default.fileExists(atPath: transformerWeightsURL.path),
+            "Transformer weights missing: \(transformerWeightsURL.path)"
+        )
+        return transformerWeightsURL
     }
 
     static func loadGolden(_ relativePath: String) throws -> [String: MLXArray] {
