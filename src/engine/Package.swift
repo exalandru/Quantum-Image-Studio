@@ -1,0 +1,43 @@
+// swift-tools-version: 6.0
+//
+// QISEngine — MLX Swift image engine for Quantum Image Studio.
+// Ground truth: mflux 0.19 (Python MLX).
+import PackageDescription
+
+let package = Package(
+    name: "QISEngine",
+    platforms: [.macOS(.v14)],
+    products: [
+        .library(name: "QISEngine", targets: ["QISEngine"]),
+        .executable(name: "qis-bench", targets: ["QISBench"]),
+    ],
+    dependencies: [
+        .package(url: "https://github.com/ml-explore/mlx-swift", exact: "0.33.0"),
+    ],
+    targets: [
+        .target(
+            name: "QISEngine",
+            dependencies: [
+                .product(name: "MLX", package: "mlx-swift"),
+                .product(name: "MLXNN", package: "mlx-swift"),
+            ],
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        .executableTarget(
+            name: "QISBench",
+            dependencies: [
+                "QISEngine",
+                .product(name: "MLX", package: "mlx-swift"),
+            ],
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        .testTarget(
+            name: "QISEngineTests",
+            dependencies: [
+                "QISEngine",
+                .product(name: "MLX", package: "mlx-swift"),
+            ],
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+    ]
+)
