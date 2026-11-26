@@ -62,11 +62,66 @@ public final class Qwen3TextEncoder {
     }
 
     /// Returns the HF-style hidden-state list: `[embeddings, layer0_out, ..., layer{N-1}_out]`.
-    public func hiddenStates(inputIds: MLXArray, attentionMask: MLXArray? = nil) -> [MLXArray] {
+    public func hiddenStates(
+        inputIds: MLXArray,
+        attentionMask: MLXArray? = nil,
+        positionIds: MLXArray? = nil
+    ) -> [MLXArray] {
+        let (embeddings, attentionMask4D, positionEmbeddings) = prepareForward(
+            inputIds: inputIds,
+            attentionMask: attentionMask,
+            positionIds: positionIds
+        )
+
+        var h = embeddings
+        var results: [MLXArray] = []
+        results.reserveCapacity(layers.count + 1)
+        results.append(h)  // index 0 = embeddings (HF convention)
+
+        for layer in layers {
+            h = layer(h, attentionMask: attentionMask4D, positionEmbeddings: positionEmbeddings)
+            results.append(h)
+        }
+        return results
+    }
+
+    /// Runs the decoder stack and returns only the requested 0-based layer outputs (`layerIdx` in `0 ..< numHiddenLayers`),
+    /// matching `mflux/models/ideogram4/model/ideogram4_text_encoder/text_encoder.py`.
+    public func tappedLayerOutputs(
+        inputIds: MLXArray,
+        attentionMask: MLXArray? = nil,
+        positionIds: MLXArray? = nil,
+        tapLayers: [Int]
+    ) -> [MLXArray] {
+        let (embeddings, attentionMask4D, positionEmbeddings) = prepareForward(
+            inputIds: inputIds,
+            attentionMask: attentionMask,
+            positionIds: positionIds
+        )
+
+        let tapSet = Set(tapLayers)
+        var captured: [Int: MLXArray] = [:]
+        captured.reserveCapacity(tapSet.count)
+        var h = embeddings
+
+        for (layerIdx, layer) in layers.enumerated() {
+            h = layer(h, attentionMask: attentionMask4D, positionEmbeddings: positionEmbeddings)
+            if tapSet.contains(layerIdx) {
+                captured[layerIdx] = h
+            }
+        }
+        return tapLayers.map { captured[$0]! }
+    }
+
+    private func prepareForward(
+        inputIds: MLXArray,
+        attentionMask: MLXArray?,
+        positionIds: MLXArray?
+    ) -> (embeddings: MLXArray, attentionMask4D: MLXArray, positionEmbeddings: (cos: MLXArray, sin: MLXArray)) {
         let batchSize = inputIds.dim(0)
         let seqLen = inputIds.dim(1)
 
-        var h = embedTokensWeight[inputIds]  // [B, L, hiddenSize], bf16
+        let h = embedTokensWeight[inputIds]  // [B, L, hiddenSize], bf16
         let maskDType = h.dtype
 
         let mask2D = attentionMask ?? MLXArray.ones([batchSize, seqLen], dtype: .int32)
@@ -87,21 +142,12 @@ public final class Qwen3TextEncoder {
 
         let attentionMask4D = causalMask + paddingMask
 
-        let positionIds = broadcast(
+        let posIds = positionIds ?? broadcast(
             MLXArray(Int32(0) ..< Int32(seqLen)).expandedDimensions(axis: 0),
             to: [batchSize, seqLen]
         )
-        let positionEmbeddings = rotaryEmb(h, positionIds: positionIds)
-
-        var results: [MLXArray] = []
-        results.reserveCapacity(layers.count + 1)
-        results.append(h)  // index 0 = embeddings (HF convention)
-
-        for layer in layers {
-            h = layer(h, attentionMask: attentionMask4D, positionEmbeddings: positionEmbeddings)
-            results.append(h)
-        }
-        return results
+        let positionEmbeddings = rotaryEmb(h, positionIds: posIds)
+        return (h, attentionMask4D, positionEmbeddings)
     }
 
     private static func detectPrefix(in store: WeightStore) -> String {

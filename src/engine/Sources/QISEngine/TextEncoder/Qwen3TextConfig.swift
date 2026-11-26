@@ -1,7 +1,6 @@
 import Foundation
 
-/// Configuration for the Qwen3 text decoder stack used by Krea 2.
-/// Defaults match `mflux/models/krea2/model/krea2_text_encoder/text_encoder.py` (`Krea2TextEncoder`).
+/// Configuration for the Qwen3 text decoder stack shared by Krea 2 (bf16) and Ideogram 4 (FP8).
 public struct Qwen3TextConfig: Sendable, Equatable {
     public let vocabSize: Int
     public let hiddenSize: Int
@@ -12,6 +11,7 @@ public struct Qwen3TextConfig: Sendable, Equatable {
     public let ropeTheta: Float
     public let rmsNormEps: Float
     public let headDim: Int
+    public let useFP8Linear: Bool
 
     public init(
         vocabSize: Int = 151_936,
@@ -22,7 +22,8 @@ public struct Qwen3TextConfig: Sendable, Equatable {
         intermediateSize: Int = 9728,
         ropeTheta: Float = 5_000_000.0,
         rmsNormEps: Float = 1e-6,
-        headDim: Int = 128
+        headDim: Int = 128,
+        useFP8Linear: Bool = false
     ) {
         self.vocabSize = vocabSize
         self.hiddenSize = hiddenSize
@@ -33,7 +34,21 @@ public struct Qwen3TextConfig: Sendable, Equatable {
         self.ropeTheta = ropeTheta
         self.rmsNormEps = rmsNormEps
         self.headDim = headDim
+        self.useFP8Linear = useFP8Linear
     }
 
     public static let krea2 = Qwen3TextConfig()
+
+    public static let ideogram4 = Qwen3TextConfig(
+        vocabSize: 151_936,
+        hiddenSize: 4096,
+        numHiddenLayers: 36,
+        numAttentionHeads: 32,
+        numKeyValueHeads: 8,
+        intermediateSize: 12288,
+        ropeTheta: 5_000_000.0,
+        rmsNormEps: 1e-6,
+        headDim: 128,
+        useFP8Linear: true
+    )
 }

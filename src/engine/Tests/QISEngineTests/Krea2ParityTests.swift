@@ -10,23 +10,9 @@ final class Krea2ParityTests: XCTestCase {
     private static var cachedTransformer: Krea2Transformer?
     private static var cachedVAE: QwenImageVAE?
 
-    private static let repoRoot: URL = URL(fileURLWithPath: #filePath)
-        .deletingLastPathComponent() // QISEngineTests
-        .deletingLastPathComponent() // Tests
-        .deletingLastPathComponent() // engine
-        .deletingLastPathComponent() // src
-        .deletingLastPathComponent() // repo root
-
     override class func setUp() {
         super.setUp()
-        // SwiftPM compiles mlx-swift's default.metallib with -ffast-math (air.compile.fast_math_enable),
-        // whereas upstream MLX CMake builds mlx.metallib with -fno-fast-math. Use the -fno-fast-math
-        // MLX 0.32.4 metallib when present so AOT rms_norm matches the goldens bit-for-bit.
-        let path = ProcessInfo.processInfo.environment["QIS_MLX_METALLIB"]
-            ?? repoRoot.appendingPathComponent("build/goldens-venv/lib/python3.12/site-packages/mlx/lib/mlx.metallib").path
-        if FileManager.default.fileExists(atPath: path) {
-            GPU.metallib = URL(fileURLWithPath: path)
-        }
+        TestSupport.configureMetalLib()
     }
 
     override class func tearDown() {
@@ -173,7 +159,7 @@ final class Krea2ParityTests: XCTestCase {
         let paths = Krea2ModelPaths(snapshotRoot: TestPaths.snapshotRoot)
         let pipeline = Krea2Pipeline(paths: paths, transformer: transformer, vae: vae)
 
-        let agentsDir = Self.repoRoot.appendingPathComponent("build/agents", isDirectory: true)
+        let agentsDir = TestSupport.repoRoot.appendingPathComponent("build/agents", isDirectory: true)
 
         for scheduler in Krea2SchedulerKind.allCases {
             let golden = try TestPaths.loadGolden("krea2/e2e_\(scheduler.rawValue)_512x512.safetensors")

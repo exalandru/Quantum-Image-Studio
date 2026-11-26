@@ -2,24 +2,23 @@ import Foundation
 import MLX
 import QISEngine
 
-private let defaultSnapshotPath =
+private let defaultKrea2SnapshotPath =
     "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--krea--Krea-2-Turbo/snapshots/98e0fe118d17c9e3547fbb2e25acdbae2cadf7c7"
+
+private let defaultIdeogram4SnapshotPath =
+    "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--ideogram-ai--ideogram-4-fp8/snapshots/ee79a7237b519f1402ceacf952f30c8a31ec5073"
 
 private func printUsage() {
     print(
         """
-        Usage: qis-bench krea2 --prompt "..." --width 1024 --height 1024 --steps 8 --seed 42 --scheduler er_sde --out /path/x.png [--snapshot /path/to/snapshot]
+        Usage:
+          qis-bench krea2 --prompt "..." --width 1024 --height 1024 --steps 8 --seed 42 --scheduler er_sde --out /path/x.png [--snapshot /path/to/snapshot]
+          qis-bench ideogram4 --prompt-file caption.json --width 1024 --height 1024 --preset V4_DEFAULT_20 --seed 42 --out /path/x.png [--snapshot /path/to/snapshot]
         """
     )
 }
 
-private func run() throws {
-    let args = Array(CommandLine.arguments.dropFirst())
-    guard let command = args.first, command == "krea2" else {
-        printUsage()
-        exit(args.isEmpty ? 0 : 2)
-    }
-
+private func runKrea2(_ args: [String]) throws {
     var prompt: String?
     var width = 1024
     var height = 1024
@@ -27,7 +26,7 @@ private func run() throws {
     var seed: UInt64 = 42
     var scheduler: Krea2SchedulerKind = .erSDE
     var outPath: String?
-    var snapshotPath = ProcessInfo.processInfo.environment["QIS_KREA2_SNAPSHOT"] ?? defaultSnapshotPath
+    var snapshotPath = ProcessInfo.processInfo.environment["QIS_KREA2_SNAPSHOT"] ?? defaultKrea2SnapshotPath
 
     var i = 1
     while i < args.count {
@@ -89,7 +88,7 @@ private func run() throws {
         exit(2)
     }
 
-    GPU.resetPeakMemory()
+    Memory.peakMemory = 0
     let paths = Krea2ModelPaths(snapshotRoot: URL(fileURLWithPath: snapshotPath, isDirectory: true))
     let pipeline = Krea2Pipeline(paths: paths)
     let (decoded, metrics) = try pipeline.generateWithMetrics(
@@ -120,6 +119,128 @@ private func run() throws {
     print(String(format: "  total:      %.3f s", metrics.totalSeconds))
     print(String(format: "  peakMemory: %.2f GB (%lld bytes)", peakGB, Int64(metrics.peakMemoryBytes)))
     print("  out:        \(outURL.path)")
+}
+
+private func runIdeogram4(_ args: [String]) throws {
+    var promptFile: String?
+    var promptText: String?
+    var width = 1024
+    var height = 1024
+    var preset = "V4_DEFAULT_20"
+    var seed: UInt64 = 42
+    var outPath: String?
+    var snapshotPath = ProcessInfo.processInfo.environment["QIS_IDEOGRAM4_SNAPSHOT"] ?? defaultIdeogram4SnapshotPath
+
+    var i = 1
+    while i < args.count {
+        let flag = args[i]
+        guard i + 1 < args.count else {
+            fputs("Missing value for \(flag)\n", stderr)
+            printUsage()
+            exit(2)
+        }
+        let val = args[i + 1]
+        switch flag {
+        case "--prompt-file":
+            promptFile = val
+        case "--prompt":
+            promptText = val
+        case "--width":
+            guard let v = Int(val), v > 0 else {
+                fputs("Invalid --width: \(val)\n", stderr)
+                exit(2)
+            }
+            width = v
+        case "--height":
+            guard let v = Int(val), v > 0 else {
+                fputs("Invalid --height: \(val)\n", stderr)
+                exit(2)
+            }
+            height = v
+        case "--preset":
+            preset = val
+        case "--seed":
+            guard let v = UInt64(val) else {
+                fputs("Invalid --seed: \(val)\n", stderr)
+                exit(2)
+            }
+            seed = v
+        case "--out":
+            outPath = val
+        case "--snapshot":
+            snapshotPath = val
+        default:
+            fputs("Unknown option: \(flag)\n", stderr)
+            printUsage()
+            exit(2)
+        }
+        i += 2
+    }
+
+    let prompt: String
+    if let promptFile {
+        prompt = try String(contentsOfFile: promptFile, encoding: .utf8)
+    } else if let promptText {
+        prompt = promptText
+    } else {
+        fputs("Either --prompt-file or --prompt is required.\n", stderr)
+        printUsage()
+        exit(2)
+    }
+
+    guard let outPath else {
+        fputs("--out is required.\n", stderr)
+        printUsage()
+        exit(2)
+    }
+
+    Memory.peakMemory = 0
+    let paths = Ideogram4ModelPaths(snapshotRoot: URL(fileURLWithPath: snapshotPath, isDirectory: true))
+    let pipeline = Ideogram4Pipeline(paths: paths)
+    let (decoded, metrics) = try pipeline.generateWithMetrics(
+        prompt: prompt,
+        width: width,
+        height: height,
+        preset: preset,
+        seed: seed
+    )
+
+    let outURL = URL(fileURLWithPath: outPath)
+    try writeKrea2PNG(decoded, to: outURL)
+
+    let stepList = metrics.stepSeconds.enumerated()
+        .map { String(format: "s%d=%.3fs", $0.offset, $0.element) }
+        .joined(separator: " ")
+    let meanStep = metrics.stepSeconds.isEmpty
+        ? 0.0
+        : metrics.stepSeconds.reduce(0, +) / Double(metrics.stepSeconds.count)
+    let peakGB = Double(metrics.peakMemoryBytes) / 1e9
+
+    print("qis-bench ideogram4 (\(width)x\(height), preset=\(preset), steps=\(metrics.stepSeconds.count), seed=\(seed))")
+    print(String(format: "  load:       %.3f s", metrics.loadSeconds))
+    print(String(format: "  encode:     %.3f s", metrics.encodeSeconds))
+    print(String(format: "  steps:      mean %.3f s [%@]", meanStep, stepList))
+    print(String(format: "  decode:     %.3f s", metrics.decodeSeconds))
+    print(String(format: "  total:      %.3f s", metrics.totalSeconds))
+    print(String(format: "  peakMemory: %.2f GB (%lld bytes)", peakGB, Int64(metrics.peakMemoryBytes)))
+    print("  out:        \(outURL.path)")
+}
+
+private func run() throws {
+    let args = Array(CommandLine.arguments.dropFirst())
+    guard let command = args.first else {
+        printUsage()
+        exit(0)
+    }
+    switch command {
+    case "krea2":
+        try runKrea2(args)
+    case "ideogram4":
+        try runIdeogram4(args)
+    default:
+        printUsage()
+        exit(2)
+    }
 }
 
 do {

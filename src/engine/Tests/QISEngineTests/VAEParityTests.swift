@@ -4,6 +4,11 @@ import XCTest
 @testable import QISEngine
 
 final class VAEParityTests: XCTestCase {
+    override class func setUp() {
+        super.setUp()
+        TestSupport.configureMetalLib()
+    }
+
     func testUnitDecodeAndEncodeParity() throws {
         let weightsURL = try TestPaths.requireVAEWeights()
         let golden = try TestPaths.loadGolden("krea2/vae_unit.safetensors")

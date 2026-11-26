@@ -52,16 +52,43 @@ final class Qwen3TextRotaryEmbedding {
     }
 }
 
-/// Bias-free linear projection matching `mlx.nn.Linear(in, out, bias=False)`.
+/// Bias-free linear projection matching `mlx.nn.Linear(in, out, bias=False)` or `Fp8Linear(..., bias=False)`.
 final class Qwen3Linear {
-    let weight: MLXArray  // [outFeatures, inFeatures]
+    private enum Storage {
+        case dense(MLXArray)    // [outFeatures, inFeatures], bf16
+        case fp8(Fp8Linear)
+    }
+
+    private let storage: Storage
 
     init(weight: MLXArray) {
-        self.weight = weight
+        self.storage = .dense(weight)
+    }
+
+    init(store: WeightStore, prefix: String, inFeatures: Int, outFeatures: Int, useFP8: Bool) throws {
+        if useFP8 {
+            self.storage = .fp8(
+                try Fp8Linear(
+                    store: store,
+                    prefix: prefix,
+                    inFeatures: inFeatures,
+                    outFeatures: outFeatures,
+                    bias: false
+                )
+            )
+        } else {
+            let weight = try store.take("\(prefix).weight", shape: [outFeatures, inFeatures]).asType(.bfloat16)
+            self.storage = .dense(weight)
+        }
     }
 
     func callAsFunction(_ x: MLXArray) -> MLXArray {
-        matmul(x, weight.transposed())
+        switch storage {
+        case .dense(let weight):
+            return matmul(x, weight.transposed())
+        case .fp8(let fp8):
+            return fp8(x)
+        }
     }
 }
 
@@ -90,17 +117,21 @@ final class Qwen3Attention {
         let qDim = config.numAttentionHeads * config.headDim
         let kvDim = config.numKeyValueHeads * config.headDim
 
-        self.qProj = Qwen3Linear(
-            weight: try store.take("\(prefix).q_proj.weight", shape: [qDim, config.hiddenSize]).asType(.bfloat16)
+        self.qProj = try Qwen3Linear(
+            store: store, prefix: "\(prefix).q_proj",
+            inFeatures: config.hiddenSize, outFeatures: qDim, useFP8: config.useFP8Linear
         )
-        self.kProj = Qwen3Linear(
-            weight: try store.take("\(prefix).k_proj.weight", shape: [kvDim, config.hiddenSize]).asType(.bfloat16)
+        self.kProj = try Qwen3Linear(
+            store: store, prefix: "\(prefix).k_proj",
+            inFeatures: config.hiddenSize, outFeatures: kvDim, useFP8: config.useFP8Linear
         )
-        self.vProj = Qwen3Linear(
-            weight: try store.take("\(prefix).v_proj.weight", shape: [kvDim, config.hiddenSize]).asType(.bfloat16)
+        self.vProj = try Qwen3Linear(
+            store: store, prefix: "\(prefix).v_proj",
+            inFeatures: config.hiddenSize, outFeatures: kvDim, useFP8: config.useFP8Linear
         )
-        self.oProj = Qwen3Linear(
-            weight: try store.take("\(prefix).o_proj.weight", shape: [config.hiddenSize, qDim]).asType(.bfloat16)
+        self.oProj = try Qwen3Linear(
+            store: store, prefix: "\(prefix).o_proj",
+            inFeatures: qDim, outFeatures: config.hiddenSize, useFP8: config.useFP8Linear
         )
         self.qNorm = Qwen3RMSNorm(
             weight: try store.take("\(prefix).q_norm.weight", shape: [config.headDim]).asType(.bfloat16),
@@ -205,14 +236,17 @@ final class Qwen3MLP {
     let downProj: Qwen3Linear
 
     init(store: WeightStore, prefix: String, config: Qwen3TextConfig) throws {
-        self.gateProj = Qwen3Linear(
-            weight: try store.take("\(prefix).gate_proj.weight", shape: [config.intermediateSize, config.hiddenSize]).asType(.bfloat16)
+        self.gateProj = try Qwen3Linear(
+            store: store, prefix: "\(prefix).gate_proj",
+            inFeatures: config.hiddenSize, outFeatures: config.intermediateSize, useFP8: config.useFP8Linear
         )
-        self.upProj = Qwen3Linear(
-            weight: try store.take("\(prefix).up_proj.weight", shape: [config.intermediateSize, config.hiddenSize]).asType(.bfloat16)
+        self.upProj = try Qwen3Linear(
+            store: store, prefix: "\(prefix).up_proj",
+            inFeatures: config.hiddenSize, outFeatures: config.intermediateSize, useFP8: config.useFP8Linear
         )
-        self.downProj = Qwen3Linear(
-            weight: try store.take("\(prefix).down_proj.weight", shape: [config.hiddenSize, config.intermediateSize]).asType(.bfloat16)
+        self.downProj = try Qwen3Linear(
+            store: store, prefix: "\(prefix).down_proj",
+            inFeatures: config.intermediateSize, outFeatures: config.hiddenSize, useFP8: config.useFP8Linear
         )
     }
 

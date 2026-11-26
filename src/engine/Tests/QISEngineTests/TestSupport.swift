@@ -3,6 +3,28 @@ import MLX
 import XCTest
 @testable import QISEngine
 
+enum TestSupport {
+    static let repoRoot: URL = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent() // QISEngineTests
+        .deletingLastPathComponent() // Tests
+        .deletingLastPathComponent() // engine
+        .deletingLastPathComponent() // src
+        .deletingLastPathComponent() // repo root
+
+    /// Points `GPU.metallib` at upstream MLX's `-fno-fast-math` `mlx.metallib` when present.
+    /// SwiftPM compiles mlx-swift's `default.metallib` with `-ffast-math` (`air.compile.fast_math_enable`),
+    /// whereas upstream MLX CMake builds `mlx.metallib` with `-fno-fast-math`.
+    static func configureMetalLib() {
+        let path = ProcessInfo.processInfo.environment["QIS_MLX_METALLIB"]
+            ?? repoRoot.appendingPathComponent(
+                "build/goldens-venv/lib/python3.12/site-packages/mlx/lib/mlx.metallib"
+            ).path
+        if FileManager.default.fileExists(atPath: path) {
+            GPU.metallib = URL(fileURLWithPath: path)
+        }
+    }
+}
+
 enum TestPaths {
     static let snapshotRoot = URL(
         fileURLWithPath: ProcessInfo.processInfo.environment["QIS_KREA2_SNAPSHOT"]
@@ -30,6 +52,16 @@ enum TestPaths {
         fileURLWithPath: ProcessInfo.processInfo.environment["QIS_TRANSFORMER_WEIGHTS"]
             ?? snapshotRoot.appendingPathComponent("turbo.safetensors").path
     )
+
+    static let ideogram4SnapshotRoot = URL(
+        fileURLWithPath: ProcessInfo.processInfo.environment["QIS_IDEOGRAM4_SNAPSHOT"]
+            ?? "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--ideogram-ai--ideogram-4-fp8/snapshots/ee79a7237b519f1402ceacf952f30c8a31ec5073",
+        isDirectory: true
+    )
+
+    static var ideogram4Paths: Ideogram4ModelPaths {
+        Ideogram4ModelPaths(snapshotRoot: ideogram4SnapshotRoot)
+    }
 
     static func requireVAEWeights() throws -> URL {
         try XCTSkipUnless(
@@ -61,6 +93,15 @@ enum TestPaths {
             "Transformer weights missing: \(transformerWeightsURL.path)"
         )
         return transformerWeightsURL
+    }
+
+    static func requireIdeogram4Paths() throws -> Ideogram4ModelPaths {
+        let p = ideogram4Paths
+        try XCTSkipUnless(
+            FileManager.default.fileExists(atPath: p.conditionalTransformerURL.path),
+            "Ideogram 4 weights missing: \(p.conditionalTransformerURL.path)"
+        )
+        return p
     }
 
     static func loadGolden(_ relativePath: String) throws -> [String: MLXArray] {

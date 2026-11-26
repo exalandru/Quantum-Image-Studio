@@ -22,6 +22,17 @@ final class TextEncoderParityTests: XCTestCase {
     // Share one loaded conditioner across tests in this class to keep memory & runtime low.
     private static var cachedConditioner: Krea2TextConditioner?
 
+    override class func setUp() {
+        super.setUp()
+        TestSupport.configureMetalLib()
+    }
+
+    override class func tearDown() {
+        cachedConditioner = nil
+        Memory.clearCache()
+        super.tearDown()
+    }
+
     private func loadConditioner() throws -> Krea2TextConditioner {
         if let cached = Self.cachedConditioner {
             return cached
