@@ -31,21 +31,24 @@ public struct Ideogram4GenerationMetrics: Sendable {
 /// End-to-end Ideogram 4 (FP8) text-to-image pipeline matching
 /// `mflux/models/ideogram4/variants/txt2img/ideogram4.py`.
 ///
-/// Memory lifecycle: encodes the prompt with the FP8 Qwen3 text encoder, evaluates `llm_features`,
-/// and releases the text encoder + clears the Metal cache before loading/running the transformers.
+/// Memory lifecycle: loads the FP8 Qwen3 prompt encoder, conditional/unconditional transformers,
+/// and FLUX.2 VAE lazily on first use and keeps them resident across requests.
 public final class Ideogram4Pipeline {
     private let paths: Ideogram4ModelPaths
+    private var promptEncoder: Ideogram4PromptEncoder?
     private var conditionalTransformer: Ideogram4Transformer?
     private var unconditionalTransformer: Ideogram4Transformer?
     private var vae: Flux2VAE?
 
     public init(
         paths: Ideogram4ModelPaths,
+        promptEncoder: Ideogram4PromptEncoder? = nil,
         conditionalTransformer: Ideogram4Transformer? = nil,
         unconditionalTransformer: Ideogram4Transformer? = nil,
         vae: Flux2VAE? = nil
     ) {
         self.paths = paths
+        self.promptEncoder = promptEncoder
         self.conditionalTransformer = conditionalTransformer
         self.unconditionalTransformer = unconditionalTransformer
         self.vae = vae
@@ -63,7 +66,9 @@ public final class Ideogram4Pipeline {
         seed: UInt64 = 42,
         strictCaptionValidation: Bool = false,
         warnOnCaptionIssues: Bool = true,
-        progress: ((Int, MLXArray) -> Void)? = nil
+        progress: ((Int, MLXArray) -> Void)? = nil,
+        shouldCancel: (() -> Bool)? = nil,
+        onEvent: ((QISPipelineEvent) -> Void)? = nil
     ) throws -> MLXArray {
         try generateWithMetrics(
             prompt: prompt,
@@ -75,7 +80,9 @@ public final class Ideogram4Pipeline {
             seed: seed,
             strictCaptionValidation: strictCaptionValidation,
             warnOnCaptionIssues: warnOnCaptionIssues,
-            progress: progress
+            progress: progress,
+            shouldCancel: shouldCancel,
+            onEvent: onEvent
         ).decoded
     }
 
@@ -90,7 +97,9 @@ public final class Ideogram4Pipeline {
         seed: UInt64 = 42,
         strictCaptionValidation: Bool = false,
         warnOnCaptionIssues: Bool = true,
-        progress: ((Int, MLXArray) -> Void)? = nil
+        progress: ((Int, MLXArray) -> Void)? = nil,
+        shouldCancel: (() -> Bool)? = nil,
+        onEvent: ((QISPipelineEvent) -> Void)? = nil
     ) throws -> (decoded: MLXArray, metrics: Ideogram4GenerationMetrics) {
         let totalStart = CFAbsoluteTimeGetCurrent()
         var loadSeconds = 0.0
@@ -116,50 +125,69 @@ public final class Ideogram4Pipeline {
             guidanceValues = sampler.guidanceSchedule
         }
 
-        // 1. Tokenize and encode prompt, then release the FP8 Qwen3 text encoder before loading transformers.
-        let inputs: Ideogram4PromptInputs
-        let llmFeatures: MLXArray
-        let encodeSeconds: Double
-        do {
+        // 1. Ensure FP8 Qwen3 prompt encoder is loaded, then tokenize and encode prompt.
+        if shouldCancel?() == true { throw QISCancelled() }
+        let activePromptEncoder: Ideogram4PromptEncoder
+        if let existing = promptEncoder {
+            activePromptEncoder = existing
+        } else {
+            onEvent?(.loading(component: .textEncoder))
             let teLoadStart = CFAbsoluteTimeGetCurrent()
-            let promptEncoder = try Ideogram4PromptEncoder(
+            let loaded = try Ideogram4PromptEncoder(
                 tokenizerDirectory: paths.tokenizerDirectory,
                 textEncoderSafetensors: paths.textEncoderURL
             )
-            loadSeconds += CFAbsoluteTimeGetCurrent() - teLoadStart
-
-            let encStart = CFAbsoluteTimeGetCurrent()
-            inputs = try promptEncoder.buildInputs(prompts: [resolvedPrompt], height: height, width: width)
-            llmFeatures = promptEncoder.encodePrompt(inputs: inputs)
-            eval(llmFeatures)
-            encodeSeconds = CFAbsoluteTimeGetCurrent() - encStart
+            let dt = CFAbsoluteTimeGetCurrent() - teLoadStart
+            loadSeconds += dt
+            promptEncoder = loaded
+            activePromptEncoder = loaded
+            onEvent?(.loaded(component: .textEncoder, seconds: dt))
         }
-        Memory.clearCache()
+
+        if shouldCancel?() == true { throw QISCancelled() }
+        onEvent?(.stage(.encode))
+        let encStart = CFAbsoluteTimeGetCurrent()
+        let inputs = try activePromptEncoder.buildInputs(prompts: [resolvedPrompt], height: height, width: width)
+        let llmFeatures = activePromptEncoder.encodePrompt(inputs: inputs)
+        eval(llmFeatures)
+        let encodeSeconds = CFAbsoluteTimeGetCurrent() - encStart
 
         // 2. Ensure conditional and unconditional transformers are loaded.
+        if shouldCancel?() == true { throw QISCancelled() }
+        let needsTransformerLoad = conditionalTransformer == nil || unconditionalTransformer == nil
+        let trLoadStart = CFAbsoluteTimeGetCurrent()
+        if needsTransformerLoad {
+            onEvent?(.loading(component: .transformer))
+        }
+
         let condTr: Ideogram4Transformer
         if let existing = conditionalTransformer {
             condTr = existing
         } else {
-            let t0 = CFAbsoluteTimeGetCurrent()
             let loaded = try Ideogram4Transformer(safetensors: paths.conditionalTransformerURL)
-            loadSeconds += CFAbsoluteTimeGetCurrent() - t0
             conditionalTransformer = loaded
             condTr = loaded
         }
 
+        if shouldCancel?() == true { throw QISCancelled() }
         let uncondTr: Ideogram4Transformer
         if let existing = unconditionalTransformer {
             uncondTr = existing
         } else {
-            let t0 = CFAbsoluteTimeGetCurrent()
             let loaded = try Ideogram4Transformer(safetensors: paths.unconditionalTransformerURL)
-            loadSeconds += CFAbsoluteTimeGetCurrent() - t0
             unconditionalTransformer = loaded
             uncondTr = loaded
         }
 
+        if needsTransformerLoad {
+            let dt = CFAbsoluteTimeGetCurrent() - trLoadStart
+            loadSeconds += dt
+            onEvent?(.loaded(component: .transformer, seconds: dt))
+        }
+
         // 3. Denoise loop.
+        if shouldCancel?() == true { throw QISCancelled() }
+        onEvent?(.stage(.denoise))
         var z = Ideogram4LatentCreator.createNoise(
             seed: seed,
             height: height,
@@ -181,6 +209,7 @@ public final class Ideogram4Pipeline {
         stepSeconds.reserveCapacity(numSteps)
 
         for stepIndex in 0 ..< numSteps {
+            if shouldCancel?() == true { throw QISCancelled() }
             let stepStart = CFAbsoluteTimeGetCurrent()
             let scheduleIndex = numSteps - 1 - stepIndex
             let tVal = tValues[scheduleIndex]
@@ -200,22 +229,30 @@ public final class Ideogram4Pipeline {
                 unconditionalTransformer: uncondTr
             )
             eval(z)
-            stepSeconds.append(CFAbsoluteTimeGetCurrent() - stepStart)
+            let stepDt = CFAbsoluteTimeGetCurrent() - stepStart
+            stepSeconds.append(stepDt)
+            onEvent?(.step(step: stepIndex + 1, steps: numSteps, seconds: stepDt))
             progress?(stepIndex, z)
         }
 
         // 4. Decode latents with FLUX.2 VAE.
+        if shouldCancel?() == true { throw QISCancelled() }
         let activeVAE: Flux2VAE
         if let existing = vae {
             activeVAE = existing
         } else {
+            onEvent?(.loading(component: .vae))
             let t0 = CFAbsoluteTimeGetCurrent()
             let loaded = try Flux2VAE(safetensors: paths.vaeURL)
-            loadSeconds += CFAbsoluteTimeGetCurrent() - t0
+            let dt = CFAbsoluteTimeGetCurrent() - t0
+            loadSeconds += dt
             vae = loaded
             activeVAE = loaded
+            onEvent?(.loaded(component: .vae, seconds: dt))
         }
 
+        if shouldCancel?() == true { throw QISCancelled() }
+        onEvent?(.stage(.decode))
         let decodeStart = CFAbsoluteTimeGetCurrent()
         let unpacked = Ideogram4LatentCreator.unpackLatents(z, height: height, width: width)
         let decoded = activeVAE.decode(unpacked)

@@ -140,10 +140,12 @@ public func writeH3ImageUInt8PNG(
 public final class H3ImagePipeline {
     private let paths: H3ImageModelPaths
     private let quantize8Bit: Bool
+    private var vae: H3ImageVAE?
 
-    public init(paths: H3ImageModelPaths, quantize8Bit: Bool = true) {
+    public init(paths: H3ImageModelPaths, quantize8Bit: Bool = true, vae: H3ImageVAE? = nil) {
         self.paths = paths
         self.quantize8Bit = quantize8Bit
+        self.vae = vae
     }
 
     /// Generates an ImageNet-normalized decoded tensor `(1, 3, canvasH, canvasW)` float32 and uint8 RGB `(canvasH, canvasW, 3)`.
@@ -154,7 +156,9 @@ public final class H3ImagePipeline {
         height: Int = 1024,
         minGenerationArea: Int = H3ImageConstants.defaultMinGenerationArea,
         seed: UInt64 = 42,
-        progress: ((Int, MLXArray) -> Void)? = nil
+        progress: ((Int, MLXArray) -> Void)? = nil,
+        shouldCancel: (() -> Bool)? = nil,
+        onEvent: ((QISPipelineEvent) -> Void)? = nil
     ) throws -> (decoded: MLXArray, imageU8: MLXArray) {
         let res = try generateWithMetrics(
             prompt: prompt,
@@ -162,7 +166,9 @@ public final class H3ImagePipeline {
             height: height,
             minGenerationArea: minGenerationArea,
             seed: seed,
-            progress: progress
+            progress: progress,
+            shouldCancel: shouldCancel,
+            onEvent: onEvent
         )
         return (res.decoded, res.imageU8)
     }
@@ -173,22 +179,29 @@ public final class H3ImagePipeline {
         height: Int = 1024,
         minGenerationArea: Int = H3ImageConstants.defaultMinGenerationArea,
         seed: UInt64 = 42,
-        progress: ((Int, MLXArray) -> Void)? = nil
+        progress: ((Int, MLXArray) -> Void)? = nil,
+        shouldCancel: (() -> Bool)? = nil,
+        onEvent: ((QISPipelineEvent) -> Void)? = nil
     ) throws -> (decoded: MLXArray, imageU8: MLXArray, metrics: H3ImageGenerationMetrics) {
         let totalStart = CFAbsoluteTimeGetCurrent()
 
         // 1. Text conditioner (~48 GB bf16) -> encode -> release + clearCache before DiT loads.
+        if shouldCancel?() == true { throw QISCancelled() }
         let textLoadSeconds: Double
         let encodeSeconds: Double
         let promptEmbeds: MLXArray
         do {
+            onEvent?(.loading(component: .textEncoder))
             let t0 = CFAbsoluteTimeGetCurrent()
             let conditioner = try H3ImageConditioner(
                 tokenizerDirectory: paths.tokenizerDirectory,
                 textEncoderDirectory: paths.textEncoderDirectory
             )
             textLoadSeconds = CFAbsoluteTimeGetCurrent() - t0
+            onEvent?(.loaded(component: .textEncoder, seconds: textLoadSeconds))
 
+            if shouldCancel?() == true { throw QISCancelled() }
+            onEvent?(.stage(.encode))
             let t1 = CFAbsoluteTimeGetCurrent()
             promptEmbeds = conditioner.encodePrompt(prompt)
             eval(promptEmbeds)
@@ -206,7 +219,9 @@ public final class H3ImagePipeline {
             textLoadSeconds: textLoadSeconds,
             encodeSeconds: encodeSeconds,
             totalStart: totalStart,
-            progress: progress
+            progress: progress,
+            shouldCancel: shouldCancel,
+            onEvent: onEvent
         )
     }
 
@@ -222,7 +237,9 @@ public final class H3ImagePipeline {
         textLoadSeconds: Double = 0,
         encodeSeconds: Double = 0,
         totalStart: CFAbsoluteTime? = nil,
-        progress: ((Int, MLXArray) -> Void)? = nil
+        progress: ((Int, MLXArray) -> Void)? = nil,
+        shouldCancel: (() -> Bool)? = nil,
+        onEvent: ((QISPipelineEvent) -> Void)? = nil
     ) throws -> (decoded: MLXArray, imageU8: MLXArray, metrics: H3ImageGenerationMetrics) {
         let startTime = totalStart ?? CFAbsoluteTimeGetCurrent()
         let numTextTokens = promptEmbeds.dim(1)
@@ -235,6 +252,7 @@ public final class H3ImagePipeline {
         let scheduler = H3ImageScheduler()
 
         // 2. Load DiT (q8 shard-by-shard ~35 GB) and run the 6-step PDD loop, then release before VAE.
+        if shouldCancel?() == true { throw QISCancelled() }
         var latents: MLXArray = initialNoise ?? H3ImageLayout.createNoise(
             seed: seed,
             latentHeight: layout.latentHeight,
@@ -247,14 +265,20 @@ public final class H3ImagePipeline {
         stepSeconds.reserveCapacity(scheduler.numSteps)
 
         do {
+            onEvent?(.loading(component: .transformer))
             let t0 = CFAbsoluteTimeGetCurrent()
             let transformer = try H3ImageTransformer(
                 directory: paths.transformerDirectory,
                 quantize8Bit: quantize8Bit
             )
             ditLoadSeconds = CFAbsoluteTimeGetCurrent() - t0
+            onEvent?(.loaded(component: .transformer, seconds: ditLoadSeconds))
+
+            if shouldCancel?() == true { throw QISCancelled() }
+            onEvent?(.stage(.denoise))
 
             for stepIdx in 0 ..< scheduler.numSteps {
+                if shouldCancel?() == true { throw QISCancelled() }
                 let s0 = CFAbsoluteTimeGetCurrent()
                 let ts = MLXArray([scheduler.timesteps[stepIdx]])
                 let velocity = transformer(
@@ -270,26 +294,42 @@ public final class H3ImagePipeline {
                 )
                 latents = scheduler.step(modelOutput: velocity, stepIndex: stepIdx, sample: latents)
                 eval(latents)
-                stepSeconds.append(CFAbsoluteTimeGetCurrent() - s0)
+                let stepDt = CFAbsoluteTimeGetCurrent() - s0
+                stepSeconds.append(stepDt)
+                onEvent?(.step(step: stepIdx + 1, steps: scheduler.numSteps, seconds: stepDt))
                 progress?(stepIdx, latents)
             }
         }
         Memory.clearCache()
 
         // 3. Unpack and decode with 2D ViT VAE.
+        if shouldCancel?() == true { throw QISCancelled() }
         let unpacked = H3ImageLayout.unpatchifyLatents(
             latents,
             latentHeight: layout.latentHeight,
             latentWidth: layout.latentWidth
         )
 
-        let vaeLoadStart = CFAbsoluteTimeGetCurrent()
-        let vae = try H3ImageVAE(safetensors: paths.vaeURL)
-        let vaeLoadSeconds = CFAbsoluteTimeGetCurrent() - vaeLoadStart
+        let activeVAE: H3ImageVAE
+        let vaeLoadSeconds: Double
+        if let existing = vae {
+            activeVAE = existing
+            vaeLoadSeconds = 0
+        } else {
+            onEvent?(.loading(component: .vae))
+            let vaeLoadStart = CFAbsoluteTimeGetCurrent()
+            let loaded = try H3ImageVAE(safetensors: paths.vaeURL)
+            vaeLoadSeconds = CFAbsoluteTimeGetCurrent() - vaeLoadStart
+            vae = loaded
+            activeVAE = loaded
+            onEvent?(.loaded(component: .vae, seconds: vaeLoadSeconds))
+        }
 
+        if shouldCancel?() == true { throw QISCancelled() }
+        onEvent?(.stage(.decode))
         let decodeStart = CFAbsoluteTimeGetCurrent()
-        let denormLatents = vae.denormalizeLatents(unpacked)
-        let decoded = vae.decode(denormLatents)
+        let denormLatents = activeVAE.denormalizeLatents(unpacked)
+        let decoded = activeVAE.decode(denormLatents)
         let imageU8 = h3ImageDecodedToUInt8(decoded)
         eval(decoded, imageU8)
         let decodeSeconds = CFAbsoluteTimeGetCurrent() - decodeStart

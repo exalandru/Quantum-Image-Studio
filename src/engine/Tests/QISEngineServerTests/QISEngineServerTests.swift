@@ -1,0 +1,653 @@
+import Foundation
+import XCTest
+
+private final class EngineProcess {
+    let process: Process
+    let stdinPipe: Pipe
+    let stdoutPipe: Pipe
+    let stderrPipe: Pipe
+
+    private let lineLock = NSCondition()
+    private var lines: [String] = []
+    private var stdoutClosed = false
+    private var stderrData = Data()
+    private let stderrLock = NSLock()
+
+    init(executableURL: URL, arguments: [String] = ["--serve"], environment: [String: String] = [:]) throws {
+        self.process = Process()
+        self.stdinPipe = Pipe()
+        self.stdoutPipe = Pipe()
+        self.stderrPipe = Pipe()
+
+        process.executableURL = executableURL
+        process.arguments = arguments
+        var env = ProcessInfo.processInfo.environment
+        env["MLX_CONV_WINOGRAD"] = "0"
+        for (k, v) in environment {
+            env[k] = v
+        }
+        process.environment = env
+        process.standardInput = stdinPipe
+        process.standardOutput = stdoutPipe
+        process.standardError = stderrPipe
+
+        try process.run()
+
+        let outFD = stdoutPipe.fileHandleForReading.fileDescriptor
+        Thread.detachNewThread { [weak self] in
+            guard let self else { return }
+            var buffer = Data()
+            let chunk = UnsafeMutablePointer<UInt8>.allocate(capacity: 65536)
+            defer { chunk.deallocate() }
+            while true {
+                let n = Darwin.read(outFD, chunk, 65536)
+                if n <= 0 { break }
+                buffer.append(chunk, count: n)
+                while let nl = buffer.firstIndex(of: 0x0A) {
+                    let line = String(decoding: buffer[buffer.startIndex ..< nl], as: UTF8.self)
+                    buffer.removeSubrange(buffer.startIndex ... nl)
+                    self.lineLock.lock()
+                    self.lines.append(line)
+                    self.lineLock.broadcast()
+                    self.lineLock.unlock()
+                }
+            }
+            self.lineLock.lock()
+            self.stdoutClosed = true
+            self.lineLock.broadcast()
+            self.lineLock.unlock()
+        }
+
+        let errFD = stderrPipe.fileHandleForReading.fileDescriptor
+        Thread.detachNewThread { [weak self] in
+            guard let self else { return }
+            let chunk = UnsafeMutablePointer<UInt8>.allocate(capacity: 16384)
+            defer { chunk.deallocate() }
+            while true {
+                let n = Darwin.read(errFD, chunk, 16384)
+                if n <= 0 { break }
+                self.stderrLock.lock()
+                self.stderrData.append(chunk, count: n)
+                self.stderrLock.unlock()
+            }
+        }
+    }
+
+    func sendRaw(_ text: String) throws {
+        guard let data = text.data(using: .utf8) else { return }
+        try stdinPipe.fileHandleForWriting.write(contentsOf: data)
+    }
+
+    func sendJSON(_ obj: [String: Any]) throws {
+        var data = try JSONSerialization.data(withJSONObject: obj)
+        data.append(0x0A)
+        try stdinPipe.fileHandleForWriting.write(contentsOf: data)
+    }
+
+    func closeStdin() {
+        try? stdinPipe.fileHandleForWriting.close()
+    }
+
+    func nextEvent(timeout: TimeInterval = 30.0) throws -> [String: Any]? {
+        let deadline = Date().addingTimeInterval(timeout)
+        lineLock.lock()
+        while lines.isEmpty && !stdoutClosed {
+            if !lineLock.wait(until: deadline) {
+                lineLock.unlock()
+                throw NSError(
+                    domain: "EngineProcess",
+                    code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: "timed out waiting for event; stderr:\n\(stderrText())"]
+                )
+            }
+        }
+        if lines.isEmpty {
+            lineLock.unlock()
+            return nil
+        }
+        let line = lines.removeFirst()
+        lineLock.unlock()
+        guard let data = line.data(using: .utf8),
+              let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else {
+            throw NSError(
+                domain: "EngineProcess",
+                code: 2,
+                userInfo: [NSLocalizedDescriptionKey: "non-JSON stdout line: \(line)"]
+            )
+        }
+        return obj
+    }
+
+    func waitForExit(timeout: TimeInterval = 5.0) -> Int32? {
+        let deadline = Date().addingTimeInterval(timeout)
+        while process.isRunning && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        if process.isRunning {
+            return nil
+        }
+        process.waitUntilExit()
+        return process.terminationStatus
+    }
+
+    func terminateAndWait() {
+        if process.isRunning {
+            closeStdin()
+            if waitForExit(timeout: 2.0) == nil {
+                process.terminate()
+                _ = waitForExit(timeout: 2.0)
+            }
+        }
+    }
+
+    func stderrText() -> String {
+        stderrLock.lock()
+        defer { stderrLock.unlock() }
+        return String(decoding: stderrData, as: UTF8.self)
+    }
+}
+
+final class QISEngineServerTests: XCTestCase {
+    private var tempDir: URL!
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("qis-engine-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        if let tempDir {
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+        try super.tearDownWithError()
+    }
+
+    private func engineExecutableURL() throws -> URL {
+        let bundleDir = Bundle(for: type(of: self)).bundleURL.deletingLastPathComponent()
+        let direct = bundleDir.appendingPathComponent("qis-engine")
+        if FileManager.default.isExecutableFile(atPath: direct.path) {
+            return direct
+        }
+        let repoEngineDir = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let fallback = repoEngineDir.appendingPathComponent(".build/debug/qis-engine")
+        if FileManager.default.isExecutableFile(atPath: fallback.path) {
+            return fallback
+        }
+        XCTFail("qis-engine binary not found at \(direct.path) or \(fallback.path)")
+        throw NSError(domain: "QISEngineServerTests", code: 1)
+    }
+
+    private func krea2SnapshotRoot() throws -> URL {
+        let path = ProcessInfo.processInfo.environment["QIS_KREA2_SNAPSHOT"]
+            ?? "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--krea--Krea-2-Turbo/snapshots/98e0fe118d17c9e3547fbb2e25acdbae2cadf7c7"
+        let root = URL(fileURLWithPath: path, isDirectory: true)
+        let required = [
+            root.appendingPathComponent("turbo.safetensors").path,
+            root.appendingPathComponent("text_encoder/model.safetensors").path,
+            root.appendingPathComponent("tokenizer/tokenizer.json").path,
+            root.appendingPathComponent("vae/diffusion_pytorch_model.safetensors").path,
+        ]
+        for file in required {
+            try XCTSkipUnless(
+                FileManager.default.fileExists(atPath: file),
+                "Krea 2 weights missing: \(file)"
+            )
+        }
+        return root
+    }
+
+    // MARK: - Fast tests (no GPU weights required)
+
+    func testUsageExitCodeOnInvalidArgs() throws {
+        let exe = try engineExecutableURL()
+        let proc = Process()
+        proc.executableURL = exe
+        proc.arguments = []
+        let errPipe = Pipe()
+        proc.standardError = errPipe
+        try proc.run()
+        proc.waitUntilExit()
+
+        XCTAssertEqual(proc.terminationStatus, 2)
+        let errText = String(decoding: errPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        XCTAssertTrue(errText.contains("--serve"), "expected usage on stderr, got: \(errText)")
+    }
+
+    func testReadyAndMalformedLineKeepsRunning() throws {
+        let engine = try EngineProcess(executableURL: try engineExecutableURL())
+        defer { engine.terminateAndWait() }
+
+        let ready = try XCTUnwrap(try engine.nextEvent(timeout: 5.0))
+        XCTAssertEqual(ready["event"] as? String, "ready")
+        XCTAssertEqual(ready["protocol"] as? Int, 1)
+        XCTAssertNotNil(ready["pid"] as? Int)
+        let families = try XCTUnwrap(ready["families"] as? [String])
+        XCTAssertEqual(Set(families), Set(["krea2", "ideogram4", "h3image"]))
+
+        try engine.sendRaw("this is not json\n")
+        let err = try XCTUnwrap(try engine.nextEvent(timeout: 5.0))
+        XCTAssertEqual(err["event"] as? String, "error")
+        XCTAssertNil(err["id"])
+        XCTAssertEqual(err["code"] as? String, "invalid")
+
+        // Process keeps running: unload still works.
+        try engine.sendJSON(["cmd": "unload"])
+        let unloaded = try XCTUnwrap(try engine.nextEvent(timeout: 5.0))
+        XCTAssertEqual(unloaded["event"] as? String, "unloaded")
+
+        try engine.sendJSON(["cmd": "quit"])
+        XCTAssertEqual(engine.waitForExit(timeout: 5.0), 0)
+    }
+
+    func testValidationErrorsWriteNoFiles() throws {
+        let engine = try EngineProcess(executableURL: try engineExecutableURL())
+        defer { engine.terminateAndWait() }
+
+        let ready = try XCTUnwrap(try engine.nextEvent(timeout: 5.0))
+        XCTAssertEqual(ready["event"] as? String, "ready")
+
+        let outBadFamily = tempDir.appendingPathComponent("bad-family.png").path
+        try engine.sendJSON([
+            "cmd": "generate",
+            "id": "req-family",
+            "family": "flux99",
+            "weights": ["root": tempDir.path],
+            "prompt": "hello",
+            "width": 512,
+            "height": 512,
+            "seed": 1,
+            "out": outBadFamily,
+        ])
+        let errFamily = try XCTUnwrap(try engine.nextEvent(timeout: 5.0))
+        XCTAssertEqual(errFamily["event"] as? String, "error")
+        XCTAssertEqual(errFamily["id"] as? String, "req-family")
+        XCTAssertEqual(errFamily["code"] as? String, "invalid")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: outBadFamily))
+
+        // Invalid size for Ideogram 4 (not a multiple of 16 and below 256).
+        let outBadSize = tempDir.appendingPathComponent("bad-size.png").path
+        try engine.sendJSON([
+            "cmd": "generate",
+            "id": "req-size-i4",
+            "family": "ideogram4",
+            "weights": ["root": tempDir.path],
+            "prompt": "hello",
+            "width": 100,
+            "height": 512,
+            "seed": 2,
+            "out": outBadSize,
+        ])
+        let errSizeI4 = try XCTUnwrap(try engine.nextEvent(timeout: 5.0))
+        XCTAssertEqual(errSizeI4["event"] as? String, "error")
+        XCTAssertEqual(errSizeI4["id"] as? String, "req-size-i4")
+        XCTAssertEqual(errSizeI4["code"] as? String, "invalid")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: outBadSize))
+
+        // Invalid size for Krea 2 (not a multiple of 8).
+        try engine.sendJSON([
+            "cmd": "generate",
+            "id": "req-size-k2",
+            "family": "krea2",
+            "weights": ["root": tempDir.path],
+            "prompt": "hello",
+            "width": 510,
+            "height": 512,
+            "seed": 3,
+            "out": outBadSize,
+        ])
+        let errSizeK2 = try XCTUnwrap(try engine.nextEvent(timeout: 5.0))
+        XCTAssertEqual(errSizeK2["event"] as? String, "error")
+        XCTAssertEqual(errSizeK2["id"] as? String, "req-size-k2")
+        XCTAssertEqual(errSizeK2["code"] as? String, "invalid")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: outBadSize))
+
+        // Missing weights directory.
+        let outMissingWeights = tempDir.appendingPathComponent("missing-weights.png").path
+        let missingRoot = tempDir.appendingPathComponent("does-not-exist").path
+        try engine.sendJSON([
+            "cmd": "generate",
+            "id": "req-weights",
+            "family": "krea2",
+            "weights": ["root": missingRoot],
+            "prompt": "hello",
+            "width": 512,
+            "height": 512,
+            "seed": 4,
+            "out": outMissingWeights,
+        ])
+        let errWeights = try XCTUnwrap(try engine.nextEvent(timeout: 5.0))
+        XCTAssertEqual(errWeights["event"] as? String, "error")
+        XCTAssertEqual(errWeights["id"] as? String, "req-weights")
+        XCTAssertEqual(errWeights["code"] as? String, "weights")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: outMissingWeights))
+
+        try engine.sendJSON(["cmd": "quit"])
+        XCTAssertEqual(engine.waitForExit(timeout: 5.0), 0)
+    }
+
+    func testExitOnQuit() throws {
+        let engine = try EngineProcess(executableURL: try engineExecutableURL())
+        defer { engine.terminateAndWait() }
+
+        _ = try XCTUnwrap(try engine.nextEvent(timeout: 5.0))
+        try engine.sendJSON(["cmd": "quit"])
+        XCTAssertEqual(engine.waitForExit(timeout: 5.0), 0)
+    }
+
+    func testExitOnStdinEOF() throws {
+        let engine = try EngineProcess(executableURL: try engineExecutableURL())
+        defer { engine.terminateAndWait() }
+
+        _ = try XCTUnwrap(try engine.nextEvent(timeout: 5.0))
+        engine.closeStdin()
+        XCTAssertEqual(engine.waitForExit(timeout: 5.0), 0)
+    }
+
+    func testExitOnParentDeath() throws {
+        let exe = try engineExecutableURL()
+        // Keep stdin open from this test process so qis-engine does NOT exit via stdin EOF;
+        // it must exit because its intermediate /bin/sh parent died.
+        let keepOpenStdin = Pipe()
+        let outPipe = Pipe()
+        defer {
+            try? keepOpenStdin.fileHandleForWriting.close()
+            try? keepOpenStdin.fileHandleForReading.close()
+        }
+
+        let launcher = Process()
+        launcher.executableURL = URL(fileURLWithPath: "/bin/sh")
+        // `<&0` overrides POSIX sh's default /dev/null stdin for backgrounded jobs so stdin stays open.
+        launcher.arguments = ["-c", "\"$1\" --serve <&0 >/dev/null 2>/dev/null & echo $!", "_", exe.path]
+        launcher.standardInput = keepOpenStdin
+        launcher.standardOutput = outPipe
+        let start = Date()
+        try launcher.run()
+        launcher.waitUntilExit()
+        XCTAssertEqual(launcher.terminationStatus, 0)
+
+        let pidText = String(decoding: outPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let childPid = try XCTUnwrap(pid_t(pidText), "failed to parse child pid from: '\(pidText)'")
+
+        defer {
+            if Darwin.kill(childPid, 0) == 0 {
+                Darwin.kill(childPid, SIGKILL)
+            }
+        }
+
+        // Wait briefly to confirm it did NOT exit immediately from stdin EOF.
+        Thread.sleep(forTimeInterval: 0.4)
+        XCTAssertEqual(Darwin.kill(childPid, 0), 0, "qis-engine exited prematurely (stdin should stay open)")
+
+        let deadline = start.addingTimeInterval(5.0)
+        var exited = false
+        while Date() < deadline {
+            if Darwin.kill(childPid, 0) != 0 && errno == ESRCH {
+                exited = true
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        XCTAssertTrue(exited, "qis-engine (pid \(childPid)) did not exit within 5 s after parent death")
+    }
+
+    func testIdleExit() throws {
+        let start = Date()
+        let engine = try EngineProcess(
+            executableURL: try engineExecutableURL(),
+            arguments: ["--serve", "--idle-exit", "2"]
+        )
+        defer { engine.terminateAndWait() }
+
+        let ready = try XCTUnwrap(try engine.nextEvent(timeout: 5.0))
+        XCTAssertEqual(ready["event"] as? String, "ready")
+
+        let status = engine.waitForExit(timeout: 5.0)
+        let elapsed = Date().timeIntervalSince(start)
+        XCTAssertEqual(status, 0)
+        XCTAssertGreaterThanOrEqual(elapsed, 1.5, "exited too early for --idle-exit 2 (\(elapsed)s)")
+        XCTAssertLessThan(elapsed, 5.0, "took too long for --idle-exit 2 (\(elapsed)s)")
+    }
+
+    // MARK: - Heavy tests (real Krea 2 weights)
+
+    func testHeavyKrea2WarmDeterminismAndUnload() throws {
+        let root = try krea2SnapshotRoot()
+        let engine = try EngineProcess(executableURL: try engineExecutableURL())
+        defer { engine.terminateAndWait() }
+
+        let ready = try XCTUnwrap(try engine.nextEvent(timeout: 5.0))
+        XCTAssertEqual(ready["event"] as? String, "ready")
+
+        let out1 = tempDir.appendingPathComponent("krea2-run1.png")
+        let out2 = tempDir.appendingPathComponent("krea2-run2.png")
+        let out3 = tempDir.appendingPathComponent("krea2-run3.png")
+
+        func collectUntilTerminal(id: String) throws -> (events: [[String: Any]], terminal: [String: Any]) {
+            var all: [[String: Any]] = []
+            while true {
+                let ev = try XCTUnwrap(try engine.nextEvent(timeout: 180.0))
+                all.append(ev)
+                let kind = ev["event"] as? String
+                if kind == "done" || kind == "cancelled" || kind == "error" {
+                    XCTAssertEqual(ev["id"] as? String, id)
+                    return (all, ev)
+                }
+            }
+        }
+
+        // 1. Cold Krea 2 512x512 4-step request
+        try engine.sendJSON([
+            "cmd": "generate",
+            "id": "k1",
+            "family": "krea2",
+            "weights": ["root": root.path],
+            "prompt": "a red ceramic mug on a wooden table, studio lighting",
+            "width": 512,
+            "height": 512,
+            "steps": 4,
+            "seed": 12345,
+            "sampler": "er_sde",
+            "out": out1.path,
+        ])
+        let (events1, done1) = try collectUntilTerminal(id: "k1")
+        XCTAssertEqual(done1["event"] as? String, "done", "stderr: \(engine.stderrText())")
+        let sec1 = try XCTUnwrap(done1["seconds"] as? Double)
+        let peak1 = try XCTUnwrap(done1["peakMemoryGB"] as? Double)
+        XCTAssertGreaterThan(peak1, 0.0)
+        XCTAssertTrue(events1.contains { ($0["event"] as? String) == "loading" })
+        XCTAssertEqual(events1.filter { ($0["event"] as? String) == "step" }.count, 4)
+
+        // 2. Warm Krea 2 512x512 4-step request with the same seed
+        try engine.sendJSON([
+            "cmd": "generate",
+            "id": "k2",
+            "family": "krea2",
+            "weights": ["root": root.path],
+            "prompt": "a red ceramic mug on a wooden table, studio lighting",
+            "width": 512,
+            "height": 512,
+            "steps": 4,
+            "seed": 12345,
+            "sampler": "er_sde",
+            "out": out2.path,
+        ])
+        let (events2, done2) = try collectUntilTerminal(id: "k2")
+        XCTAssertEqual(done2["event"] as? String, "done")
+        let sec2 = try XCTUnwrap(done2["seconds"] as? Double)
+        XCTAssertFalse(
+            events2.contains { ($0["event"] as? String) == "loading" },
+            "second same-family request must not emit loading"
+        )
+        XCTAssertLessThan(sec2, sec1, "warm request (\(sec2)s) should be faster than cold (\(sec1)s)")
+
+        let png1 = try Data(contentsOf: out1)
+        let png2 = try Data(contentsOf: out2)
+        XCTAssertEqual(png1, png2, "same-seed Krea 2 PNG outputs must be byte-for-byte identical")
+
+        // 3. Unload -> unloaded -> next request emits loading again
+        try engine.sendJSON(["cmd": "unload"])
+        let unloaded = try XCTUnwrap(try engine.nextEvent(timeout: 30.0))
+        XCTAssertEqual(unloaded["event"] as? String, "unloaded")
+
+        try engine.sendJSON([
+            "cmd": "generate",
+            "id": "k3",
+            "family": "krea2",
+            "weights": ["root": root.path],
+            "prompt": "a blue glass vase on a sunlit sill",
+            "width": 512,
+            "height": 512,
+            "steps": 1,
+            "seed": 99,
+            "sampler": "euler",
+            "out": out3.path,
+        ])
+        let (events3, done3) = try collectUntilTerminal(id: "k3")
+        XCTAssertEqual(done3["event"] as? String, "done")
+        XCTAssertTrue(
+            events3.contains { ($0["event"] as? String) == "loading" },
+            "request after unload must emit loading again"
+        )
+
+        try engine.sendJSON(["cmd": "quit"])
+        XCTAssertEqual(engine.waitForExit(timeout: 5.0), 0)
+    }
+
+    func testHeavyKrea2BusyAndCancelThenRecover() throws {
+        let root = try krea2SnapshotRoot()
+        let engine = try EngineProcess(executableURL: try engineExecutableURL())
+        defer { engine.terminateAndWait() }
+
+        let ready = try XCTUnwrap(try engine.nextEvent(timeout: 5.0))
+        XCTAssertEqual(ready["event"] as? String, "ready")
+
+        let outBusy1 = tempDir.appendingPathComponent("busy-1.png")
+        let outBusy2 = tempDir.appendingPathComponent("busy-2.png")
+        let outCancelled = tempDir.appendingPathComponent("cancelled.png")
+        let outAfterCancel = tempDir.appendingPathComponent("after-cancel.png")
+
+        // 1. Busy rejection: send second generate while first is running
+        try engine.sendJSON([
+            "cmd": "generate",
+            "id": "b1",
+            "family": "krea2",
+            "weights": ["root": root.path],
+            "prompt": "minimalist geometric poster",
+            "width": 512,
+            "height": 512,
+            "steps": 4,
+            "seed": 7,
+            "out": outBusy1.path,
+        ])
+
+        var sentSecond = false
+        var sawBusyError = false
+        var b1Done = false
+
+        while !b1Done || !sawBusyError {
+            let ev = try XCTUnwrap(try engine.nextEvent(timeout: 180.0))
+            let kind = ev["event"] as? String
+            let evId = ev["id"] as? String
+
+            if !sentSecond && (kind == "loading" || kind == "stage" || kind == "step") {
+                sentSecond = true
+                try engine.sendJSON([
+                    "cmd": "generate",
+                    "id": "b2",
+                    "family": "krea2",
+                    "weights": ["root": root.path],
+                    "prompt": "second request",
+                    "width": 512,
+                    "height": 512,
+                    "steps": 4,
+                    "seed": 8,
+                    "out": outBusy2.path,
+                ])
+            }
+
+            if kind == "error" && evId == "b2" {
+                XCTAssertEqual(ev["code"] as? String, "busy")
+                sawBusyError = true
+            } else if kind == "done" && evId == "b1" {
+                b1Done = true
+            } else if kind == "error" && evId == "b1" {
+                XCTFail("first request failed unexpectedly: \(ev)")
+                break
+            }
+        }
+        XCTAssertTrue(sawBusyError)
+        XCTAssertTrue(b1Done)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: outBusy1.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: outBusy2.path))
+
+        // 2. Cancel after first step -> cancelled, no file at out
+        try engine.sendJSON([
+            "cmd": "generate",
+            "id": "c1",
+            "family": "krea2",
+            "weights": ["root": root.path],
+            "prompt": "mountain lake at dawn",
+            "width": 512,
+            "height": 512,
+            "steps": 8,
+            "seed": 11,
+            "out": outCancelled.path,
+        ])
+
+        var sentCancel = false
+        var sawCancelled = false
+        while !sawCancelled {
+            let ev = try XCTUnwrap(try engine.nextEvent(timeout: 180.0))
+            let kind = ev["event"] as? String
+            if kind == "step" && !sentCancel {
+                sentCancel = true
+                try engine.sendJSON(["cmd": "cancel", "id": "c1"])
+            } else if kind == "cancelled" {
+                XCTAssertEqual(ev["id"] as? String, "c1")
+                sawCancelled = true
+            } else if kind == "done" || kind == "error" {
+                XCTFail("expected cancelled for c1, got \(ev)")
+                break
+            }
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: outCancelled.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: outCancelled.path + ".part"))
+
+        // 3. Following generate still succeeds
+        try engine.sendJSON([
+            "cmd": "generate",
+            "id": "c2",
+            "family": "krea2",
+            "weights": ["root": root.path],
+            "prompt": "mountain lake at dawn",
+            "width": 512,
+            "height": 512,
+            "steps": 2,
+            "seed": 12,
+            "out": outAfterCancel.path,
+        ])
+        var c2Done = false
+        while !c2Done {
+            let ev = try XCTUnwrap(try engine.nextEvent(timeout: 180.0))
+            let kind = ev["event"] as? String
+            if kind == "done" {
+                XCTAssertEqual(ev["id"] as? String, "c2")
+                c2Done = true
+            } else if kind == "error" || kind == "cancelled" {
+                XCTFail("expected done for c2, got \(ev)")
+                break
+            }
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: outAfterCancel.path))
+
+        try engine.sendJSON(["cmd": "quit"])
+        XCTAssertEqual(engine.waitForExit(timeout: 5.0), 0)
+    }
+}

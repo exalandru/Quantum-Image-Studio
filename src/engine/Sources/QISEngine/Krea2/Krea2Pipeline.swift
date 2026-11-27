@@ -109,16 +109,22 @@ public func writeKrea2PNG(_ decoded: MLXArray, to url: URL) throws {
 
 /// End-to-end Krea 2 text-to-image pipeline.
 ///
-/// Memory lifecycle: encodes the prompt with `Krea2TextConditioner` (bf16), evaluates the prompt
-/// embeddings, and releases the text encoder + clears the Metal cache before loading/running
-/// the 26 GB bf16 `Krea2Transformer` (mflux keeps both resident at ~42 GB peak).
+/// Memory lifecycle: loads `Krea2TextConditioner` (bf16), `Krea2Transformer` (bf16), and
+/// `QwenImageVAE` (float32) lazily on first use and keeps them resident across requests.
 public final class Krea2Pipeline {
     private let paths: Krea2ModelPaths
+    private var conditioner: Krea2TextConditioner?
     private var transformer: Krea2Transformer?
     private var vae: QwenImageVAE?
 
-    public init(paths: Krea2ModelPaths, transformer: Krea2Transformer? = nil, vae: QwenImageVAE? = nil) {
+    public init(
+        paths: Krea2ModelPaths,
+        conditioner: Krea2TextConditioner? = nil,
+        transformer: Krea2Transformer? = nil,
+        vae: QwenImageVAE? = nil
+    ) {
         self.paths = paths
+        self.conditioner = conditioner
         self.transformer = transformer
         self.vae = vae
     }
@@ -132,7 +138,9 @@ public final class Krea2Pipeline {
         steps: Int = 8,
         seed: UInt64 = 42,
         scheduler: Krea2SchedulerKind = .erSDE,
-        progress: ((Int, MLXArray) -> Void)? = nil
+        progress: ((Int, MLXArray) -> Void)? = nil,
+        shouldCancel: (() -> Bool)? = nil,
+        onEvent: ((QISPipelineEvent) -> Void)? = nil
     ) throws -> MLXArray {
         try generateWithMetrics(
             prompt: prompt,
@@ -141,7 +149,9 @@ public final class Krea2Pipeline {
             steps: steps,
             seed: seed,
             scheduler: scheduler,
-            progress: progress
+            progress: progress,
+            shouldCancel: shouldCancel,
+            onEvent: onEvent
         ).decoded
     }
 
@@ -153,43 +163,58 @@ public final class Krea2Pipeline {
         steps: Int = 8,
         seed: UInt64 = 42,
         scheduler: Krea2SchedulerKind = .erSDE,
-        progress: ((Int, MLXArray) -> Void)? = nil
+        progress: ((Int, MLXArray) -> Void)? = nil,
+        shouldCancel: (() -> Bool)? = nil,
+        onEvent: ((QISPipelineEvent) -> Void)? = nil
     ) throws -> (decoded: MLXArray, metrics: Krea2GenerationMetrics) {
         let totalStart = CFAbsoluteTimeGetCurrent()
         var loadSeconds = 0.0
 
-        // 1. Encode prompt with bf16 text encoder, then release it before the transformer runs.
-        let embeds: MLXArray
-        let encodeSeconds: Double
-        do {
+        // 1. Ensure bf16 text conditioner is loaded, then encode prompt.
+        if shouldCancel?() == true { throw QISCancelled() }
+        let activeConditioner: Krea2TextConditioner
+        if let existing = conditioner {
+            activeConditioner = existing
+        } else {
+            onEvent?(.loading(component: .textEncoder))
             let teLoadStart = CFAbsoluteTimeGetCurrent()
-            let conditioner = try Krea2TextConditioner(
+            let loaded = try Krea2TextConditioner(
                 tokenizerDirectory: paths.tokenizerDirectory,
                 textEncoderSafetensors: paths.textEncoderURL
             )
-            loadSeconds += CFAbsoluteTimeGetCurrent() - teLoadStart
-
-            let encStart = CFAbsoluteTimeGetCurrent()
-            embeds = conditioner.encodePrompt(prompt)
-            eval(embeds)
-            encodeSeconds = CFAbsoluteTimeGetCurrent() - encStart
+            let dt = CFAbsoluteTimeGetCurrent() - teLoadStart
+            loadSeconds += dt
+            conditioner = loaded
+            activeConditioner = loaded
+            onEvent?(.loaded(component: .textEncoder, seconds: dt))
         }
-        // `conditioner` is now deallocated; flush Metal cache before loading/running transformer.
-        Memory.clearCache()
+
+        if shouldCancel?() == true { throw QISCancelled() }
+        onEvent?(.stage(.encode))
+        let encStart = CFAbsoluteTimeGetCurrent()
+        let embeds = activeConditioner.encodePrompt(prompt)
+        eval(embeds)
+        let encodeSeconds = CFAbsoluteTimeGetCurrent() - encStart
 
         // 2. Ensure transformer (bf16) is loaded.
+        if shouldCancel?() == true { throw QISCancelled() }
         let activeTransformer: Krea2Transformer
         if let existing = transformer {
             activeTransformer = existing
         } else {
+            onEvent?(.loading(component: .transformer))
             let trLoadStart = CFAbsoluteTimeGetCurrent()
             let loaded = try Krea2Transformer(safetensors: paths.transformerURL)
-            loadSeconds += CFAbsoluteTimeGetCurrent() - trLoadStart
+            let dt = CFAbsoluteTimeGetCurrent() - trLoadStart
+            loadSeconds += dt
             transformer = loaded
             activeTransformer = loaded
+            onEvent?(.loaded(component: .transformer, seconds: dt))
         }
 
         // 3. Denoise loop (uncompiled, matching krea2_capture.py goldens).
+        if shouldCancel?() == true { throw QISCancelled() }
+        onEvent?(.stage(.denoise))
         let sigmas = Krea2FlowScheduler.sigmas(steps: steps, width: width, height: height)
         var latents = Krea2FlowScheduler.createNoise(seed: seed, height: height, width: width)
         eval(sigmas, latents)
@@ -199,28 +224,37 @@ public final class Krea2Pipeline {
         stepSeconds.reserveCapacity(steps)
 
         for i in 0 ..< steps {
+            if shouldCancel?() == true { throw QISCancelled() }
             let stepStart = CFAbsoluteTimeGetCurrent()
             let ts = sigmas[i].reshaped(1)
             let v = activeTransformer(hiddenStates: latents, timestep: ts, context: embeds)
             let denoised = latents - sigmas[i] * v
             latents = stepper.step(index: i, x: latents, v: v, denoised: denoised)
             eval(latents)
-            stepSeconds.append(CFAbsoluteTimeGetCurrent() - stepStart)
+            let stepDt = CFAbsoluteTimeGetCurrent() - stepStart
+            stepSeconds.append(stepDt)
+            onEvent?(.step(step: i + 1, steps: steps, seconds: stepDt))
             progress?(i, latents)
         }
 
         // 4. Decode latents with VAE (float32).
+        if shouldCancel?() == true { throw QISCancelled() }
         let activeVAE: QwenImageVAE
         if let existing = vae {
             activeVAE = existing
         } else {
+            onEvent?(.loading(component: .vae))
             let vaeLoadStart = CFAbsoluteTimeGetCurrent()
             let loaded = try QwenImageVAE(safetensors: paths.vaeURL)
-            loadSeconds += CFAbsoluteTimeGetCurrent() - vaeLoadStart
+            let dt = CFAbsoluteTimeGetCurrent() - vaeLoadStart
+            loadSeconds += dt
             vae = loaded
             activeVAE = loaded
+            onEvent?(.loaded(component: .vae, seconds: dt))
         }
 
+        if shouldCancel?() == true { throw QISCancelled() }
+        onEvent?(.stage(.decode))
         let decodeStart = CFAbsoluteTimeGetCurrent()
         let decoded = activeVAE.decode(latents)
         eval(decoded)

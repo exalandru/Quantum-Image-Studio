@@ -258,22 +258,10 @@ public struct H3ImageModelPaths: Sendable {
         self.transformerDirectory = snapshotRoot.appendingPathComponent("transformer_diffusers", isDirectory: true)
         self.vaeURL = snapshotRoot.appendingPathComponent("vae_diffusers/diffusion_pytorch_model.safetensors")
         self.tokenizerDirectory = snapshotRoot.appendingPathComponent("tokenizer", isDirectory: true)
-        if let textEncoderDirectory {
-            self.textEncoderDirectory = textEncoderDirectory
-        } else {
-            let localTE = snapshotRoot.appendingPathComponent("text_encoder", isDirectory: true)
-            let localFirstShard = localTE.appendingPathComponent("model-00001-of-00014.safetensors")
-            let localSingle = localTE.appendingPathComponent("model.safetensors")
-            if FileManager.default.fileExists(atPath: localFirstShard.path)
-                || FileManager.default.fileExists(atPath: localSingle.path)
-            {
-                self.textEncoderDirectory = localTE
-            } else {
-                self.textEncoderDirectory = URL(
-                    fileURLWithPath: "$QUANTUM_DEV_DATA/Projects/QuantumFilmMaker/.models/h3/release/FL2VA/text_encoder",
-                    isDirectory: true
-                )
-            }
-        }
+        // The conditioner is H3's Qwen3-VL (~62 GB). Callers that keep it elsewhere (another app's copy)
+        // pass its directory; otherwise the snapshot's own `text_encoder/` is used. The engine never
+        // guesses a location outside the snapshot.
+        self.textEncoderDirectory = textEncoderDirectory
+            ?? snapshotRoot.appendingPathComponent("text_encoder", isDirectory: true)
     }
 }

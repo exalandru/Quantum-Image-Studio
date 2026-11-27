@@ -239,7 +239,9 @@ private func runH3Image(_ args: [String]) throws {
     var outPath: String?
     var useBF16 = false
     var snapshotPath = ProcessInfo.processInfo.environment["QIS_H3IMAGE_SNAPSHOT"] ?? defaultH3ImageSnapshotPath
+    // Dev default: the QuantumFilmMaker copy of H3's conditioner on this machine (same files as the repo's).
     var textEncoderPath: String? = ProcessInfo.processInfo.environment["QIS_H3IMAGE_TEXT_ENCODER"]
+        ?? "$QUANTUM_DEV_DATA/Projects/QuantumFilmMaker/.models/h3/release/FL2VA/text_encoder"
 
     var i = 1
     while i < args.count {

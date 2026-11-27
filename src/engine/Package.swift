@@ -10,6 +10,7 @@ let package = Package(
     products: [
         .library(name: "QISEngine", targets: ["QISEngine"]),
         .executable(name: "qis-bench", targets: ["QISBench"]),
+        .executable(name: "qis-engine", targets: ["QISEngineServer"]),
     ],
     dependencies: [
         .package(url: "https://github.com/ml-explore/mlx-swift", exact: "0.33.0"),
@@ -34,8 +35,24 @@ let package = Package(
             ],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
+        .executableTarget(
+            name: "QISEngineServer",
+            dependencies: [
+                "QISEngine",
+                .product(name: "MLX", package: "mlx-swift"),
+            ],
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
         .testTarget(
             name: "QISEngineTests",
+            dependencies: [
+                "QISEngine",
+                .product(name: "MLX", package: "mlx-swift"),
+            ],
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        .testTarget(
+            name: "QISEngineServerTests",
             dependencies: [
                 "QISEngine",
                 .product(name: "MLX", package: "mlx-swift"),
