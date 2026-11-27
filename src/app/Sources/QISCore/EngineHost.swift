@@ -31,6 +31,7 @@ public enum EngineEvent: Equatable, Sendable {
     case step(id: String, image: Int, step: Int, steps: Int, seconds: Double)
     case preview(id: String, image: Int, step: Int, steps: Int, path: String)
     case image(id: String, image: Int, seed: UInt64, out: String, seconds: Double)
+    case progress(id: String, tile: Int, tiles: Int)
     case done(id: String, width: Int, height: Int, seconds: Double, peakMemoryGB: Double)
     case convertProgress(id: String, component: String, tensor: Int, tensors: Int, bytesWritten: Int64)
     case converted(id: String, out: String, bytes: Int64, seconds: Double, peakMemoryGB: Double)
@@ -105,6 +106,13 @@ public enum EngineEventParser {
                   let seconds = doubleValue(obj["seconds"])
             else { return nil }
             return .image(id: id, image: image, seed: seed, out: out, seconds: seconds)
+
+        case "progress":
+            guard let id = obj["id"] as? String,
+                  let tile = intValue(obj["tile"]),
+                  let tiles = intValue(obj["tiles"])
+            else { return nil }
+            return .progress(id: id, tile: tile, tiles: tiles)
 
         case "done":
             guard let id = obj["id"] as? String,
@@ -255,6 +263,47 @@ public enum EngineGenerateOutcome: Equatable, Sendable {
     case died(message: String, exitCode: Int32, signal: Int32?)
 }
 
+/// Wire payload for `PROTOCOL.md` `upscale` request.
+public struct EngineUpscaleRequest: Codable, Equatable, Sendable {
+    public var cmd: String
+    public var id: String
+    public var model: String
+    public var weights: String
+    public var input: String
+    public var scale: Int
+    public var out: String
+
+    public init(
+        id: String,
+        model: String,
+        weights: String,
+        input: String,
+        scale: Int,
+        out: String
+    ) {
+        self.cmd = "upscale"
+        self.id = id
+        self.model = model
+        self.weights = weights
+        self.input = input
+        self.scale = scale
+        self.out = out
+    }
+
+    public func toJSONData() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return try encoder.encode(self)
+    }
+}
+
+public enum EngineUpscaleOutcome: Equatable, Sendable {
+    case done(width: Int, height: Int, seconds: Double, peakMemoryGB: Double)
+    case cancelled
+    case error(code: EngineErrorCode, message: String)
+    case died(message: String, exitCode: Int32, signal: Int32?)
+}
+
 public enum EngineHostError: Error, LocalizedError, Equatable {
     case pipeFailed(errno: Int32)
     case spawnFailed(path: String, errno: Int32, message: String)
@@ -388,6 +437,12 @@ public final class EngineHost: @unchecked Sendable {
         let finish: (EngineConvertOutcome) -> Void
     }
 
+    private struct ActiveUpscale {
+        let id: String
+        let onEvent: (@Sendable (EngineEvent) -> Void)?
+        let finish: (EngineUpscaleOutcome) -> Void
+    }
+
     private struct ActiveUnload {
         let finish: (Result<Void, Error>) -> Void
     }
@@ -403,6 +458,7 @@ public final class EngineHost: @unchecked Sendable {
     private var session: ChildSession?
     private var activeGenerate: ActiveGenerate?
     private var activeConvert: ActiveConvert?
+    private var activeUpscale: ActiveUpscale?
     private var activeUnload: ActiveUnload?
     private var gpuSlotHeld = false
     private var gpuWaiters: [CheckedContinuation<Void, Never>] = []
@@ -436,7 +492,7 @@ public final class EngineHost: @unchecked Sendable {
     public var isBusy: Bool {
         lock.lock()
         defer { lock.unlock() }
-        return activeGenerate != nil || activeConvert != nil || activeUnload != nil
+        return activeGenerate != nil || activeConvert != nil || activeUpscale != nil || activeUnload != nil
     }
 
     public var isConverting: Bool {
@@ -576,7 +632,7 @@ public final class EngineHost: @unchecked Sendable {
                 guard let activeSession = session, activeSession.isReady else {
                     return .failure(EngineHostError.writeFailed(message: "Engine is not running"))
                 }
-                guard activeGenerate == nil, activeConvert == nil, activeUnload == nil else {
+                guard activeGenerate == nil, activeConvert == nil, activeUpscale == nil, activeUnload == nil else {
                     return .failure(EngineHostError.busy)
                 }
                 lastUse = clock()
@@ -615,7 +671,7 @@ public final class EngineHost: @unchecked Sendable {
                 guard let activeSession = session, activeSession.isReady else {
                     return .failure(EngineHostError.writeFailed(message: "Engine is not running"))
                 }
-                guard activeGenerate == nil, activeConvert == nil, activeUnload == nil else {
+                guard activeGenerate == nil, activeConvert == nil, activeUpscale == nil, activeUnload == nil else {
                     return .failure(EngineHostError.busy)
                 }
                 lastUse = clock()
@@ -642,6 +698,46 @@ public final class EngineHost: @unchecked Sendable {
         }
     }
 
+    /// Sends one `upscale` request and awaits its terminal outcome (`done`, `cancelled`, `error`, or `died`).
+    /// Does not unload any resident diffusion model (`residentFamily` is preserved per `PROTOCOL.md`).
+    public func upscale(
+        _ request: EngineUpscaleRequest,
+        onEvent: (@Sendable (EngineEvent) -> Void)? = nil
+    ) async throws -> EngineUpscaleOutcome {
+        try await startIfNeeded()
+        let wireData = try request.toJSONData()
+
+        return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<EngineUpscaleOutcome, Error>) in
+            let fdResult: Result<Int32, Error> = lock.withLock {
+                guard let activeSession = session, activeSession.isReady else {
+                    return .failure(EngineHostError.writeFailed(message: "Engine is not running"))
+                }
+                guard activeGenerate == nil, activeConvert == nil, activeUpscale == nil, activeUnload == nil else {
+                    return .failure(EngineHostError.busy)
+                }
+                lastUse = clock()
+                activeUpscale = ActiveUpscale(id: request.id, onEvent: onEvent) { outcome in
+                    cont.resume(returning: outcome)
+                }
+                return .success(activeSession.stdinFD)
+            }
+            switch fdResult {
+            case .failure(let err):
+                cont.resume(throwing: err)
+            case .success(let fd):
+                if !writeLine(wireData, to: fd) {
+                    let pending: ActiveUpscale? = lock.withLock {
+                        let p = activeUpscale
+                        activeUpscale = nil
+                        lastUse = clock()
+                        return p
+                    }
+                    pending?.finish(.died(message: "Failed to write upscale request to engine stdin", exitCode: -1, signal: nil))
+                }
+            }
+        }
+    }
+
     /// Sends cooperative `cancel` for the given request ID.
     public func cancel(id: String) {
         let fd = lock.withLock { session?.stdinFD ?? -1 }
@@ -660,7 +756,7 @@ public final class EngineHost: @unchecked Sendable {
         }
         let pre: PreCheck = lock.withLock {
             guard let activeSession = session, activeSession.isReady else { return .notRunning }
-            guard activeGenerate == nil, activeConvert == nil, activeUnload == nil else { return .busy }
+            guard activeGenerate == nil, activeConvert == nil, activeUpscale == nil, activeUnload == nil else { return .busy }
             return .proceed
         }
         switch pre {
@@ -677,7 +773,7 @@ public final class EngineHost: @unchecked Sendable {
             }
             let action: StartUnload = lock.withLock {
                 guard let activeSession = session, activeSession.isReady else { return .notRunning }
-                guard activeGenerate == nil, activeConvert == nil, activeUnload == nil else { return .busy }
+                guard activeGenerate == nil, activeConvert == nil, activeUpscale == nil, activeUnload == nil else { return .busy }
                 lastUse = clock()
                 activeUnload = ActiveUnload { result in
                     cont.resume(with: result)
@@ -731,6 +827,7 @@ public final class EngineHost: @unchecked Sendable {
         let shouldStop = session != nil
             && activeGenerate == nil
             && activeConvert == nil
+            && activeUpscale == nil
             && activeUnload == nil
             && clock().timeIntervalSince(lastUse) >= limit
         lock.unlock()
@@ -791,6 +888,8 @@ public final class EngineHost: @unchecked Sendable {
         activeGenerate = nil
         let conv = activeConvert
         activeConvert = nil
+        let upsc = activeUpscale
+        activeUpscale = nil
         let unl = activeUnload
         activeUnload = nil
         lock.unlock()
@@ -809,6 +908,7 @@ public final class EngineHost: @unchecked Sendable {
         }
         gen?.finish(.died(message: "The engine was stopped", exitCode: 0, signal: nil))
         conv?.finish(.died(message: "The engine was stopped", exitCode: 0, signal: nil))
+        upsc?.finish(.died(message: "The engine was stopped", exitCode: 0, signal: nil))
         unl?.finish(.failure(EngineHostError.writeFailed(message: "The engine was stopped")))
         onStop?(reason)
         return activeSession
@@ -992,18 +1092,35 @@ public final class EngineHost: @unchecked Sendable {
             lock.unlock()
             pending.onEvent?(event)
 
-        case .done(let id, let width, let height, let seconds, let peakMemoryGB):
+        case .progress(let id, _, _):
             lock.lock()
-            guard session === sourceSession, let pending = activeGenerate, pending.id == id else {
+            guard session === sourceSession, let pending = activeUpscale, pending.id == id else {
                 lock.unlock()
                 return
             }
-            residentFamily = pending.family
-            activeGenerate = nil
             lastUse = clock()
             lock.unlock()
             pending.onEvent?(event)
-            pending.finish(.done(width: width, height: height, seconds: seconds, peakMemoryGB: peakMemoryGB))
+
+        case .done(let id, let width, let height, let seconds, let peakMemoryGB):
+            lock.lock()
+            guard session === sourceSession else { lock.unlock(); return }
+            if let pending = activeGenerate, pending.id == id {
+                residentFamily = pending.family
+                activeGenerate = nil
+                lastUse = clock()
+                lock.unlock()
+                pending.onEvent?(event)
+                pending.finish(.done(width: width, height: height, seconds: seconds, peakMemoryGB: peakMemoryGB))
+            } else if let pending = activeUpscale, pending.id == id {
+                activeUpscale = nil
+                lastUse = clock()
+                lock.unlock()
+                pending.onEvent?(event)
+                pending.finish(.done(width: width, height: height, seconds: seconds, peakMemoryGB: peakMemoryGB))
+            } else {
+                lock.unlock()
+            }
 
         case .convertProgress(let id, _, _, _, _):
             lock.lock()
@@ -1042,6 +1159,12 @@ public final class EngineHost: @unchecked Sendable {
                 lock.unlock()
                 pending.onEvent?(event)
                 pending.finish(.cancelled)
+            } else if let pending = activeUpscale, pending.id == id {
+                activeUpscale = nil
+                lastUse = clock()
+                lock.unlock()
+                pending.onEvent?(event)
+                pending.finish(.cancelled)
             } else {
                 lock.unlock()
             }
@@ -1057,6 +1180,12 @@ public final class EngineHost: @unchecked Sendable {
                 pending.finish(.error(code: code, message: message, completed: completed))
             } else if let id, let pending = activeConvert, pending.id == id {
                 activeConvert = nil
+                lastUse = clock()
+                lock.unlock()
+                pending.onEvent?(event)
+                pending.finish(.error(code: code, message: message))
+            } else if let id, let pending = activeUpscale, pending.id == id {
+                activeUpscale = nil
                 lastUse = clock()
                 lock.unlock()
                 pending.onEvent?(event)
@@ -1080,6 +1209,7 @@ public final class EngineHost: @unchecked Sendable {
         var waiters: [CheckedContinuation<Void, Error>] = []
         var gen: ActiveGenerate?
         var conv: ActiveConvert?
+        var upsc: ActiveUpscale?
         var unl: ActiveUnload?
 
         if wasCurrent {
@@ -1095,6 +1225,8 @@ public final class EngineHost: @unchecked Sendable {
             activeGenerate = nil
             conv = activeConvert
             activeConvert = nil
+            upsc = activeUpscale
+            activeUpscale = nil
             unl = activeUnload
             activeUnload = nil
         }
@@ -1115,6 +1247,9 @@ public final class EngineHost: @unchecked Sendable {
         }
         if let conv {
             conv.finish(.died(message: desc.message, exitCode: desc.exitCode, signal: desc.signal))
+        }
+        if let upsc {
+            upsc.finish(.died(message: desc.message, exitCode: desc.exitCode, signal: desc.signal))
         }
         if let unl {
             unl.finish(.failure(EngineHostError.writeFailed(message: desc.message)))

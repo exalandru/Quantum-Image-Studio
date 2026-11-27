@@ -8,6 +8,7 @@ struct LightTableWorkspaceView: View {
     @State private var stageHover = false
     @State private var promptExpanded = false
     @State private var enhancedExpanded = false
+    @State private var upscaleButtonFrame: CGRect = .zero
 
     var body: some View {
         let frames = app.lightTableFrames
@@ -223,20 +224,21 @@ struct LightTableWorkspaceView: View {
     }
 
     private func stageLabel(frame: LightTableFrame, index: Int, total: Int) -> some View {
-        let modelID: String
+        let gen: Generation
         let dimText: String
         switch frame {
         case .image(let item):
-            modelID = item.generation.modelID
+            gen = item.generation
             dimText = "\(item.width)×\(item.height) · \(index + 1) / \(total)"
         case .pending(let slot):
-            modelID = slot.generation.modelID
+            gen = slot.generation
             dimText = "\(slot.generation.width)×\(slot.generation.height) · \(index + 1) / \(total)"
         }
-        let model = Catalogue.resolveForHistory(modelID: modelID)
+        let model = Catalogue.resolveForHistory(modelID: gen.modelID)
+        let titleText = app.upscaleBadgeText(for: gen) ?? model.label
         return HStack(spacing: Theme.s1 + 2) {
             ModelDot(color: Theme.modelColor(for: model.family))
-            Text(model.label)
+            Text(titleText)
                 .font(Theme.fontXS(.semibold))
                 .foregroundStyle(Theme.text)
             Text(dimText)
@@ -358,11 +360,14 @@ struct LightTableWorkspaceView: View {
                         kvRow("Model") {
                             HStack(spacing: Theme.s1) {
                                 ModelDot(color: Theme.modelColor(for: model.family))
-                                Text(model.label)
+                                Text(generation.kind == "upscale" ? "Real-ESRGAN" : model.label)
                                     .font(Theme.fontSM())
                                     .foregroundStyle(Theme.text)
                                     .lineLimit(1)
-                                if model.status == .retired {
+                                    .fixedSize()
+                                if generation.kind == "upscale" {
+                                    EmptyView()
+                                } else if model.status == .retired {
                                     Tag(text: "Retired", style: .warn)
                                 } else if model.status == .planned {
                                     Tag(text: "Planned", style: .plain)
@@ -373,6 +378,11 @@ struct LightTableWorkspaceView: View {
                         // Size
                         let w = imageItem?.width ?? generation.width
                         let h = imageItem?.height ?? generation.height
+                        // An upscale says what it did on its own row: next to the model name the tag
+                        // squeezed "Real-ESRGAN" down to an ellipsis in the 300 pt panel.
+                        if let badge = app.upscaleBadgeText(for: generation) {
+                            kvRow("Upscale") { Tag(text: badge, style: .live) }
+                        }
                         kvMonoRow("Size", "\(w)×\(h)")
 
                         // Steps (omit if 0, e.g. upscale)
@@ -423,7 +433,7 @@ struct LightTableWorkspaceView: View {
                                 symbol: "arrow.uturn.backward",
                                 title: "Reuse settings"
                             ) {
-                                app.reuseSettings(from: generation)
+                                app.reuseSettings(from: app.sourceGeneration(for: item))
                             }
 
                             actionButton(
@@ -431,8 +441,26 @@ struct LightTableWorkspaceView: View {
                                 symbol: "arrow.clockwise",
                                 title: "Vary"
                             ) {
-                                app.vary(from: generation, rootPrompt: root.prompt)
+                                app.vary(from: app.sourceGeneration(for: item), rootPrompt: root.prompt)
                             }
+
+                            actionButton(
+                                id: "lt.action.upscale",
+                                symbol: "arrow.up.left.and.arrow.down.right",
+                                title: "Upscale…"
+                            ) {
+                                app.openUpscalePopover(
+                                    for: item,
+                                    anchor: upscaleButtonFrame == .zero ? nil : upscaleButtonFrame
+                                )
+                            }
+                            .background(
+                                GeometryReader { g in
+                                    Color.clear
+                                        .onAppear { upscaleButtonFrame = g.frame(in: .global) }
+                                        .onChange(of: g.frame(in: .global)) { _, f in upscaleButtonFrame = f }
+                                }
+                            )
 
                             actionButton(
                                 id: "lt.action.finder",

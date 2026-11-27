@@ -670,54 +670,6 @@ public enum Catalogue {
             qdsModelIDs: ["anima", "anima-turbo"]
         ),
 
-        // ── Planned (Phase 4) ────────────────────────────────────────────
-        ModelEntry(
-            id: "realesrgan-x4plus",
-            label: "Real-ESRGAN ×4",
-            subtitle: "Upscaler ×4",
-            family: .realesrgan,
-            status: .planned,
-            hfRepoID: "mlx-community/Real-ESRGAN-x4plus",
-            snapshotRevision: "16c284e716eeec6a5634154c813b9148d35e8ea8",
-            requiredFiles: ["model.safetensors"],
-            allowedPrecisions: [8],
-            capabilities: ModelCapabilities(
-                supportsNegativePrompt: false,
-                defaultSteps: 1,
-                sizeRules: SizeRules(
-                    minDimension: 16,
-                    maxDimension: nil,
-                    multiple: 1,
-                    defaultWidth: 1024,
-                    defaultHeight: 1024
-                )
-            ),
-            qdsModelIDs: ["realesrgan-x4plus"]
-        ),
-        ModelEntry(
-            id: "realesrgan-x4plus-anime",
-            label: "Real-ESRGAN ×4 Anime",
-            subtitle: "Upscaler ×4 (anime)",
-            family: .realesrgan,
-            status: .planned,
-            hfRepoID: "mlx-community/Real-ESRGAN-x4plus-anime-6B",
-            snapshotRevision: nil,
-            requiredFiles: ["model.safetensors"],
-            allowedPrecisions: [8],
-            capabilities: ModelCapabilities(
-                supportsNegativePrompt: false,
-                defaultSteps: 1,
-                sizeRules: SizeRules(
-                    minDimension: 16,
-                    maxDimension: nil,
-                    multiple: 1,
-                    defaultWidth: 1024,
-                    defaultHeight: 1024
-                )
-            ),
-            qdsModelIDs: ["realesrgan-x4plus-anime"]
-        ),
-
         // ── Retired (history only) ───────────────────────────────────────
         ModelEntry(
             id: "qwen-image-2512",
@@ -796,6 +748,30 @@ public enum Catalogue {
     public static func resolveForHistory(modelID: String) -> ModelEntry {
         if let known = model(forQDSModelID: modelID) {
             return known
+        }
+        if let upscaler = Upscalers.entry(forAnyID: modelID) {
+            return ModelEntry(
+                id: upscaler.qdsKey,
+                label: upscaler.displayName,
+                subtitle: upscaler.detailSubtitle,
+                family: .realesrgan,
+                status: .available,
+                hfRepoID: upscaler.hfRepoID,
+                snapshotRevision: upscaler.snapshotRevision,
+                requiredFiles: [upscaler.filename],
+                capabilities: ModelCapabilities(
+                    supportsNegativePrompt: false,
+                    defaultSteps: 0,
+                    sizeRules: SizeRules(
+                        minDimension: 16,
+                        maxDimension: nil,
+                        multiple: 1,
+                        defaultWidth: 1024,
+                        defaultHeight: 1024
+                    )
+                ),
+                qdsModelIDs: [upscaler.qdsKey, upscaler.id]
+            )
         }
         return ModelEntry(
             id: modelID,

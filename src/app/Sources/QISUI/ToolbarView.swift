@@ -218,10 +218,16 @@ private struct QueueJobRow: View {
     var body: some View {
         ZStack(alignment: .trailing) {
             HStack(spacing: Theme.s2) {
-                // Thumbnail placeholder or latest completed image in this batch
+                // Thumbnail placeholder, source image (for upscale), or latest completed image in this batch
                 Group {
                     if let first = job.images.last,
                        let img = ImageCache.thumbnail(for: first.filename, paths: app.paths) {
+                        Image(nsImage: img)
+                            .resizable()
+                            .scaledToFill()
+                    } else if job.kind == "upscale",
+                              let ctx = job.contextImage,
+                              let img = ImageCache.thumbnail(for: ctx, paths: app.paths) {
                         Image(nsImage: img)
                             .resizable()
                             .scaledToFill()
@@ -242,7 +248,7 @@ private struct QueueJobRow: View {
                 .clipShape(RoundedRectangle(cornerRadius: Theme.radius))
 
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(job.prompt)
+                    Text(job.kind == "upscale" ? "Upscale · \(job.prompt)" : job.prompt)
                         .font(Theme.fontSM(.semibold))
                         .foregroundStyle(Theme.text)
                         .lineLimit(1)
@@ -250,7 +256,7 @@ private struct QueueJobRow: View {
                         .padding(.trailing, hover ? 64 : 0)
 
                     HStack(spacing: Theme.s1) {
-                        ModelDot(color: Theme.modelColor(for: modelEntry.family))
+                        ModelDot(color: job.kind == "upscale" ? Theme.modelEsr : Theme.modelColor(for: modelEntry.family))
                         Text(subtitle)
                             .font(Theme.fontXS())
                             .foregroundStyle(Theme.muted)
@@ -285,6 +291,32 @@ private struct QueueJobRow: View {
     }
 
     private var subtitle: String {
+        if job.kind == "upscale" {
+            let scale = job.params.upscaleScale ?? 4
+            let upEntry = Upscalers.entry(forAnyID: job.params.upscaleModel ?? job.modelID) ?? Upscalers.photo
+            if isRunning, let prog = app.progress, prog.generationID == job.id {
+                var parts = ["Real-ESRGAN ×\(scale) (\(upEntry.label))"]
+                if prog.downloadingUpscalerID != nil {
+                    if let dl = prog.downloadBytes, let tot = prog.downloadTotalBytes, tot > 0 {
+                        let pct = Int((Double(dl) / Double(tot) * 100.0).rounded())
+                        parts.append("downloading \(pct)%")
+                    } else {
+                        parts.append("downloading")
+                    }
+                } else if prog.tiles > 0 {
+                    parts.append("tile \(prog.tile) / \(prog.tiles)")
+                } else {
+                    parts.append("starting")
+                }
+                if let eta = prog.etaSeconds {
+                    parts.append("\(AppModel.formatDuration(eta)) left")
+                }
+                return parts.joined(separator: " · ")
+            }
+            let srcW = max(1, job.width / max(1, scale))
+            let srcH = max(1, job.height / max(1, scale))
+            return "Real-ESRGAN ×\(scale) · \(srcW)×\(srcH) → \(job.width)×\(job.height)"
+        }
         if isRunning, let prog = app.progress, prog.generationID == job.id {
             var parts = [modelEntry.label]
             if prog.loadingComponent != nil {

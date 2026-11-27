@@ -92,6 +92,11 @@ private struct GalleryImageTile: View {
     let width: Double
     let height: Double
     @State private var hover = false
+    @State private var upscaleFrame: CGRect = .zero
+
+    private var upscaleBadge: String? {
+        app.upscaleBadgeText(for: item.generation)
+    }
 
     var body: some View {
         ZStack {
@@ -107,7 +112,31 @@ private struct GalleryImageTile: View {
             .frame(width: width, height: height)
             .clipped()
 
-            // Hover gradient + top-right S actions + bottom-left seed tag
+            // Persistent bottom-left tag for upscaled images ("×4 · Photo · 4096×4096")
+            if let badge = upscaleBadge, !hover {
+                VStack {
+                    Spacer()
+                    HStack {
+                        HStack(spacing: Theme.s1) {
+                            ModelDot(color: Theme.modelEsr)
+                            Text("\(badge) · \(item.width)×\(item.height)")
+                                .font(Theme.mono)
+                                .foregroundStyle(Theme.text)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 9)
+                        .frame(height: Theme.tagH)
+                        .background(Capsule().fill(Theme.bg.opacity(0.82)))
+                        .fixedSize()
+                        Spacer()
+                    }
+                    .padding(.leading, Theme.s2)
+                    .padding(.bottom, Theme.s2 - 1)
+                }
+                .allowsHitTesting(false)
+            }
+
+            // Hover gradient + top-right S actions + bottom-left seed / upscale tag
             ZStack {
                 LinearGradient(
                     colors: [.black.opacity(0.35), .clear, .clear, .black.opacity(0.55)],
@@ -123,10 +152,35 @@ private struct GalleryImageTile: View {
                             symbol: "arrow.clockwise",
                             help: "Vary (same settings, new seed)"
                         ) {
-                            app.vary(from: item.generation, rootPrompt: item.root.prompt)
+                            app.vary(from: app.sourceGeneration(for: item), rootPrompt: item.root.prompt)
                         }
                         .accessibilityIdentifier("gallery.tileAction.vary")
                         .trackControlFrame("gallery.tileAction.vary")
+
+                        OverlayIconButton(
+                            symbol: "arrow.up.left.and.arrow.down.right",
+                            help: "Upscale…"
+                        ) {
+                            app.openUpscalePopover(for: item, anchor: upscaleFrame == .zero ? nil : upscaleFrame)
+                        }
+                        .background(
+                            GeometryReader { g in
+                                Color.clear
+                                    .onAppear { upscaleFrame = g.frame(in: .global) }
+                                    .onChange(of: g.frame(in: .global)) { _, f in upscaleFrame = f }
+                            }
+                        )
+                        .accessibilityIdentifier("gallery.tileAction.upscale")
+                        .trackControlFrame("gallery.tileAction.upscale")
+
+                        OverlayIconButton(
+                            symbol: "arrow.uturn.backward",
+                            help: "Reuse settings"
+                        ) {
+                            app.reuseSettings(from: app.sourceGeneration(for: item))
+                        }
+                        .accessibilityIdentifier("gallery.tileAction.reuse")
+                        .trackControlFrame("gallery.tileAction.reuse")
 
                         OverlayIconButton(
                             symbol: "folder",
@@ -152,15 +206,29 @@ private struct GalleryImageTile: View {
 
                     Spacer()
 
-                    HStack {
-                        Text("seed \(item.storedImage.seed)")
-                            .font(Theme.mono)
-                            .foregroundStyle(Theme.muted)
-                            .lineLimit(1)
+                    HStack(spacing: Theme.s1) {
+                        if let badge = upscaleBadge {
+                            HStack(spacing: Theme.s1) {
+                                ModelDot(color: Theme.modelEsr)
+                                Text("\(badge) · \(item.width)×\(item.height)")
+                                    .font(Theme.mono)
+                                    .foregroundStyle(Theme.text)
+                                    .lineLimit(1)
+                            }
                             .padding(.horizontal, 9)
                             .frame(height: Theme.tagH)
-                            .background(Capsule().fill(Theme.bg.opacity(0.75)))
+                            .background(Capsule().fill(Theme.bg.opacity(0.82)))
                             .fixedSize()
+                        } else {
+                            Text("seed \(item.storedImage.seed)")
+                                .font(Theme.mono)
+                                .foregroundStyle(Theme.muted)
+                                .lineLimit(1)
+                                .padding(.horizontal, 9)
+                                .frame(height: Theme.tagH)
+                                .background(Capsule().fill(Theme.bg.opacity(0.75)))
+                                .fixedSize()
+                        }
                         Spacer()
                     }
                     .padding(.leading, Theme.s2)

@@ -337,8 +337,7 @@ private struct FeedEntryCard: View {
         case .image(let gen, let img, _):
             ImageTileView(
                 app: app,
-                generation: gen,
-                image: img,
+                item: ProjectGroupImage(storedImage: img, generation: gen, root: root),
                 width: width,
                 height: height
             )
@@ -364,16 +363,20 @@ private struct FeedEntryCard: View {
 
 private struct ImageTileView: View {
     @Bindable var app: AppModel
-    let generation: Generation
-    let image: StoredImage
+    let item: ProjectGroupImage
     let width: Double
     let height: Double
     @State private var hover = false
+    @State private var upscaleFrame: CGRect = .zero
+
+    private var upscaleBadge: String? {
+        app.upscaleBadgeText(for: item.generation)
+    }
 
     var body: some View {
-        ZStack(alignment: .bottomLeading) {
+        ZStack {
             Group {
-                if let nsImg = ImageCache.thumbnail(for: image.filename, paths: app.paths) {
+                if let nsImg = ImageCache.thumbnail(for: item.storedImage.filename, paths: app.paths) {
                     Image(nsImage: nsImg)
                         .resizable()
                         .scaledToFill()
@@ -384,7 +387,32 @@ private struct ImageTileView: View {
             .frame(width: width, height: height)
             .clipped()
 
-            if hover {
+            // Persistent bottom-left badge for upscaled images
+            if let badge = upscaleBadge, !hover {
+                VStack {
+                    Spacer()
+                    HStack {
+                        HStack(spacing: Theme.s1) {
+                            ModelDot(color: Theme.modelEsr)
+                            Text("\(badge) · \(item.width)×\(item.height)")
+                                .font(Theme.mono)
+                                .foregroundStyle(Theme.text)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 9)
+                        .frame(height: Theme.tagH)
+                        .background(Capsule().fill(Theme.bg.opacity(0.82)))
+                        .fixedSize()
+                        Spacer()
+                    }
+                    .padding(.leading, Theme.s2)
+                    .padding(.bottom, Theme.s2)
+                }
+                .allowsHitTesting(false)
+            }
+
+            // Hover gradient + top-right actions + bottom-left tag
+            ZStack {
                 LinearGradient(
                     colors: [.black.opacity(0.35), .clear, .clear, .black.opacity(0.55)],
                     startPoint: .top,
@@ -392,17 +420,89 @@ private struct ImageTileView: View {
                 )
                 .allowsHitTesting(false)
 
-                Tag(text: "seed \(image.seed)", mono: true)
+                VStack {
+                    HStack(spacing: 4) {
+                        Spacer()
+                        OverlayIconButton(
+                            symbol: "arrow.clockwise",
+                            help: "Vary (same settings, new seed)"
+                        ) {
+                            app.vary(from: app.sourceGeneration(for: item), rootPrompt: item.root.prompt)
+                        }
+
+                        OverlayIconButton(
+                            symbol: "arrow.up.left.and.arrow.down.right",
+                            help: "Upscale…"
+                        ) {
+                            app.openUpscalePopover(for: item, anchor: upscaleFrame == .zero ? nil : upscaleFrame)
+                        }
+                        .background(
+                            GeometryReader { g in
+                                Color.clear
+                                    .onAppear { upscaleFrame = g.frame(in: .global) }
+                                    .onChange(of: g.frame(in: .global)) { _, f in upscaleFrame = f }
+                            }
+                        )
+
+                        OverlayIconButton(
+                            symbol: "arrow.uturn.backward",
+                            help: "Reuse settings"
+                        ) {
+                            app.reuseSettings(from: app.sourceGeneration(for: item))
+                        }
+
+                        OverlayIconButton(
+                            symbol: "folder",
+                            help: "Show in Finder"
+                        ) {
+                            app.showInFinder(filename: item.storedImage.filename)
+                        }
+
+                        OverlayIconButton(
+                            symbol: "trash",
+                            help: "Delete",
+                            danger: true
+                        ) {
+                            app.confirmDeleteImage(item)
+                        }
+                    }
+                    .padding(.top, Theme.s1 + 2)
+                    .padding(.trailing, Theme.s1 + 2)
+
+                    Spacer()
+
+                    HStack {
+                        if let badge = upscaleBadge {
+                            HStack(spacing: Theme.s1) {
+                                ModelDot(color: Theme.modelEsr)
+                                Text("\(badge) · \(item.width)×\(item.height)")
+                                    .font(Theme.mono)
+                                    .foregroundStyle(Theme.text)
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 9)
+                            .frame(height: Theme.tagH)
+                            .background(Capsule().fill(Theme.bg.opacity(0.82)))
+                            .fixedSize()
+                        } else {
+                            Tag(text: "seed \(item.storedImage.seed)", mono: true)
+                        }
+                        Spacer()
+                    }
                     .padding(.leading, Theme.s2)
                     .padding(.bottom, Theme.s2)
+                }
             }
+            .opacity(hover ? 1 : 0)
+            .allowsHitTesting(hover)
+            .animation(.easeOut(duration: 0.15), value: hover)
         }
         .frame(width: width, height: height)
         .clipShape(RoundedRectangle(cornerRadius: Theme.radius))
         .contentShape(RoundedRectangle(cornerRadius: Theme.radius))
         .onHover { hover = $0 }
         .onTapGesture {
-            app.openLightTable(filename: image.filename)
+            app.openLightTable(filename: item.storedImage.filename)
         }
     }
 }
@@ -421,7 +521,17 @@ struct RunningSlotView: View {
     }
 
     private var fraction: Double {
-        guard let p = progress, p.steps > 0 else { return 0 }
+        guard let p = progress else { return 0 }
+        if p.isUpscale {
+            if let dl = p.downloadBytes, let tot = p.downloadTotalBytes, tot > 0 {
+                return min(1.0, max(0.0, Double(dl) / Double(tot)))
+            }
+            if p.tiles > 0 {
+                return min(1.0, max(0.0, Double(p.tile) / Double(p.tiles)))
+            }
+            return 0
+        }
+        guard p.steps > 0 else { return 0 }
         return min(1.0, max(0.0, Double(p.step) / Double(p.steps)))
     }
 
@@ -430,7 +540,16 @@ struct RunningSlotView: View {
             RoundedRectangle(cornerRadius: Theme.radius)
                 .fill(Theme.sunken)
 
-            if let data = progress?.previewJPEGData, let nsImg = NSImage(data: data) {
+            if generation.kind == "upscale",
+               let ctx = generation.contextImage,
+               let nsImg = ImageCache.thumbnail(for: ctx, paths: app.paths) {
+                Image(nsImage: nsImg)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: width, height: height)
+                    .opacity(0.45)
+                    .clipped()
+            } else if let data = progress?.previewJPEGData, let nsImg = NSImage(data: data) {
                 let stepVal = progress?.step ?? 0
                 let totalVal = progress?.steps ?? 0
                 let blur = PreviewBlur.previewBlurPx(step: stepVal, total: totalVal)
@@ -465,7 +584,7 @@ struct RunningSlotView: View {
                         ZStack(alignment: .leading) {
                             Capsule().fill(Color.white.opacity(0.12))
                             Capsule()
-                                .fill(Theme.accent)
+                                .fill(generation.kind == "upscale" ? Theme.modelEsr : Theme.accent)
                                 .frame(width: g.size.width * fraction)
                         }
                     }
@@ -490,7 +609,34 @@ struct RunningSlotView: View {
     @ViewBuilder
     private var statusLabel: some View {
         let imgSuffix = imageCount > 1 ? " · image \(progress?.imageNumber ?? imageIndex) / \(imageCount)" : ""
-        if let p = progress {
+        if generation.kind == "upscale" {
+            if let p = progress {
+                if let upID = p.downloadingUpscalerID {
+                    let upLabel = Upscalers.entry(forAnyID: upID)?.label ?? upID
+                    let pct: String = {
+                        if let dl = p.downloadBytes, let tot = p.downloadTotalBytes, tot > 0 {
+                            return " · \(Int((Double(dl) / Double(tot) * 100.0).rounded()))%"
+                        }
+                        return ""
+                    }()
+                    (Text("Downloading ").fontWeight(.semibold).foregroundColor(Theme.text)
+                        + Text("\(upLabel)\(pct)").foregroundColor(Theme.muted))
+                        .font(Theme.fontXS())
+                } else if p.tiles > 0 {
+                    (Text("Upscaling ").fontWeight(.semibold).foregroundColor(Theme.text)
+                        + Text("tile \(p.tile) / \(p.tiles)").foregroundColor(Theme.muted))
+                        .font(Theme.fontXS())
+                } else {
+                    Text("Upscaling…")
+                        .font(Theme.fontXS())
+                        .foregroundStyle(Theme.muted)
+                }
+            } else {
+                Text("Upscaling…")
+                    .font(Theme.fontXS())
+                    .foregroundStyle(Theme.muted)
+            }
+        } else if let p = progress {
             if let comp = p.loadingComponent {
                 (Text("Loading ").fontWeight(.semibold).foregroundColor(Theme.text)
                     + Text(componentName(comp) + imgSuffix).foregroundColor(Theme.muted))

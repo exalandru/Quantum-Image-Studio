@@ -51,10 +51,9 @@ final class CatalogueAndWeightsTests: XCTestCase {
         )
 
         let plannedIDs = Catalogue.models.filter { $0.status == .planned }.map(\.id)
-        XCTAssertEqual(
-            Set(plannedIDs),
-            ["realesrgan-x4plus", "realesrgan-x4plus-anime"]
-        )
+        XCTAssertTrue(plannedIDs.isEmpty, "realesrgan-* must not be in the generation catalogue")
+        XCTAssertNil(Catalogue.model(id: "realesrgan-x4plus"))
+        XCTAssertNil(Catalogue.model(id: "realesrgan-x4plus-anime"))
 
         let retiredIDs = Catalogue.models.filter { $0.status == .retired }.map(\.id)
         XCTAssertEqual(Set(retiredIDs), ["qwen-image-2512", "sd35-large", "sd35-large-turbo"])
@@ -204,7 +203,9 @@ final class CatalogueAndWeightsTests: XCTestCase {
     }
 
     func testBuildGenerateRequestRejectsPlannedAndRetiredModels() throws {
-        let planned = try XCTUnwrap(Catalogue.model(id: "realesrgan-x4plus"))
+        var planned = try XCTUnwrap(Catalogue.model(id: "krea-2-turbo"))
+        planned.id = "future-model"
+        planned.status = .planned
         let retired = try XCTUnwrap(Catalogue.model(id: "sd35-large"))
         let weights = ResolvedWeightPaths(converted: URL(fileURLWithPath: "/models/x/q8"))
         let params = GenerationParameters(requestID: "r", prompt: "p", width: 1024, height: 1024)
@@ -213,7 +214,7 @@ final class CatalogueAndWeightsTests: XCTestCase {
         XCTAssertThrowsError(
             try Catalogue.buildGenerateRequest(model: planned, parameters: params, weights: weights, images: target)
         ) { err in
-            XCTAssertEqual(err as? CatalogueRequestError, .modelNotAvailable(id: "realesrgan-x4plus", status: .planned))
+            XCTAssertEqual(err as? CatalogueRequestError, .modelNotAvailable(id: "future-model", status: .planned))
         }
 
         XCTAssertThrowsError(

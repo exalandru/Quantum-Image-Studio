@@ -41,6 +41,10 @@ public struct GenerationParams: Codable, Equatable, Sendable {
     public var guidance: Double?
     public var imageStrength: Double?
     public var stepsFromPreset: Bool?
+    public var upscaleScale: Int?
+    public var upscaleModel: String?
+    public var sourceGenerationID: String?
+    public var sourceImageFilename: String?
 
     enum CodingKeys: String, CodingKey {
         case sampler
@@ -52,6 +56,10 @@ public struct GenerationParams: Codable, Equatable, Sendable {
         case guidance
         case imageStrength = "image_strength"
         case stepsFromPreset = "steps_from_preset"
+        case upscaleScale = "upscale_scale"
+        case upscaleModel = "upscale_model"
+        case sourceGenerationID = "source_generation_id"
+        case sourceImageFilename = "source_image_filename"
     }
 
     public init(
@@ -63,7 +71,11 @@ public struct GenerationParams: Codable, Equatable, Sendable {
         minArea: Int? = nil,
         guidance: Double? = nil,
         imageStrength: Double? = nil,
-        stepsFromPreset: Bool? = nil
+        stepsFromPreset: Bool? = nil,
+        upscaleScale: Int? = nil,
+        upscaleModel: String? = nil,
+        sourceGenerationID: String? = nil,
+        sourceImageFilename: String? = nil
     ) {
         self.sampler = sampler
         self.preset = preset
@@ -74,6 +86,10 @@ public struct GenerationParams: Codable, Equatable, Sendable {
         self.guidance = guidance
         self.imageStrength = imageStrength
         self.stepsFromPreset = stepsFromPreset
+        self.upscaleScale = upscaleScale
+        self.upscaleModel = upscaleModel
+        self.sourceGenerationID = sourceGenerationID
+        self.sourceImageFilename = sourceImageFilename
     }
 }
 
@@ -121,6 +137,7 @@ public struct StoredImage: Codable, Equatable, Sendable {
     public var seed: Int64
     public var width: Int?
     public var height: Int?
+    public var sourceFilename: String?
 
     public init(
         generationID: String,
@@ -128,7 +145,8 @@ public struct StoredImage: Codable, Equatable, Sendable {
         filename: String,
         seed: Int64,
         width: Int? = nil,
-        height: Int? = nil
+        height: Int? = nil,
+        sourceFilename: String? = nil
     ) {
         self.generationID = generationID
         self.position = position
@@ -136,6 +154,7 @@ public struct StoredImage: Codable, Equatable, Sendable {
         self.seed = seed
         self.width = width
         self.height = height
+        self.sourceFilename = sourceFilename
     }
 }
 
@@ -332,6 +351,14 @@ public final class Store: @unchecked Sendable {
                 imported_at REAL NOT NULL,
                 counts TEXT NOT NULL
             );
+            """
+        ),
+        Migration(
+            version: 2,
+            sql: """
+            ALTER TABLE images ADD COLUMN source_filename TEXT;
+            CREATE INDEX IF NOT EXISTS images_by_source
+                ON images (source_filename);
             """
         ),
     ]
@@ -946,14 +973,20 @@ public final class Store: @unchecked Sendable {
         }
     }
 
-    /// Deletes a generation, cascades its images, and removes their files in `images/` and `thumbnails/`.
+    /// Deletes a generation, cascades its images (and any derived upscales referencing them),
+    /// and removes their files in `images/` and `thumbnails/`.
     @discardableResult
     public func deleteGeneration(id: String, now: Double = Date().timeIntervalSince1970) throws -> Bool {
         let (deleted, filesToUnlink): (Bool, [String]) = try withLock {
             try inTransaction {
                 guard let gen = try fetchGeneration(id: id) else { return (false, []) }
-                var candidates = gen.images.map(\.filename)
+                let rootFilenames = gen.images.map(\.filename)
+                let derived = try collectDerivedCascade(forFilenames: rootFilenames)
+
+                var candidates = rootFilenames + derived.filenames
                 if let ctx = gen.contextImage { candidates.append(ctx) }
+
+                try deleteDerivedRows(derived)
 
                 let stmt = try prepare("DELETE FROM generations WHERE id = ?;")
                 defer { sqlite3_finalize(stmt) }
@@ -985,6 +1018,7 @@ public final class Store: @unchecked Sendable {
         seed: Int64,
         width: Int? = nil,
         height: Int? = nil,
+        sourceFilename: String? = nil,
         now: Double = Date().timeIntervalSince1970
     ) throws -> StoredImage {
         try withLock {
@@ -994,8 +1028,8 @@ public final class Store: @unchecked Sendable {
                 }
                 let stmt = try prepare(
                     """
-                    INSERT INTO images (generation_id, position, filename, seed, width, height)
-                    VALUES (?, ?, ?, ?, ?, ?);
+                    INSERT INTO images (generation_id, position, filename, seed, width, height, source_filename)
+                    VALUES (?, ?, ?, ?, ?, ?, ?);
                     """
                 )
                 defer { sqlite3_finalize(stmt) }
@@ -1005,6 +1039,7 @@ public final class Store: @unchecked Sendable {
                 sqlite3_bind_int64(stmt, 4, seed)
                 bindOptionalInt(stmt, 5, width)
                 bindOptionalInt(stmt, 6, height)
+                bindOptionalText(stmt, 7, sourceFilename)
                 try stepDone(stmt)
 
                 let upd = try prepare("UPDATE projects SET updated_at = ? WHERE id = ?;")
@@ -1019,13 +1054,15 @@ public final class Store: @unchecked Sendable {
                     filename: filename,
                     seed: seed,
                     width: width,
-                    height: height
+                    height: height,
+                    sourceFilename: sourceFilename
                 )
             }
         }
     }
 
-    /// Deletes one image by `(generationID, position)` and removes its files in `images/` and `thumbnails/`.
+    /// Deletes one image by `(generationID, position)`, cascades any derived images referencing it,
+    /// and removes their files in `images/` and `thumbnails/`.
     @discardableResult
     public func deleteImage(
         generationID: String,
@@ -1036,7 +1073,7 @@ public final class Store: @unchecked Sendable {
             try inTransaction {
                 let find = try prepare(
                     """
-                    SELECT i.filename, g.project_id
+                    SELECT i.filename, g.project_id, g.kind
                     FROM images i
                     JOIN generations g ON g.id = i.generation_id
                     WHERE i.generation_id = ? AND i.position = ?;
@@ -1048,6 +1085,10 @@ public final class Store: @unchecked Sendable {
                 guard sqlite3_step(find) == SQLITE_ROW else { return (false, []) }
                 let filename = columnText(find, 0)
                 let projectID = columnText(find, 1)
+                let kind = columnText(find, 2)
+
+                let derived = try collectDerivedCascade(forFilenames: [filename])
+                try deleteDerivedRows(derived)
 
                 let del = try prepare("DELETE FROM images WHERE generation_id = ? AND position = ?;")
                 defer { sqlite3_finalize(del) }
@@ -1055,13 +1096,17 @@ public final class Store: @unchecked Sendable {
                 sqlite3_bind_int64(del, 2, Int64(position))
                 try stepDone(del)
 
+                if kind == "upscale" {
+                    try deleteEmptyUpscaleGeneration(id: generationID)
+                }
+
                 let upd = try prepare("UPDATE projects SET updated_at = ? WHERE id = ?;")
                 defer { sqlite3_finalize(upd) }
                 sqlite3_bind_double(upd, 1, now)
                 bindText(upd, 2, projectID)
                 try stepDone(upd)
 
-                return (true, try filterUnreferenced([filename]))
+                return (true, try filterUnreferenced([filename] + derived.filenames))
             }
         }
         if deleted {
@@ -1070,14 +1115,15 @@ public final class Store: @unchecked Sendable {
         return deleted
     }
 
-    /// Deletes one image by `filename` and removes its files in `images/` and `thumbnails/`.
+    /// Deletes one image by `filename`, cascades any derived images referencing it,
+    /// and removes their files in `images/` and `thumbnails/`.
     @discardableResult
     public func deleteImage(filename: String, now: Double = Date().timeIntervalSince1970) throws -> Bool {
         let (deleted, filesToUnlink): (Bool, [String]) = try withLock {
             try inTransaction {
                 let find = try prepare(
                     """
-                    SELECT g.project_id
+                    SELECT g.project_id, i.generation_id, g.kind
                     FROM images i
                     JOIN generations g ON g.id = i.generation_id
                     WHERE i.filename = ?
@@ -1088,11 +1134,20 @@ public final class Store: @unchecked Sendable {
                 bindText(find, 1, filename)
                 guard sqlite3_step(find) == SQLITE_ROW else { return (false, []) }
                 let projectID = columnText(find, 0)
+                let generationID = columnText(find, 1)
+                let kind = columnText(find, 2)
+
+                let derived = try collectDerivedCascade(forFilenames: [filename])
+                try deleteDerivedRows(derived)
 
                 let del = try prepare("DELETE FROM images WHERE filename = ?;")
                 defer { sqlite3_finalize(del) }
                 bindText(del, 1, filename)
                 try stepDone(del)
+
+                if kind == "upscale" {
+                    try deleteEmptyUpscaleGeneration(id: generationID)
+                }
 
                 let upd = try prepare("UPDATE projects SET updated_at = ? WHERE id = ?;")
                 defer { sqlite3_finalize(upd) }
@@ -1100,7 +1155,7 @@ public final class Store: @unchecked Sendable {
                 bindText(upd, 2, projectID)
                 try stepDone(upd)
 
-                return (true, try filterUnreferenced([filename]))
+                return (true, try filterUnreferenced([filename] + derived.filenames))
             }
         }
         if deleted {
@@ -1210,8 +1265,8 @@ public final class Store: @unchecked Sendable {
 
                 let imgStmt = try prepare(
                     """
-                    INSERT OR IGNORE INTO images (generation_id, position, filename, seed, width, height)
-                    VALUES (?, ?, ?, ?, ?, ?);
+                    INSERT OR IGNORE INTO images (generation_id, position, filename, seed, width, height, source_filename)
+                    VALUES (?, ?, ?, ?, ?, ?, ?);
                     """
                 )
                 defer { sqlite3_finalize(imgStmt) }
@@ -1224,6 +1279,7 @@ public final class Store: @unchecked Sendable {
                     sqlite3_bind_int64(imgStmt, 4, img.seed)
                     bindOptionalInt(imgStmt, 5, img.width)
                     bindOptionalInt(imgStmt, 6, img.height)
+                    bindOptionalText(imgStmt, 7, img.sourceFilename)
                     try stepDone(imgStmt)
                     if sqlite3_changes(db) > 0 { imgAdded += 1 } else { imgSkipped += 1 }
                 }
@@ -1406,7 +1462,7 @@ public final class Store: @unchecked Sendable {
         let placeholders = Array(repeating: "?", count: ids.count).joined(separator: ",")
         let stmt = try prepare(
             """
-            SELECT generation_id, position, filename, seed, width, height
+            SELECT generation_id, position, filename, seed, width, height, source_filename
             FROM images
             WHERE generation_id IN (\(placeholders))
             ORDER BY generation_id ASC, position ASC;
@@ -1427,11 +1483,128 @@ public final class Store: @unchecked Sendable {
                 filename: columnText(stmt, 2),
                 seed: sqlite3_column_int64(stmt, 3),
                 width: columnOptionalInt(stmt, 4),
-                height: columnOptionalInt(stmt, 5)
+                height: columnOptionalInt(stmt, 5),
+                sourceFilename: columnOptionalText(stmt, 6)
             )
             grouped[img.generationID, default: []].append(img)
         }
         return grouped
+    }
+
+    private struct DerivedCascade {
+        var filenames: [String]
+        var upscaleGenerationIDs: [String]
+    }
+
+    /// Transitively finds all derived images (`images.source_filename`) and derived upscale generations
+    /// (`generations.kind = 'upscale'` with `context_image` in the deleted set) attached to `rootFilenames`.
+    private func collectDerivedCascade(forFilenames rootFilenames: [String]) throws -> DerivedCascade {
+        var seenFiles = Set(rootFilenames)
+        var frontier = rootFilenames
+        var derivedFiles: [String] = []
+        var derivedUpscaleGenIDs = Set<String>()
+
+        let bySourceStmt = try prepare(
+            """
+            SELECT i.filename, i.generation_id, g.kind
+            FROM images i
+            JOIN generations g ON g.id = i.generation_id
+            WHERE i.source_filename = ?;
+            """
+        )
+        defer { sqlite3_finalize(bySourceStmt) }
+
+        let upscaleByCtxStmt = try prepare(
+            "SELECT id FROM generations WHERE kind = 'upscale' AND context_image = ?;"
+        )
+        defer { sqlite3_finalize(upscaleByCtxStmt) }
+
+        let imagesOfGenStmt = try prepare(
+            "SELECT filename FROM images WHERE generation_id = ?;"
+        )
+        defer { sqlite3_finalize(imagesOfGenStmt) }
+
+        while !frontier.isEmpty {
+            let batch = frontier
+            frontier.removeAll()
+
+            for fname in batch {
+                sqlite3_reset(bySourceStmt)
+                sqlite3_clear_bindings(bySourceStmt)
+                bindText(bySourceStmt, 1, fname)
+                while sqlite3_step(bySourceStmt) == SQLITE_ROW {
+                    let childFile = columnText(bySourceStmt, 0)
+                    let childGenID = columnText(bySourceStmt, 1)
+                    let childKind = columnText(bySourceStmt, 2)
+                    if childKind == "upscale" {
+                        derivedUpscaleGenIDs.insert(childGenID)
+                    }
+                    if seenFiles.insert(childFile).inserted {
+                        derivedFiles.append(childFile)
+                        frontier.append(childFile)
+                    }
+                }
+
+                sqlite3_reset(upscaleByCtxStmt)
+                sqlite3_clear_bindings(upscaleByCtxStmt)
+                bindText(upscaleByCtxStmt, 1, fname)
+                while sqlite3_step(upscaleByCtxStmt) == SQLITE_ROW {
+                    let upGenID = columnText(upscaleByCtxStmt, 0)
+                    if derivedUpscaleGenIDs.insert(upGenID).inserted {
+                        sqlite3_reset(imagesOfGenStmt)
+                        sqlite3_clear_bindings(imagesOfGenStmt)
+                        bindText(imagesOfGenStmt, 1, upGenID)
+                        while sqlite3_step(imagesOfGenStmt) == SQLITE_ROW {
+                            let childFile = columnText(imagesOfGenStmt, 0)
+                            if seenFiles.insert(childFile).inserted {
+                                derivedFiles.append(childFile)
+                                frontier.append(childFile)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        return DerivedCascade(
+            filenames: derivedFiles,
+            upscaleGenerationIDs: Array(derivedUpscaleGenIDs)
+        )
+    }
+
+    private func deleteDerivedRows(_ derived: DerivedCascade) throws {
+        if !derived.upscaleGenerationIDs.isEmpty {
+            let delGen = try prepare("DELETE FROM generations WHERE id = ?;")
+            defer { sqlite3_finalize(delGen) }
+            for gid in derived.upscaleGenerationIDs {
+                sqlite3_reset(delGen)
+                sqlite3_clear_bindings(delGen)
+                bindText(delGen, 1, gid)
+                try stepDone(delGen)
+            }
+        }
+        if !derived.filenames.isEmpty {
+            let delImg = try prepare("DELETE FROM images WHERE filename = ?;")
+            defer { sqlite3_finalize(delImg) }
+            for fname in derived.filenames {
+                sqlite3_reset(delImg)
+                sqlite3_clear_bindings(delImg)
+                bindText(delImg, 1, fname)
+                try stepDone(delImg)
+            }
+        }
+    }
+
+    private func deleteEmptyUpscaleGeneration(id: String) throws {
+        let countStmt = try prepare("SELECT COUNT(*) FROM images WHERE generation_id = ?;")
+        defer { sqlite3_finalize(countStmt) }
+        bindText(countStmt, 1, id)
+        if sqlite3_step(countStmt) == SQLITE_ROW, sqlite3_column_int64(countStmt, 0) == 0 {
+            let delGen = try prepare("DELETE FROM generations WHERE id = ? AND kind = 'upscale';")
+            defer { sqlite3_finalize(delGen) }
+            bindText(delGen, 1, id)
+            try stepDone(delGen)
+        }
     }
 
     private func filenamesForProject(id: String) throws -> [String] {

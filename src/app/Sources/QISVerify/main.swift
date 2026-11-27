@@ -69,6 +69,12 @@ enum QISVerifyCLI {
                 exit(2)
             }
             mode = .livePreview(outDir: URL(fileURLWithPath: args[2], isDirectory: true))
+        } else if args[1] == "--upscale-verify" {
+            guard args.count >= 3 else {
+                fputs("Usage: qis-verify --upscale-verify <out-dir>\n", stderr)
+                exit(2)
+            }
+            mode = .upscaleVerify(outDir: URL(fileURLWithPath: args[2], isDirectory: true))
         } else {
             mode = .fullWorkspace(outDir: URL(fileURLWithPath: args[1], isDirectory: true))
         }
@@ -128,6 +134,7 @@ enum VerifyMode {
     case popoverPortrait(outURL: URL)
     case popoverAnima(outURL: URL)
     case livePreview(outDir: URL)
+    case upscaleVerify(outDir: URL)
     case fullWorkspace(outDir: URL)
 }
 
@@ -172,6 +179,8 @@ final class VerifyDelegate: NSObject, NSApplicationDelegate {
                 await runPopoverAnimaCapture(app: model, win: win, outURL: outURL)
             case .livePreview(let outDir):
                 await runLivePreviewCapture(app: model, win: win, outDir: outDir)
+            case .upscaleVerify(let outDir):
+                await runUpscaleVerifyCapture(app: model, win: win, outDir: outDir)
             case .fullWorkspace(let outDir):
                 await runFullWorkspaceCapture(app: model, win: win, outputDir: outDir)
             }
@@ -347,6 +356,135 @@ final class VerifyDelegate: NSObject, NSApplicationDelegate {
         if let prev = prevProjectID {
             app.selectProject(prev)
         }
+        app.shutdownOnQuit()
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        NSApp.terminate(nil)
+    }
+
+    private func runUpscaleVerifyCapture(app: AppModel, win: NSWindow, outDir: URL) async {
+        try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+        setWindowSize(win, width: 1440, height: 900)
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        app.toast = nil
+
+        // Pick a project that has images (prefer Synthwave if present, else first project with images)
+        let targetProj = app.projects.first(where: { ($0.project.title ?? "").localizedCaseInsensitiveContains("Synthwave") && $0.imageCount > 0 })
+            ?? app.projects.first(where: { $0.imageCount > 0 })
+        if let targetProj {
+            app.selectProject(targetProj.id)
+            try? await Task.sleep(nanoseconds: 350_000_000)
+        }
+
+        // 1. Gallery with upscale popover open on a tile (showing "First use downloads 9 MB." for Illustration if absent)
+        app.setWorkspaceTab(.gallery)
+        try? await Task.sleep(nanoseconds: 450_000_000)
+        if let firstImg = app.galleryTiles.compactMap({ tile -> ProjectGroupImage? in
+            if case .image(let img) = tile { return img }
+            return nil
+        }).first {
+            // Anchor near top-left tile hover area matching v2-upscale-pop.png
+            let anchor = CGRect(x: 385, y: 120, width: 28, height: 28)
+            app.openUpscalePopover(for: firstImg, anchor: anchor)
+            app.upscaleScale = 4
+            app.upscaleModel = .illustration
+            app.upscalerInstalledByID[Upscalers.illustration.id] = false
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            capture(win: win, to: outDir.appendingPathComponent("u1-gallery-popover.png"))
+            fputs("[qis-verify] captured u1-gallery-popover.png\n", stderr)
+            app.closeUpscalePopover()
+        }
+
+        // 2. Light Table with upscale popover open from the info panel "Upscale…" button
+        app.setWorkspaceTab(.lightTable)
+        try? await Task.sleep(nanoseconds: 450_000_000)
+        if case .image(let ltItem) = app.currentLightTableFrame {
+            let ltAnchor = ControlFrameRegistry.shared.frames["lt.action.upscale"]
+                ?? CGRect(x: 1140, y: 420, width: 260, height: 32)
+            app.openUpscalePopover(for: ltItem, anchor: ltAnchor)
+            app.upscaleScale = 4
+            app.upscaleModel = .photo
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            capture(win: win, to: outDir.appendingPathComponent("u1-lt-popover.png"))
+            fputs("[qis-verify] captured u1-lt-popover.png\n", stderr)
+            app.closeUpscalePopover()
+        }
+
+        // 3. Create a temporary project with a real 1024x1024 image, run a REAL upscale x4 through the real engine,
+        //    capture the queue popover during the upscale, and capture the 4096x4096 result in Light Table!
+        let prevProjectID = app.selectedProjectID
+        if let tempProj = app.createNewProject(title: "U1 Upscale Verify") {
+            let srcGen = try? app.store.appendGeneration(
+                projectID: tempProj.id,
+                prompt: "retro audio cassette on a neon grid, synthwave album art",
+                modelID: "krea-2-turbo",
+                n: 1,
+                width: 1024,
+                height: 1024,
+                steps: 8,
+                seeds: [4242],
+                createdAt: Date().timeIntervalSince1970 - 10
+            )
+            if let srcGen {
+                _ = try? app.store.transitionGeneration(id: srcGen.id, to: .running)
+                let srcFilename = "u1-verify-src-\(UUID().uuidString.prefix(8)).png"
+                let srcURL = app.paths.imageURL(srcFilename)
+                // Prefer copying an existing 1024x1024 PNG from the library if one exists, else use golden source
+                let golden1024 = URL(fileURLWithPath: "$QUANTUM_DEV_DATA/QIS/goldens/esrgan/source_1024x576.png")
+                if FileManager.default.fileExists(atPath: golden1024.path) {
+                    try? FileManager.default.copyItem(at: golden1024, to: srcURL)
+                    _ = try? ThumbnailGenerator.generate(from: srcURL, to: app.paths.thumbnailURL(srcFilename))
+                    _ = try? app.store.addImage(
+                        generationID: srcGen.id,
+                        position: 0,
+                        filename: srcFilename,
+                        seed: 4242,
+                        width: 1024,
+                        height: 576
+                    )
+                }
+                _ = try? app.store.transitionGeneration(id: srcGen.id, to: .completed)
+                app.selectProject(tempProj.id)
+                app.setWorkspaceTab(.lightTable)
+                try? await Task.sleep(nanoseconds: 400_000_000)
+
+                if case .image(let srcItem) = app.currentLightTableFrame {
+                    app.submitUpscale(for: srcItem, scale: 4, model: .photo)
+                    app.showQueuePopover = true
+
+                    var capturedQueue = false
+                    let deadline = CFAbsoluteTimeGetCurrent() + 90.0
+                    while CFAbsoluteTimeGetCurrent() < deadline {
+                        if !capturedQueue, let prog = app.progress, prog.isUpscale, prog.tile >= 2 {
+                            try? await Task.sleep(nanoseconds: 80_000_000)
+                            capture(win: win, to: outDir.appendingPathComponent("u1-queue-upscale.png"))
+                            fputs("[qis-verify] captured u1-queue-upscale.png at tile \(prog.tile)/\(prog.tiles)\n", stderr)
+                            capturedQueue = true
+                            app.showQueuePopover = false
+                        }
+                        if app.activeGenerations.isEmpty && capturedQueue {
+                            break
+                        }
+                        try? await Task.sleep(nanoseconds: 80_000_000)
+                    }
+
+                    // 4. Capture the completed upscaled result in Light Table
+                    app.showQueuePopover = false
+                    app.toast = nil
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    capture(win: win, to: outDir.appendingPathComponent("u1-lt-result.png"))
+                    fputs("[qis-verify] captured u1-lt-result.png\n", stderr)
+                }
+            }
+            _ = try? app.store.deleteProject(id: tempProj.id)
+            if let prev = prevProjectID {
+                app.selectProject(prev)
+            }
+        }
+
+        for (k, rect) in ControlFrameRegistry.shared.frames.sorted(by: { $0.key < $1.key }) where k.hasPrefix("upscale.") {
+            fputs(String(format: "[qis-verify] FRAME %@: w=%.1f h=%.1f\n", k, rect.width, rect.height), stderr)
+        }
+
         app.shutdownOnQuit()
         try? await Task.sleep(nanoseconds: 150_000_000)
         NSApp.terminate(nil)

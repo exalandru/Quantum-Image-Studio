@@ -111,6 +111,7 @@ public final class AppModel {
     public var engineState: EngineUIState = .stopped
     public var loadedModelID: String?
     var weightsByModelID: [String: ResolvedWeights] = [:]
+    public var upscalerInstalledByID: [String: Bool] = [:]
     var freeDiskGB: Int = 0
 
     // Download & install state
@@ -157,6 +158,10 @@ public final class AppModel {
     public var showModelMenu: Bool = false
     public var showSettingsPopover: Bool = false
     public var showQueuePopover: Bool = false
+    public var upscaleTarget: ProjectGroupImage? = nil
+    public var upscaleAnchor: CGRect? = nil
+    public var upscaleScale: Int = 4
+    public var upscaleModel: UpscalerID = .photo
     public var toast: String?
     private var toastTask: Task<Void, Never>?
     private var errorLabelTask: Task<Void, Never>?
@@ -343,6 +348,11 @@ public final class AppModel {
             map[model.id] = WeightsResolver.resolve(model: model, settings: settings)
         }
         weightsByModelID = map
+        var upMap: [String: Bool] = [:]
+        for upscaler in Upscalers.all {
+            upMap[upscaler.id] = Upscalers.isInstalled(upscaler, in: settings.modelsDirectoryURL)
+        }
+        upscalerInstalledByID = upMap
         freeDiskGB = Int(SystemHardware.freeDiskBytes(at: settings.modelsDirectoryURL) / 1_000_000_000)
     }
 
@@ -392,6 +402,9 @@ public final class AppModel {
     private func handleGenerationUpdate(_ gen: Generation) {
         refreshProjects()
         refreshQueue()
+        if gen.kind == "upscale" {
+            refreshWeightsAndDisk()
+        }
         syncEngineState()
         if gen.projectID == selectedProjectID {
             scrollToBottomToken += 1
@@ -949,6 +962,131 @@ public final class AppModel {
             }
         } catch {
             showToast("Could not enqueue: \(error.localizedDescription)")
+        }
+    }
+
+    // MARK: - Upscale popover & submission
+
+    public func sourceGeneration(for item: ProjectGroupImage) -> Generation {
+        if item.generation.kind == "upscale" {
+            if let srcID = item.generation.params.sourceGenerationID,
+               let found = try? store.getGeneration(id: srcID) {
+                return found
+            }
+            return item.root
+        }
+        return item.generation
+    }
+
+    public func upscaleBadgeText(for generation: Generation) -> String? {
+        guard generation.kind == "upscale" else { return nil }
+        let scale = generation.params.upscaleScale ?? 4
+        let modelID = generation.params.upscaleModel ?? generation.modelID
+        return Upscalers.tagLabel(scale: scale, modelID: modelID)
+    }
+
+    public func upscaleValidationError(for item: ProjectGroupImage) -> String? {
+        Upscalers.validateInputSize(width: item.width, height: item.height)
+    }
+
+    public func openUpscalePopover(for item: ProjectGroupImage, anchor: CGRect? = nil) {
+        showModelMenu = false
+        showSettingsPopover = false
+        showQueuePopover = false
+        refreshWeightsAndDisk()
+        let srcGen = sourceGeneration(for: item)
+        upscaleModel = Upscalers.initialModel(
+            forSourceModelID: srcGen.modelID,
+            rememberedByKind: settings.upscaleModelByKind
+        )
+        if let savedScale = settings.upscaleScale, Upscalers.supportedScales.contains(savedScale) {
+            upscaleScale = savedScale
+        } else {
+            upscaleScale = 4
+        }
+        upscaleTarget = item
+        upscaleAnchor = anchor
+    }
+
+    public func closeUpscalePopover() {
+        upscaleTarget = nil
+        upscaleAnchor = nil
+    }
+
+    public func setUpscaleModel(_ model: UpscalerID) {
+        upscaleModel = model
+        if let target = upscaleTarget {
+            let srcGen = sourceGeneration(for: target)
+            let kind = Upscalers.sourceKind(forSourceModelID: srcGen.modelID)
+            settings.upscaleModelByKind[kind] = model.rawValue
+            try? settings.save(to: paths.settingsURL)
+        }
+    }
+
+    public func setUpscaleScale(_ scale: Int) {
+        guard Upscalers.supportedScales.contains(scale) else { return }
+        upscaleScale = scale
+        settings.upscaleScale = scale
+        try? settings.save(to: paths.settingsURL)
+    }
+
+    @discardableResult
+    public func submitUpscale(
+        for item: ProjectGroupImage,
+        scale: Int,
+        model: UpscalerID
+    ) -> Generation? {
+        if let err = Upscalers.validateInputSize(width: item.width, height: item.height) {
+            showToast(err, duration: 4.0)
+            return nil
+        }
+
+        let srcGen = sourceGeneration(for: item)
+        let sourceKind = Upscalers.sourceKind(forSourceModelID: srcGen.modelID)
+        settings.upscaleModelByKind[sourceKind] = model.rawValue
+        settings.upscaleScale = scale
+        try? settings.save(to: paths.settingsURL)
+
+        closeUpscalePopover()
+
+        let entry = Upscalers.entry(for: model)
+        let genID = UUID().uuidString.lowercased()
+        let params = GenerationParams(
+            upscaleScale: scale,
+            upscaleModel: model.rawValue,
+            sourceGenerationID: srcGen.id,
+            sourceImageFilename: item.storedImage.filename
+        )
+        let gen = Generation(
+            id: genID,
+            projectID: item.generation.projectID,
+            groupID: item.root.groupID,
+            prompt: item.root.prompt,
+            modelID: entry.qdsKey,
+            kind: "upscale",
+            n: 1,
+            width: item.width * scale,
+            height: item.height * scale,
+            steps: 0,
+            params: params,
+            seeds: [item.storedImage.seed],
+            contextImage: item.storedImage.filename,
+            createdAt: Date().timeIntervalSince1970
+        )
+
+        do {
+            let queued = try queue.enqueue(gen)
+            refreshProjects()
+            refreshQueue()
+            if activeTab == .lightTable && item.generation.projectID == selectedProjectID {
+                lightTableHeldFrameID = "pending:\(queued.id):1"
+                lightTableZoomed = false
+            }
+            showToast("Upscale ×\(scale) queued")
+            return queued
+        } catch {
+            showToast("Could not enqueue upscale: \(error.localizedDescription)")
+            return nil
         }
     }
 

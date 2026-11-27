@@ -146,7 +146,7 @@ public enum ProjectGroups {
                     generation: entry,
                     root: root,
                     index: entry.images.count + offset + 1,
-                    live: entry.status == .running && offset == 0 && entry.kind != "upscale",
+                    live: entry.status == .running && offset == 0,
                     carriesStatus: offset == 0
                 )
             }

@@ -82,8 +82,9 @@ public enum Importer {
         defer { sqlite3_close(srcDB) }
 
         let (projects, passwordsDropped) = try readSessions(from: srcDB)
-        let (generations, interruptedCount) = try readGenerations(from: srcDB, importTime: now)
-        let images = try readImages(from: srcDB)
+        var (generations, interruptedCount) = try readGenerations(from: srcDB, importTime: now)
+        var images = try readImages(from: srcDB)
+        enrichImportedUpscales(generations: &generations, images: &images)
 
         // Ensure target directories exist before copying files.
         try store.paths.ensureDirectories()
@@ -390,6 +391,75 @@ public enum Importer {
             )
         }
         return images
+    }
+
+    private static func enrichImportedUpscales(
+        generations: inout [Generation],
+        images: inout [StoredImage]
+    ) {
+        // Group non-upscale generations and their images by groupID so QDS upscales can be
+        // linked to their source generation/image and carry explicit upscaleScale/upscaleModel params.
+        var nonUpscaleByGroup: [String: [Generation]] = [:]
+        for g in generations where g.kind != "upscale" {
+            nonUpscaleByGroup[g.groupID, default: []].append(g)
+        }
+        var imagesByGenID: [String: [StoredImage]] = [:]
+        for img in images {
+            imagesByGenID[img.generationID, default: []].append(img)
+        }
+
+        var sourceFilenameByUpscaleGenID: [String: String] = [:]
+
+        for idx in generations.indices where generations[idx].kind == "upscale" {
+            let gen = generations[idx]
+            let upscaler = Upscalers.entry(forAnyID: gen.modelID) ?? Upscalers.photo
+            var params = gen.params
+            params.upscaleModel = upscaler.id
+
+            let candidates = nonUpscaleByGroup[gen.groupID] ?? []
+            let seed = gen.seeds.first
+            var matchedSourceGen: Generation?
+            var matchedSourceFile: String?
+
+            if let seed {
+                for cand in candidates {
+                    if let matchingImg = (imagesByGenID[cand.id] ?? []).first(where: { $0.seed == seed }) {
+                        matchedSourceGen = cand
+                        matchedSourceFile = matchingImg.filename
+                        break
+                    }
+                }
+            }
+            if matchedSourceGen == nil, let firstCand = candidates.first {
+                matchedSourceGen = firstCand
+                matchedSourceFile = imagesByGenID[firstCand.id]?.first?.filename
+            }
+
+            if let srcGen = matchedSourceGen {
+                params.sourceGenerationID = srcGen.id
+                if srcGen.width > 0 {
+                    let ratio = Int((Double(gen.width) / Double(srcGen.width)).rounded())
+                    params.upscaleScale = Upscalers.supportedScales.contains(ratio) ? ratio : 4
+                } else {
+                    params.upscaleScale = 4
+                }
+            } else {
+                params.upscaleScale = 4
+            }
+            if let srcFile = matchedSourceFile {
+                params.sourceImageFilename = srcFile
+                sourceFilenameByUpscaleGenID[gen.id] = srcFile
+            }
+            generations[idx].params = params
+        }
+
+        if !sourceFilenameByUpscaleGenID.isEmpty {
+            for i in images.indices {
+                if let srcFile = sourceFilenameByUpscaleGenID[images[i].generationID] {
+                    images[i].sourceFilename = srcFile
+                }
+            }
+        }
     }
 
     private static func readText(_ stmt: OpaquePointer, _ index: Int32) -> String {

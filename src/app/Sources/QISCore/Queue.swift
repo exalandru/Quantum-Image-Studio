@@ -86,6 +86,16 @@ public struct QueueProgress: Equatable, Sendable {
     public var previewJPEGData: Data?
     /// 1-based step index corresponding to `previewJPEGData`.
     public var previewStep: Int
+    /// True when this progress update belongs to an upscale job.
+    public var isUpscale: Bool
+    /// 1-based completed tile count during an upscale job.
+    public var tile: Int
+    /// Total tiles during an upscale job.
+    public var tiles: Int
+    /// Non-nil while an upscale job is downloading its weights on first use.
+    public var downloadingUpscalerID: String?
+    public var downloadBytes: Int64?
+    public var downloadTotalBytes: Int64?
 
     /// 1-based image number (`1...imageCount`).
     public var imageNumber: Int {
@@ -102,7 +112,13 @@ public struct QueueProgress: Equatable, Sendable {
         loadingComponent: EngineComponent?,
         etaSeconds: Double?,
         previewJPEGData: Data? = nil,
-        previewStep: Int = 0
+        previewStep: Int = 0,
+        isUpscale: Bool = false,
+        tile: Int = 0,
+        tiles: Int = 0,
+        downloadingUpscalerID: String? = nil,
+        downloadBytes: Int64? = nil,
+        downloadTotalBytes: Int64? = nil
     ) {
         self.generationID = generationID
         self.imageIndex = imageIndex
@@ -114,6 +130,12 @@ public struct QueueProgress: Equatable, Sendable {
         self.etaSeconds = etaSeconds
         self.previewJPEGData = previewJPEGData
         self.previewStep = previewStep
+        self.isUpscale = isUpscale
+        self.tile = tile
+        self.tiles = tiles
+        self.downloadingUpscalerID = downloadingUpscalerID
+        self.downloadBytes = downloadBytes
+        self.downloadTotalBytes = downloadTotalBytes
     }
 }
 
@@ -135,6 +157,8 @@ public final class GenerationQueue: @unchecked Sendable {
     }
     /// Optional override for loading settings (defaults to reading `paths.settingsURL`).
     public var settingsProvider: (@Sendable () -> Settings)?
+    /// Downloader used for on-demand upscaler weights (injectable for tests).
+    public var downloader: any WeightsDownloading
 
     private let lock = NSLock()
     private var started = false
@@ -142,15 +166,22 @@ public final class GenerationQueue: @unchecked Sendable {
     private var shuttingDown = false
     private var workerTask: Task<Void, Never>?
     private var activeGenerationID: String?
+    private var cancelledActiveID: String?
     private var progress: QueueProgress?
     private var progressObservers: [UUID: @Sendable (QueueProgress?) -> Void] = [:]
     private var generationObservers: [UUID: @Sendable (Generation) -> Void] = [:]
     private var idleContinuations: [CheckedContinuation<Void, Never>] = []
 
-    public init(store: Store, engine: EngineHost, paths: Paths? = nil) {
+    public init(
+        store: Store,
+        engine: EngineHost,
+        paths: Paths? = nil,
+        downloader: any WeightsDownloading = WeightsDownloader()
+    ) {
         self.store = store
         self.engine = engine
         self.paths = paths ?? store.paths
+        self.downloader = downloader
         let loaded = (try? Settings.load(from: self.paths.settingsURL)) ?? Settings()
         self.paused = loaded.queuePaused
     }
@@ -281,6 +312,16 @@ public final class GenerationQueue: @unchecked Sendable {
                 engine.cancel(id: id)
             }
         case .running:
+            let shouldCancelDownload: Bool = lock.withLock {
+                if activeGenerationID == id {
+                    cancelledActiveID = id
+                    return progress?.downloadingUpscalerID != nil
+                }
+                return false
+            }
+            if shouldCancelDownload {
+                downloader.cancel()
+            }
             engine.cancel(id: id)
         case .completed, .failed, .cancelled:
             break
@@ -396,15 +437,22 @@ public final class GenerationQueue: @unchecked Sendable {
 
         lock.withLock {
             activeGenerationID = runningJob.id
+            cancelledActiveID = nil
         }
         notifyGeneration(runningJob)
 
         defer {
             lock.withLock {
                 activeGenerationID = nil
+                cancelledActiveID = nil
                 progress = nil
             }
             publishProgress(nil)
+        }
+
+        if runningJob.kind == "upscale" {
+            await executeUpscale(runningJob)
+            return
         }
 
         // 1. Validate model in catalogue
@@ -593,6 +641,188 @@ public final class GenerationQueue: @unchecked Sendable {
         }
     }
 
+    private func executeUpscale(_ runningJob: Generation) async {
+        // 1. Resolve upscaler entry & scale
+        let rawUpscalerID = runningJob.params.upscaleModel ?? runningJob.modelID
+        guard let upscaler = Upscalers.entry(forAnyID: rawUpscalerID) else {
+            finish(id: runningJob.id, status: .failed, error: "Unknown upscaler '\(rawUpscalerID)'")
+            return
+        }
+        let scale = runningJob.params.upscaleScale ?? 4
+        guard Upscalers.supportedScales.contains(scale) else {
+            finish(id: runningJob.id, status: .failed, error: "Unsupported upscale factor ×\(scale)")
+            return
+        }
+
+        // 2. Locate source image on disk
+        guard let sourceFilename = runningJob.params.sourceImageFilename ?? runningJob.contextImage,
+              !sourceFilename.isEmpty
+        else {
+            finish(id: runningJob.id, status: .failed, error: "The source image is missing.")
+            return
+        }
+        let sourceURL = paths.imageURL(sourceFilename)
+        guard FileManager.default.fileExists(atPath: sourceURL.path) else {
+            finish(id: runningJob.id, status: .failed, error: "The source image is no longer on disk.")
+            return
+        }
+
+        // 3. Ensure upscaler weights are installed (silent download on first use, or copy from source cache)
+        let settings = loadSettings()
+        let weightsDir: URL
+        if Upscalers.isInstalled(upscaler, in: settings.modelsDirectoryURL) {
+            weightsDir = Upscalers.weightsDirectory(for: upscaler, in: settings.modelsDirectoryURL)
+        } else {
+            updateProgress(QueueProgress(
+                generationID: runningJob.id,
+                imageIndex: 0,
+                imageCount: 1,
+                step: 0,
+                steps: 0,
+                stage: nil,
+                loadingComponent: nil,
+                etaSeconds: nil,
+                isUpscale: true,
+                downloadingUpscalerID: upscaler.id,
+                downloadBytes: 0,
+                downloadTotalBytes: upscaler.sizeBytes
+            ))
+            do {
+                weightsDir = try await Upscalers.ensureInstalled(
+                    upscaler,
+                    settings: settings,
+                    downloader: downloader
+                ) { [weak self] dlProg in
+                    guard let self else { return }
+                    self.updateProgress(QueueProgress(
+                        generationID: runningJob.id,
+                        imageIndex: 0,
+                        imageCount: 1,
+                        step: 0,
+                        steps: 0,
+                        stage: nil,
+                        loadingComponent: nil,
+                        etaSeconds: nil,
+                        isUpscale: true,
+                        downloadingUpscalerID: upscaler.id,
+                        downloadBytes: dlProg.bytesDownloaded,
+                        downloadTotalBytes: dlProg.totalBytes ?? upscaler.sizeBytes
+                    ))
+                }
+            } catch WeightsDownloadError.cancelled {
+                finish(id: runningJob.id, status: .cancelled, error: nil)
+                return
+            } catch is CancellationError {
+                finish(id: runningJob.id, status: .cancelled, error: nil)
+                return
+            } catch {
+                finish(id: runningJob.id, status: .failed, error: error.localizedDescription)
+                return
+            }
+        }
+
+        if lock.withLock({ cancelledActiveID == runningJob.id }) {
+            finish(id: runningJob.id, status: .cancelled, error: nil)
+            return
+        }
+
+        // 4. Prepare output path
+        do {
+            try paths.ensureDirectories()
+        } catch {
+            finish(id: runningJob.id, status: .failed, error: "Cannot prepare output directory: \(error.localizedDescription)")
+            return
+        }
+        let outFilename = "\(UUID().uuidString.lowercased()).png"
+        let outURL = paths.imageURL(outFilename)
+
+        updateProgress(QueueProgress(
+            generationID: runningJob.id,
+            imageIndex: 0,
+            imageCount: 1,
+            step: 0,
+            steps: 0,
+            stage: nil,
+            loadingComponent: nil,
+            etaSeconds: nil,
+            isUpscale: true
+        ))
+
+        let request = EngineUpscaleRequest(
+            id: runningJob.id,
+            model: upscaler.id,
+            weights: weightsDir.path,
+            input: sourceURL.path,
+            scale: scale,
+            out: outURL.path
+        )
+
+        let tileStartTime = CFAbsoluteTimeGetCurrent()
+
+        // 5. Acquire GPU slot (one GPU job at a time) and run upscale
+        await engine.acquireGPUSlot()
+        let outcome: EngineUpscaleOutcome
+        do {
+            defer { engine.releaseGPUSlot() }
+            if lock.withLock({ cancelledActiveID == runningJob.id }) {
+                finish(id: runningJob.id, status: .cancelled, error: nil)
+                return
+            }
+            outcome = try await engine.upscale(request) { [weak self] event in
+                guard let self else { return }
+                if case .progress(_, let tile, let tiles) = event {
+                    let elapsed = max(0.001, CFAbsoluteTimeGetCurrent() - tileStartTime)
+                    let eta: Double? = (tile > 0 && tiles > tile)
+                        ? (elapsed / Double(tile)) * Double(tiles - tile)
+                        : nil
+                    self.updateProgress(QueueProgress(
+                        generationID: runningJob.id,
+                        imageIndex: 0,
+                        imageCount: 1,
+                        step: tile,
+                        steps: tiles,
+                        stage: nil,
+                        loadingComponent: nil,
+                        etaSeconds: eta,
+                        isUpscale: true,
+                        tile: tile,
+                        tiles: tiles
+                    ))
+                }
+            }
+        } catch {
+            finish(id: runningJob.id, status: .failed, error: error.localizedDescription)
+            return
+        }
+
+        // 6. Persist derived image and thumbnail on completion
+        switch outcome {
+        case .done(let outWidth, let outHeight, _, _):
+            let seed = runningJob.seeds.first ?? 0
+            _ = try? store.addImage(
+                generationID: runningJob.id,
+                position: 0,
+                filename: outFilename,
+                seed: seed,
+                width: outWidth,
+                height: outHeight,
+                sourceFilename: sourceFilename,
+                now: clock().timeIntervalSince1970
+            )
+            _ = try? ThumbnailGenerator.generate(
+                from: outURL,
+                to: paths.thumbnailURL(outFilename)
+            )
+            finish(id: runningJob.id, status: .completed, error: nil)
+        case .cancelled:
+            finish(id: runningJob.id, status: .cancelled, error: nil)
+        case .error(let code, let message):
+            finish(id: runningJob.id, status: .failed, error: "code: \(code.rawValue) — \(message)")
+        case .died(let message, _, _):
+            finish(id: runningJob.id, status: .failed, error: message)
+        }
+    }
+
     private func handleEngineEvent(_ event: EngineEvent, job: Generation, tracker: ProgressTracker) {
         switch event {
         case .loading(_, let component):
@@ -639,7 +869,7 @@ public final class GenerationQueue: @unchecked Sendable {
                 notifyGeneration(refreshed)
             }
 
-        case .ready, .done, .convertProgress, .converted, .cancelled, .error, .unloaded:
+        case .ready, .progress, .done, .convertProgress, .converted, .cancelled, .error, .unloaded:
             break
         }
     }

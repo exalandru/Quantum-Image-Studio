@@ -36,6 +36,8 @@ let requestLogFile = env["FAKE_ENGINE_LOG_FILE"]
 let convertMode = env["FAKE_ENGINE_CONVERT_MODE"] ?? "succeed"
 let convertTensorDelayMs = Int(env["FAKE_ENGINE_CONVERT_DELAY_MS"] ?? "10") ?? 10
 let convertTensorsPerComponent = Int(env["FAKE_ENGINE_CONVERT_TENSORS"] ?? "4") ?? 4
+let upscaleTiles = Int(env["FAKE_ENGINE_UPSCALE_TILES"] ?? "4") ?? 4
+let upscaleTileDelayMs = Int(env["FAKE_ENGINE_UPSCALE_DELAY_MS"] ?? "10") ?? 10
 
 if mode == "ignore_quit" {
     signal(SIGTERM, SIG_IGN)
@@ -128,6 +130,7 @@ var cancelRequested = false
 var quitRequested = false
 var pendingGenerate: [String: Any]?
 var pendingConvert: [String: Any]?
+var pendingUpscale: [String: Any]?
 var pendingUnload = false
 var loadedFamily: String?
 
@@ -174,6 +177,24 @@ Thread.detachNewThread {
                 activeID = obj["id"] as? String
                 cancelRequested = false
                 pendingConvert = obj
+                cond.broadcast()
+                cond.unlock()
+            }
+
+        case "upscale":
+            appendRequestLog(line)
+            cond.lock()
+            if busy {
+                let reqID = obj["id"] as? String
+                cond.unlock()
+                var payload: [String: Any] = ["event": "error", "code": "busy", "message": "engine is busy"]
+                if let reqID { payload["id"] = reqID }
+                emit(payload)
+            } else {
+                busy = true
+                activeID = obj["id"] as? String
+                cancelRequested = false
+                pendingUpscale = obj
                 cond.broadcast()
                 cond.unlock()
             }
@@ -227,10 +248,10 @@ Thread.detachNewThread {
 
 while true {
     cond.lock()
-    while pendingGenerate == nil && pendingConvert == nil && !pendingUnload && !quitRequested {
+    while pendingGenerate == nil && pendingConvert == nil && pendingUpscale == nil && !pendingUnload && !quitRequested {
         cond.wait()
     }
-    if pendingGenerate == nil && pendingConvert == nil && !pendingUnload && quitRequested {
+    if pendingGenerate == nil && pendingConvert == nil && pendingUpscale == nil && !pendingUnload && quitRequested {
         cond.unlock()
         break
     }
@@ -238,6 +259,8 @@ while true {
     pendingGenerate = nil
     let conv = pendingConvert
     pendingConvert = nil
+    let upsc = pendingUpscale
+    pendingUpscale = nil
     let doUnload = pendingUnload
     pendingUnload = false
     cond.unlock()
@@ -245,6 +268,54 @@ while true {
     if doUnload {
         loadedFamily = nil
         emit(["event": "unloaded"])
+    } else if let obj = upsc {
+        let id = (obj["id"] as? String) ?? "unknown"
+        let scale = (obj["scale"] as? Int) ?? 4
+        let inputPath = (obj["input"] as? String) ?? ""
+        let outPath = (obj["out"] as? String) ?? "/tmp/fake-upscale.png"
+
+        if mode == "fail" {
+            emit(["event": "error", "id": id, "code": errorCode, "message": errorMessage])
+        } else {
+            var inW = 64
+            var inH = 64
+            if let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: inputPath) as CFURL, nil),
+               let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] {
+                if let w = props[kCGImagePropertyPixelWidth] as? Int, w > 0 { inW = w }
+                if let h = props[kCGImagePropertyPixelHeight] as? Int, h > 0 { inH = h }
+            }
+            let outW = inW * scale
+            let outH = inH * scale
+            let totalTiles = max(1, upscaleTiles)
+            var wasCancelled = false
+            for tile in 1...totalTiles {
+                cond.lock()
+                let c = cancelRequested
+                cond.unlock()
+                if c {
+                    wasCancelled = true
+                    break
+                }
+                if upscaleTileDelayMs > 0 {
+                    usleep(useconds_t(upscaleTileDelayMs * 1000))
+                }
+                emit(["event": "progress", "id": id, "tile": tile, "tiles": totalTiles])
+            }
+            if wasCancelled {
+                try? FileManager.default.removeItem(atPath: outPath + ".part")
+                emit(["event": "cancelled", "id": id])
+            } else {
+                writeTinyPNG(to: outPath, width: outW, height: outH, seed: 777)
+                emit([
+                    "event": "done",
+                    "id": id,
+                    "width": outW,
+                    "height": outH,
+                    "seconds": 0.05,
+                    "peakMemoryGB": 1.5,
+                ])
+            }
+        }
     } else if let obj = conv {
         loadedFamily = nil
         let id = (obj["id"] as? String) ?? "unknown"
