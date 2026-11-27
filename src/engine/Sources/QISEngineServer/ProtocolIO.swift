@@ -26,12 +26,17 @@ struct ImageTarget {
     let outPath: String
 }
 
+/// Weights specification for `generate`: production converted directory or original snapshot (parity tests).
+enum WeightsSpec: Equatable {
+    case converted(String)
+    case original(root: String, textEncoder: String?)
+}
+
 /// Validated `generate` request parameters.
 struct GenerateRequest {
     let id: String
     let family: EngineFamily
-    let weightsRoot: String
-    let textEncoderPath: String?
+    let weights: WeightsSpec
     let prompt: String
     let negativePrompt: String?
     let width: Int
@@ -42,6 +47,16 @@ struct GenerateRequest {
     let preset: String
     let minArea: Int
     let guidance: Float
+}
+
+/// Validated `convert` request parameters.
+struct ConvertRequest {
+    let id: String
+    let family: EngineFamily
+    let weightsRoot: String
+    let textEncoderPath: String?
+    let bits: Int
+    let outPath: String
 }
 
 /// Validation failure mapped to a protocol `error` event.
@@ -101,11 +116,48 @@ final class EventWriter {
         emit(payload)
     }
 
-    func emitCancelled(id: String, completed: [Int]) {
-        emit([
+    func emitCancelled(id: String, completed: [Int]? = nil) {
+        var payload: [String: Any] = [
             "event": "cancelled",
             "id": id,
-            "completed": completed,
+        ]
+        if let completed {
+            payload["completed"] = completed
+        }
+        emit(payload)
+    }
+
+    func emitConvertProgress(
+        id: String,
+        component: String,
+        tensor: Int,
+        tensors: Int,
+        bytesWritten: Int64
+    ) {
+        emit([
+            "event": "convert_progress",
+            "id": id,
+            "component": component,
+            "tensor": tensor,
+            "tensors": tensors,
+            "bytesWritten": NSNumber(value: bytesWritten),
+        ])
+    }
+
+    func emitConverted(
+        id: String,
+        out: String,
+        bytes: Int64,
+        seconds: Double,
+        peakMemoryGB: Double
+    ) {
+        emit([
+            "event": "converted",
+            "id": id,
+            "out": out,
+            "bytes": NSNumber(value: bytes),
+            "seconds": seconds,
+            "peakMemoryGB": peakMemoryGB,
         ])
     }
 
@@ -247,22 +299,40 @@ enum RequestValidator {
             )
         }
 
-        guard let weights = obj["weights"] as? [String: Any],
-              let root = weights["root"] as? String,
-              !root.isEmpty
-        else {
-            throw RequestValidationError(id: id, code: .invalid, message: "missing required object field 'weights.root'")
+        guard let weights = obj["weights"] as? [String: Any] else {
+            throw RequestValidationError(id: id, code: .invalid, message: "missing required object field 'weights'")
         }
-        guard root.hasPrefix("/") else {
-            throw RequestValidationError(id: id, code: .invalid, message: "weights.root must be an absolute path")
-        }
-
-        var textEncoderPath: String?
-        if let rawTE = weights["textEncoder"] {
-            guard let te = rawTE as? String, !te.isEmpty, te.hasPrefix("/") else {
-                throw RequestValidationError(id: id, code: .invalid, message: "weights.textEncoder must be an absolute path string")
+        let weightsSpec: WeightsSpec
+        if let rawConverted = weights["converted"] {
+            if weights["root"] != nil || weights["textEncoder"] != nil {
+                throw RequestValidationError(
+                    id: id,
+                    code: .invalid,
+                    message: "weights cannot specify both 'converted' and 'root'/'textEncoder'"
+                )
             }
-            textEncoderPath = te
+            guard let convertedPath = rawConverted as? String, !convertedPath.isEmpty, convertedPath.hasPrefix("/") else {
+                throw RequestValidationError(id: id, code: .invalid, message: "weights.converted must be an absolute path string")
+            }
+            weightsSpec = .converted(convertedPath)
+        } else if let root = weights["root"] as? String, !root.isEmpty {
+            guard root.hasPrefix("/") else {
+                throw RequestValidationError(id: id, code: .invalid, message: "weights.root must be an absolute path")
+            }
+            var textEncoderPath: String?
+            if let rawTE = weights["textEncoder"] {
+                guard let te = rawTE as? String, !te.isEmpty, te.hasPrefix("/") else {
+                    throw RequestValidationError(id: id, code: .invalid, message: "weights.textEncoder must be an absolute path string")
+                }
+                textEncoderPath = te
+            }
+            weightsSpec = .original(root: root, textEncoder: textEncoderPath)
+        } else {
+            throw RequestValidationError(
+                id: id,
+                code: .invalid,
+                message: "weights requires either 'converted' or 'root' absolute path"
+            )
         }
 
         guard let prompt = obj["prompt"] as? String else {
@@ -445,13 +515,17 @@ enum RequestValidator {
         }
 
         // Validate weights directory and required files before loading anything.
-        try validateWeights(id: id, family: family, root: root, textEncoderPath: textEncoderPath)
+        switch weightsSpec {
+        case .converted(let convertedDir):
+            try validateConvertedWeights(id: id, family: family, directory: convertedDir)
+        case .original(let root, let textEncoderPath):
+            try validateWeights(id: id, family: family, root: root, textEncoderPath: textEncoderPath)
+        }
 
         return GenerateRequest(
             id: id,
             family: family,
-            weightsRoot: root,
-            textEncoderPath: textEncoderPath,
+            weights: weightsSpec,
             prompt: prompt,
             negativePrompt: negativePrompt,
             width: width,
@@ -463,6 +537,88 @@ enum RequestValidator {
             minArea: minArea,
             guidance: guidance
         )
+    }
+
+    static func parseAndValidateConvert(_ obj: [String: Any]) throws -> ConvertRequest {
+        guard let id = obj["id"] as? String, !id.isEmpty else {
+            throw RequestValidationError(
+                id: nil,
+                code: .invalid,
+                message: "convert requires a non-empty string field 'id'"
+            )
+        }
+
+        guard let familyRaw = obj["family"] as? String else {
+            throw RequestValidationError(id: id, code: .invalid, message: "missing required string field 'family'")
+        }
+        guard let family = EngineFamily(rawValue: familyRaw) else {
+            throw RequestValidationError(
+                id: id,
+                code: .invalid,
+                message: "unknown family '\(familyRaw)' (expected one of: \(EngineFamily.allNames.joined(separator: ", ")))"
+            )
+        }
+
+        guard let weights = obj["weights"] as? [String: Any],
+              let root = weights["root"] as? String,
+              !root.isEmpty
+        else {
+            throw RequestValidationError(id: id, code: .invalid, message: "convert requires 'weights.root'")
+        }
+        guard root.hasPrefix("/") else {
+            throw RequestValidationError(id: id, code: .invalid, message: "weights.root must be an absolute path")
+        }
+
+        var textEncoderPath: String?
+        if let rawTE = weights["textEncoder"] {
+            guard let te = rawTE as? String, !te.isEmpty, te.hasPrefix("/") else {
+                throw RequestValidationError(id: id, code: .invalid, message: "weights.textEncoder must be an absolute path string")
+            }
+            textEncoderPath = te
+        }
+
+        guard let bits = parseStrictInt(obj["bits"]),
+              QISQuantizationPredicate.supportedBits.contains(bits)
+        else {
+            throw RequestValidationError(id: id, code: .invalid, message: "convert 'bits' must be one of: 8, 6, 4")
+        }
+
+        guard let outPath = obj["out"] as? String, !outPath.isEmpty, outPath.hasPrefix("/") else {
+            throw RequestValidationError(id: id, code: .invalid, message: "convert 'out' must be an absolute directory path")
+        }
+
+        try validateWeights(id: id, family: family, root: root, textEncoderPath: textEncoderPath)
+
+        return ConvertRequest(
+            id: id,
+            family: family,
+            weightsRoot: root,
+            textEncoderPath: textEncoderPath,
+            bits: bits,
+            outPath: outPath
+        )
+    }
+
+    private static func validateConvertedWeights(
+        id: String,
+        family: EngineFamily,
+        directory: String
+    ) throws {
+        guard isDirectory(directory) else {
+            throw RequestValidationError(id: id, code: .weights, message: "converted weights directory not found: \(directory)")
+        }
+        guard let qisFamily = QISModelFamily(rawValue: family.rawValue) else {
+            throw RequestValidationError(id: id, code: .invalid, message: "unknown family '\(family.rawValue)'")
+        }
+        do {
+            let model = try QISConvertedModel(
+                directory: URL(fileURLWithPath: directory, isDirectory: true),
+                expectedFamily: qisFamily
+            )
+            try model.validateFilesExist()
+        } catch {
+            throw RequestValidationError(id: id, code: .weights, message: "\(error)")
+        }
     }
 
     private static func isDirectory(_ path: String) -> Bool {

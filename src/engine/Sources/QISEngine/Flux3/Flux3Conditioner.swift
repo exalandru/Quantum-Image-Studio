@@ -37,6 +37,22 @@ public final class Flux3Conditioner {
         try self.init(tokenizerDirectory: textEncoderDirectory, encoder: encoder)
     }
 
+    public convenience init(
+        tokenizerDirectory: URL,
+        prequantizedShards: [URL],
+        bits: Int,
+        groupSize: Int = QuantizedWeightStore.defaultGroupSize,
+        config: Qwen3TextConfig = .flux3
+    ) throws {
+        let encoder = try Qwen3TextEncoder(
+            prequantizedShards: prequantizedShards,
+            bits: bits,
+            groupSize: groupSize,
+            config: config
+        )
+        try self.init(tokenizerDirectory: tokenizerDirectory, encoder: encoder)
+    }
+
     public static func loadTokenizer(from directory: URL) throws -> any Tokenizer {
         let hub = HubApi(useOfflineMode: true)
         let configURL = directory.appendingPathComponent("tokenizer_config.json")

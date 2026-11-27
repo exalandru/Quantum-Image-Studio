@@ -41,22 +41,37 @@ public final class H3ImageTransformer {
     private static let quantGroupSize = 64
     private static let quantBits = 8
 
-    public init(
+    public convenience init(
+        prequantizedShards shardURLs: [URL],
+        bits: Int,
+        groupSize: Int = QuantizedWeightStore.defaultGroupSize,
+        config: H3ImageTransformerConfig = .default
+    ) throws {
+        let weightStore = try QuantizedWeightStore.loadPrequantizedShards(
+            shardURLs: shardURLs,
+            bits: bits,
+            groupSize: groupSize,
+            denseDType: { Self.isFP32Key($0) ? .float32 : .bfloat16 }
+        )
+        try self.init(
+            weightStore: weightStore,
+            config: config,
+            quantize8Bit: true,
+            loadedBlockRange: 0 ..< config.numLayers,
+            totalCheckpointKeyCount: weightStore.totalLoadedKeys
+        )
+    }
+
+    public convenience init(
         directory: URL,
         config: H3ImageTransformerConfig = .default,
-        quantize8Bit: Bool = true,
+        quantize8Bit: Bool = false,
         blockRange: Range<Int>? = nil
     ) throws {
-        self.config = config
-        self.quantize8Bit = quantize8Bit
         let effectiveRange = blockRange ?? (0 ..< config.numLayers)
-        self.loadedBlockRange = effectiveRange
-
         let indexURL = directory.appendingPathComponent("diffusion_pytorch_model.safetensors.index.json")
         let weightMap = try Self.readWeightMap(indexURL: indexURL)
-        self.totalCheckpointKeyCount = weightMap.count
 
-        // Determine which shards we actually need to open.
         let isPartial = effectiveRange != (0 ..< config.numLayers)
         var neededShards = Set<String>()
         for (key, shard) in weightMap {
@@ -65,7 +80,6 @@ public final class H3ImageTransformer {
             }
         }
 
-        // Load shard by shard, quantizing eligible linear weights immediately so peak stays ~35 GB.
         let shardURLs = neededShards.sorted().map { directory.appendingPathComponent($0) }
         let weightStore = try QuantizedWeightStore.loadShards(
             shardURLs: shardURLs,
@@ -76,6 +90,27 @@ public final class H3ImageTransformer {
             shouldQuantize: Self.shouldQuantizeWeight,
             denseDType: { Self.isFP32Key($0) ? .float32 : .bfloat16 }
         )
+        try self.init(
+            weightStore: weightStore,
+            config: config,
+            quantize8Bit: quantize8Bit,
+            loadedBlockRange: effectiveRange,
+            totalCheckpointKeyCount: weightMap.count
+        )
+    }
+
+    public init(
+        weightStore: QuantizedWeightStore,
+        config: H3ImageTransformerConfig = .default,
+        quantize8Bit: Bool,
+        loadedBlockRange: Range<Int>,
+        totalCheckpointKeyCount: Int
+    ) throws {
+        self.config = config
+        self.quantize8Bit = quantize8Bit
+        self.loadedBlockRange = loadedBlockRange
+        self.totalCheckpointKeyCount = totalCheckpointKeyCount
+        let effectiveRange = loadedBlockRange
 
         func takeDense(_ key: String, shape: [Int]? = nil) throws -> MLXArray {
             try weightStore.takeDense(key, shape: shape)

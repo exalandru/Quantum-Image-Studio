@@ -41,24 +41,47 @@ public final class Qwen21Transformer {
     private static let quantGroupSize = 64
     private static let quantBits = 8
 
-    public init(
+    public convenience init(
+        prequantizedShards shardURLs: [URL],
+        bits: Int,
+        groupSize: Int = QuantizedWeightStore.defaultGroupSize,
+        config: Qwen21TransformerConfig = .default
+    ) throws {
+        let weightStore = try QuantizedWeightStore.loadPrequantizedShards(
+            shardURLs: shardURLs,
+            bits: bits,
+            groupSize: groupSize,
+            denseDType: { _ in .bfloat16 }
+        )
+        try self.init(weightStore: weightStore, config: config, quantize8Bit: true)
+    }
+
+    public convenience init(
         directory: URL,
         config: Qwen21TransformerConfig = .default,
-        quantize8Bit: Bool = true
+        quantize8Bit: Bool = false,
+        bits: Int = QuantizedWeightStore.defaultBits
     ) throws {
-        self.config = config
-        self.quantize8Bit = quantize8Bit
-
         let shardURLs = try QuantizedWeightStore.resolveShardURLs(directory: directory)
         let weightStore = try QuantizedWeightStore.loadShards(
             shardURLs: shardURLs,
             quantize8Bit: quantize8Bit,
             groupSize: Self.quantGroupSize,
-            bits: Self.quantBits,
+            bits: bits,
             shouldQuantize: { key, shape in
                 QuantizedWeightStore.defaultLinearPredicate(key: key, shape: shape, groupSize: Self.quantGroupSize)
             }
         )
+        try self.init(weightStore: weightStore, config: config, quantize8Bit: quantize8Bit)
+    }
+
+    public init(
+        weightStore: QuantizedWeightStore,
+        config: Qwen21TransformerConfig = .default,
+        quantize8Bit: Bool = true
+    ) throws {
+        self.config = config
+        self.quantize8Bit = quantize8Bit
         self.totalCheckpointKeyCount = weightStore.totalLoadedKeys
 
         func takeDense(_ key: String, shape: [Int]) throws -> MLXArray {

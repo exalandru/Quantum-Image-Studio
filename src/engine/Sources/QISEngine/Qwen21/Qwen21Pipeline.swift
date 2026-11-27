@@ -99,7 +99,12 @@ public func writeQwen21PNG(_ decoded: MLXArray, to url: URL) throws {
 /// (`quantize8Bit: true`), matching QDS's `Qwen21(quantize=8)`. Pass `quantize8Bit: false`
 /// for unquantized bf16 parity testing.
 public final class Qwen21Pipeline {
-    private let paths: Qwen21ModelPaths
+    private enum Source {
+        case original(Qwen21ModelPaths, quantize8Bit: Bool)
+        case converted(QISConvertedModel)
+    }
+
+    private let source: Source
     public let quantize8Bit: Bool
     private var conditioner: Qwen21Conditioner?
     private var transformer: Qwen21Transformer?
@@ -107,13 +112,26 @@ public final class Qwen21Pipeline {
 
     public init(
         paths: Qwen21ModelPaths,
-        quantize8Bit: Bool = true,
+        quantize8Bit: Bool = false,
         conditioner: Qwen21Conditioner? = nil,
         transformer: Qwen21Transformer? = nil,
         vae: QwenImage21VAE? = nil
     ) {
-        self.paths = paths
+        self.source = .original(paths, quantize8Bit: quantize8Bit)
         self.quantize8Bit = quantize8Bit
+        self.conditioner = conditioner
+        self.transformer = transformer
+        self.vae = vae
+    }
+
+    public init(
+        converted: QISConvertedModel,
+        conditioner: Qwen21Conditioner? = nil,
+        transformer: Qwen21Transformer? = nil,
+        vae: QwenImage21VAE? = nil
+    ) {
+        self.source = .converted(converted)
+        self.quantize8Bit = true
         self.conditioner = conditioner
         self.transformer = transformer
         self.vae = vae
@@ -181,10 +199,21 @@ public final class Qwen21Pipeline {
             } else {
                 onEvent?(.loading(component: .textEncoder))
                 let teLoadStart = CFAbsoluteTimeGetCurrent()
-                let loaded = try Qwen21Conditioner(
-                    processorDirectory: paths.processorDirectory,
-                    textEncoderDirectory: paths.textEncoderDirectory
-                )
+                let loaded: Qwen21Conditioner
+                switch source {
+                case .original(let paths, _):
+                    loaded = try Qwen21Conditioner(
+                        processorDirectory: paths.processorDirectory,
+                        textEncoderDirectory: paths.textEncoderDirectory
+                    )
+                case .converted(let model):
+                    loaded = try Qwen21Conditioner(
+                        tokenizerDirectory: model.tokenizerDirectory,
+                        prequantizedShards: try model.safetensorsURLs(for: .textEncoder),
+                        bits: model.bits,
+                        groupSize: model.groupSize
+                    )
+                }
                 let dt = CFAbsoluteTimeGetCurrent() - teLoadStart
                 loadSeconds += dt
                 activeConditioner = loaded
@@ -216,10 +245,20 @@ public final class Qwen21Pipeline {
         } else {
             onEvent?(.loading(component: .transformer))
             let trLoadStart = CFAbsoluteTimeGetCurrent()
-            let loaded = try Qwen21Transformer(
-                directory: paths.transformerDirectory,
-                quantize8Bit: quantize8Bit
-            )
+            let loaded: Qwen21Transformer
+            switch source {
+            case .original(let paths, let quantize8Bit):
+                loaded = try Qwen21Transformer(
+                    directory: paths.transformerDirectory,
+                    quantize8Bit: quantize8Bit
+                )
+            case .converted(let model):
+                loaded = try Qwen21Transformer(
+                    prequantizedShards: try model.safetensorsURLs(for: .transformer),
+                    bits: model.bits,
+                    groupSize: model.groupSize
+                )
+            }
             let dt = CFAbsoluteTimeGetCurrent() - trLoadStart
             loadSeconds += dt
             transformer = loaded
@@ -300,7 +339,14 @@ public final class Qwen21Pipeline {
             } else {
                 onEvent?(.loading(component: .vae))
                 let vaeLoadStart = CFAbsoluteTimeGetCurrent()
-                let loaded = try QwenImage21VAE(safetensors: paths.vaeURL)
+                let vaeURL: URL
+                switch source {
+                case .original(let paths, _):
+                    vaeURL = paths.vaeURL
+                case .converted(let model):
+                    vaeURL = try model.safetensorsURLs(for: .vae)[0]
+                }
+                let loaded = try QwenImage21VAE(safetensors: vaeURL)
                 let dt = CFAbsoluteTimeGetCurrent() - vaeLoadStart
                 loadSeconds += dt
                 vae = loaded

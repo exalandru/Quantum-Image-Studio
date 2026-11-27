@@ -115,6 +115,73 @@ public final class Krea2Transformer {
         try store.finish()
     }
 
+    public init(quantizedStore: QuantizedWeightStore, config: Krea2TransformerConfig = .krea2) throws {
+        self.config = config
+        let headDim = config.features / config.heads
+        let axes = [
+            headDim - 12 * (headDim / 16),
+            6 * (headDim / 16),
+            6 * (headDim / 16),
+        ]
+        self.peEmbedder = Krea2RopeEmbedder(headDim: headDim, theta: config.theta, axesDim: axes)
+        self.first = try Krea2Linear(
+            quantizedStore: quantizedStore,
+            prefix: "first",
+            inFeatures: config.channels * config.patch * config.patch,
+            outFeatures: config.features,
+            hasBias: true
+        )
+        var loadedBlocks: [SingleStreamBlock] = []
+        loadedBlocks.reserveCapacity(config.layers)
+        for i in 0 ..< config.layers {
+            try loadedBlocks.append(
+                SingleStreamBlock(
+                    quantizedStore: quantizedStore,
+                    prefix: "blocks.\(i)",
+                    features: config.features,
+                    heads: config.heads,
+                    multiplier: config.multiplier,
+                    kvheads: config.kvheads
+                )
+            )
+        }
+        self.blocks = loadedBlocks
+        self.tmlp = try Krea2TimestepMLP(quantizedStore: quantizedStore, tdim: config.tdim, features: config.features)
+        self.tproj = try Krea2TimestepProj(quantizedStore: quantizedStore, features: config.features)
+        self.txtfusion = try TextFusionTransformer(
+            quantizedStore: quantizedStore,
+            prefix: "txtfusion",
+            numTxtLayers: config.txtlayers,
+            txtDim: config.txtdim,
+            heads: config.txtheads,
+            multiplier: config.multiplier,
+            kvheads: config.txtkvheads
+        )
+        self.txtmlp = try Krea2TextMLP(quantizedStore: quantizedStore, txtDim: config.txtdim, features: config.features)
+        self.last = try Krea2LastLayer(
+            quantizedStore: quantizedStore,
+            features: config.features,
+            patch: config.patch,
+            channels: config.channels
+        )
+    }
+
+    public convenience init(
+        prequantizedShards shardURLs: [URL],
+        bits: Int,
+        groupSize: Int = QuantizedWeightStore.defaultGroupSize,
+        config: Krea2TransformerConfig = .krea2
+    ) throws {
+        let store = try QuantizedWeightStore.loadPrequantizedShards(
+            shardURLs: shardURLs,
+            bits: bits,
+            groupSize: groupSize,
+            denseDType: { _ in .bfloat16 }
+        )
+        try self.init(quantizedStore: store, config: config)
+        try store.finish()
+    }
+
     public func callAsFunction(
         hiddenStates: MLXArray,
         timestep: MLXArray,

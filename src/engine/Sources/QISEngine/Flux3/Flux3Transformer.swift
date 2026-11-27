@@ -63,23 +63,47 @@ public final class Flux3Transformer {
     private let normOut: Flux3AdaLayerNormContinuous
     private let projOut: QuantizedLinear
 
-    public init(
+    public convenience init(
+        prequantizedShards shardURLs: [URL],
+        bits: Int,
+        groupSize: Int = QuantizedWeightStore.defaultGroupSize,
+        config: Flux3TransformerConfig = .default
+    ) throws {
+        let weightStore = try QuantizedWeightStore.loadPrequantizedShards(
+            shardURLs: shardURLs,
+            bits: bits,
+            groupSize: groupSize,
+            denseDType: { _ in .bfloat16 }
+        )
+        try self.init(weightStore: weightStore, config: config, quantize8Bit: true)
+    }
+
+    public convenience init(
         directory: URL,
+        config: Flux3TransformerConfig = .default,
+        quantize8Bit: Bool = false,
+        bits: Int = QuantizedWeightStore.defaultBits
+    ) throws {
+        let shardURLs = try QuantizedWeightStore.resolveShardURLs(directory: directory)
+        let weightStore = try QuantizedWeightStore.loadShards(
+            shardURLs: shardURLs,
+            quantize8Bit: quantize8Bit,
+            bits: bits,
+            shouldQuantize: { key, shape in
+                QuantizedWeightStore.defaultLinearPredicate(key: key, shape: shape)
+            }
+        )
+        try self.init(weightStore: weightStore, config: config, quantize8Bit: quantize8Bit)
+    }
+
+    public init(
+        weightStore: QuantizedWeightStore,
         config: Flux3TransformerConfig = .default,
         quantize8Bit: Bool = true
     ) throws {
         precondition(config.flowMap, "Only distilled flow-map FLUX 3 Image Klein is supported")
         self.config = config
         self.quantize8Bit = quantize8Bit
-
-        let shardURLs = try QuantizedWeightStore.resolveShardURLs(directory: directory)
-        let weightStore = try QuantizedWeightStore.loadShards(
-            shardURLs: shardURLs,
-            quantize8Bit: quantize8Bit,
-            shouldQuantize: { key, shape in
-                QuantizedWeightStore.defaultLinearPredicate(key: key, shape: shape)
-            }
-        )
         self.totalCheckpointKeyCount = weightStore.totalLoadedKeys
 
         let innerDim = config.innerDim

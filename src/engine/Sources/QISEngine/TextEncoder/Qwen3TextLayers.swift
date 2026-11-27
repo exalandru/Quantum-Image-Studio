@@ -56,17 +56,22 @@ final class Qwen3TextRotaryEmbedding {
     }
 }
 
-/// Bias-free linear projection matching `mlx.nn.Linear(in, out, bias=False)` or `Fp8Linear(..., bias=False)`.
+/// Bias-free linear projection supporting dense bf16, FP8, and MLX affine quantized storage.
 final class Qwen3Linear {
     private enum Storage {
         case dense(MLXArray)    // [outFeatures, inFeatures], bf16
         case fp8(Fp8Linear)
+        case quantized(QuantizedLinear)
     }
 
     private let storage: Storage
 
     init(weight: MLXArray) {
         self.storage = .dense(weight)
+    }
+
+    init(quantized: QuantizedLinear) {
+        self.storage = .quantized(quantized)
     }
 
     init(store: WeightStore, prefix: String, inFeatures: Int, outFeatures: Int, useFP8: Bool) throws {
@@ -86,12 +91,20 @@ final class Qwen3Linear {
         }
     }
 
+    init(quantizedStore: QuantizedWeightStore, prefix: String, inFeatures: Int, outFeatures: Int) throws {
+        self.storage = .quantized(
+            try quantizedStore.takeLinear(prefix, inFeatures: inFeatures, outFeatures: outFeatures, hasBias: false)
+        )
+    }
+
     func callAsFunction(_ x: MLXArray) -> MLXArray {
         switch storage {
         case .dense(let weight):
             return matmul(x, weight.transposed())
         case .fp8(let fp8):
             return fp8(x)
+        case .quantized(let q):
+            return q(x)
         }
     }
 }
@@ -143,6 +156,42 @@ final class Qwen3Attention {
         )
         self.kNorm = Qwen3RMSNorm(
             weight: try store.take("\(prefix).k_norm.weight", shape: [config.headDim]).asType(.bfloat16),
+            eps: config.rmsNormEps
+        )
+    }
+
+    init(quantizedStore: QuantizedWeightStore, prefix: String, config: Qwen3TextConfig) throws {
+        self.numAttentionHeads = config.numAttentionHeads
+        self.numKeyValueHeads = config.numKeyValueHeads
+        self.headDim = config.headDim
+        self.numKeyValueGroups = config.numAttentionHeads / config.numKeyValueHeads
+        self.scaling = 1.0 / Float(config.headDim).squareRoot()
+
+        let qDim = config.numAttentionHeads * config.headDim
+        let kvDim = config.numKeyValueHeads * config.headDim
+
+        self.qProj = try Qwen3Linear(
+            quantizedStore: quantizedStore, prefix: "\(prefix).q_proj",
+            inFeatures: config.hiddenSize, outFeatures: qDim
+        )
+        self.kProj = try Qwen3Linear(
+            quantizedStore: quantizedStore, prefix: "\(prefix).k_proj",
+            inFeatures: config.hiddenSize, outFeatures: kvDim
+        )
+        self.vProj = try Qwen3Linear(
+            quantizedStore: quantizedStore, prefix: "\(prefix).v_proj",
+            inFeatures: config.hiddenSize, outFeatures: kvDim
+        )
+        self.oProj = try Qwen3Linear(
+            quantizedStore: quantizedStore, prefix: "\(prefix).o_proj",
+            inFeatures: qDim, outFeatures: config.hiddenSize
+        )
+        self.qNorm = Qwen3RMSNorm(
+            weight: try quantizedStore.takeDense("\(prefix).q_norm.weight", shape: [config.headDim]).asType(.bfloat16),
+            eps: config.rmsNormEps
+        )
+        self.kNorm = Qwen3RMSNorm(
+            weight: try quantizedStore.takeDense("\(prefix).k_norm.weight", shape: [config.headDim]).asType(.bfloat16),
             eps: config.rmsNormEps
         )
     }
@@ -254,6 +303,21 @@ final class Qwen3MLP {
         )
     }
 
+    init(quantizedStore: QuantizedWeightStore, prefix: String, config: Qwen3TextConfig) throws {
+        self.gateProj = try Qwen3Linear(
+            quantizedStore: quantizedStore, prefix: "\(prefix).gate_proj",
+            inFeatures: config.hiddenSize, outFeatures: config.intermediateSize
+        )
+        self.upProj = try Qwen3Linear(
+            quantizedStore: quantizedStore, prefix: "\(prefix).up_proj",
+            inFeatures: config.hiddenSize, outFeatures: config.intermediateSize
+        )
+        self.downProj = try Qwen3Linear(
+            quantizedStore: quantizedStore, prefix: "\(prefix).down_proj",
+            inFeatures: config.intermediateSize, outFeatures: config.hiddenSize
+        )
+    }
+
     func callAsFunction(_ hiddenStates: MLXArray) -> MLXArray {
         let gateOutput = silu(gateProj(hiddenStates))
         let upOutput = upProj(hiddenStates)
@@ -279,6 +343,19 @@ final class Qwen3DecoderLayer {
             eps: config.rmsNormEps
         )
         self.mlp = try Qwen3MLP(store: store, prefix: "\(prefix).mlp", config: config)
+    }
+
+    init(quantizedStore: QuantizedWeightStore, prefix: String, config: Qwen3TextConfig) throws {
+        self.inputLayerNorm = Qwen3RMSNorm(
+            weight: try quantizedStore.takeDense("\(prefix).input_layernorm.weight", shape: [config.hiddenSize]).asType(.bfloat16),
+            eps: config.rmsNormEps
+        )
+        self.selfAttn = try Qwen3Attention(quantizedStore: quantizedStore, prefix: "\(prefix).self_attn", config: config)
+        self.postAttentionLayerNorm = Qwen3RMSNorm(
+            weight: try quantizedStore.takeDense("\(prefix).post_attention_layernorm.weight", shape: [config.hiddenSize]).asType(.bfloat16),
+            eps: config.rmsNormEps
+        )
+        self.mlp = try Qwen3MLP(quantizedStore: quantizedStore, prefix: "\(prefix).mlp", config: config)
     }
 
     func callAsFunction(

@@ -85,7 +85,12 @@ public func writeFlux3PNG(_ decoded: MLXArray, to url: URL) throws {
 /// (`quantize8Bit: true`), matching mflux `Flux3Klein(quantize=8)`. Pass `quantize8Bit: false`
 /// for unquantized bf16 parity testing.
 public final class Flux3Pipeline {
-    private let paths: Flux3ModelPaths
+    private enum Source {
+        case original(Flux3ModelPaths, quantize8Bit: Bool)
+        case converted(QISConvertedModel)
+    }
+
+    private let source: Source
     public let quantize8Bit: Bool
     private var conditioner: Flux3Conditioner?
     private var transformer: Flux3Transformer?
@@ -93,13 +98,26 @@ public final class Flux3Pipeline {
 
     public init(
         paths: Flux3ModelPaths,
-        quantize8Bit: Bool = true,
+        quantize8Bit: Bool = false,
         conditioner: Flux3Conditioner? = nil,
         transformer: Flux3Transformer? = nil,
         vae: Flux2VAE? = nil
     ) {
-        self.paths = paths
+        self.source = .original(paths, quantize8Bit: quantize8Bit)
         self.quantize8Bit = quantize8Bit
+        self.conditioner = conditioner
+        self.transformer = transformer
+        self.vae = vae
+    }
+
+    public init(
+        converted: QISConvertedModel,
+        conditioner: Flux3Conditioner? = nil,
+        transformer: Flux3Transformer? = nil,
+        vae: Flux2VAE? = nil
+    ) {
+        self.source = .converted(converted)
+        self.quantize8Bit = true
         self.conditioner = conditioner
         self.transformer = transformer
         self.vae = vae
@@ -113,6 +131,7 @@ public final class Flux3Pipeline {
         height: Int = 1024,
         steps: Int = Flux3Constants.defaultSteps,
         seeds: [UInt64],
+        progress: ((Int, Int, MLXArray) -> Void)? = nil,
         shouldCancel: (() -> Bool)? = nil,
         onEvent: ((QISPipelineEvent) -> Void)? = nil,
         onImage: (
@@ -149,7 +168,17 @@ public final class Flux3Pipeline {
             } else {
                 onEvent?(.loading(component: .textEncoder))
                 let t0 = CFAbsoluteTimeGetCurrent()
-                cond = try Flux3Conditioner(textEncoderDirectory: paths.textEncoderDirectory)
+                switch source {
+                case .original(let paths, _):
+                    cond = try Flux3Conditioner(textEncoderDirectory: paths.textEncoderDirectory)
+                case .converted(let model):
+                    cond = try Flux3Conditioner(
+                        tokenizerDirectory: model.tokenizerDirectory,
+                        prequantizedShards: try model.safetensorsURLs(for: .textEncoder),
+                        bits: model.bits,
+                        groupSize: model.groupSize
+                    )
+                }
                 let dt = CFAbsoluteTimeGetCurrent() - t0
                 loadSeconds += dt
                 onEvent?(.loaded(component: .textEncoder, seconds: dt))
@@ -171,10 +200,19 @@ public final class Flux3Pipeline {
         } else {
             onEvent?(.loading(component: .transformer))
             let t0 = CFAbsoluteTimeGetCurrent()
-            tr = try Flux3Transformer(
-                directory: paths.transformerDirectory,
-                quantize8Bit: quantize8Bit
-            )
+            switch source {
+            case .original(let paths, let quantize8Bit):
+                tr = try Flux3Transformer(
+                    directory: paths.transformerDirectory,
+                    quantize8Bit: quantize8Bit
+                )
+            case .converted(let model):
+                tr = try Flux3Transformer(
+                    prequantizedShards: try model.safetensorsURLs(for: .transformer),
+                    bits: model.bits,
+                    groupSize: model.groupSize
+                )
+            }
             let dt = CFAbsoluteTimeGetCurrent() - t0
             loadSeconds += dt
             transformer = tr
@@ -188,7 +226,14 @@ public final class Flux3Pipeline {
         } else {
             onEvent?(.loading(component: .vae))
             let t0 = CFAbsoluteTimeGetCurrent()
-            loadedVAE = try Flux2VAE(safetensors: paths.vaeURL)
+            let vaeURL: URL
+            switch source {
+            case .original(let paths, _):
+                vaeURL = paths.vaeURL
+            case .converted(let model):
+                vaeURL = try model.safetensorsURLs(for: .vae)[0]
+            }
+            loadedVAE = try Flux2VAE(safetensors: vaeURL)
             let dt = CFAbsoluteTimeGetCurrent() - t0
             loadSeconds += dt
             vae = loadedVAE
@@ -227,6 +272,7 @@ public final class Flux3Pipeline {
                 let stepDt = CFAbsoluteTimeGetCurrent() - tStepStart
                 allStepSeconds.append(stepDt)
                 onEvent?(.step(image: imageIndex, step: step + 1, steps: steps, seconds: stepDt))
+                progress?(imageIndex, step, latents)
             }
 
             try checkCancel()

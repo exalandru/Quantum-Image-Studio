@@ -4,21 +4,50 @@ import MLXNN
 
 // MARK: - Building blocks (direct port of mflux/models/krea2/model/krea2_transformer/*.py)
 
-/// Linear projection matching `mlx.nn.Linear` with optional bias.
+/// Linear projection supporting dense bf16 (`addMM`/`matmul`) and MLX affine quantized storage.
 final class Krea2Linear {
-    let weight: MLXArray  // [outFeatures, inFeatures]
-    let bias: MLXArray?   // [outFeatures]
+    private enum Storage {
+        case dense(weight: MLXArray, bias: MLXArray?)
+        case quantized(QuantizedLinear)
+    }
+
+    private let storage: Storage
 
     init(weight: MLXArray, bias: MLXArray? = nil) {
-        self.weight = weight
-        self.bias = bias
+        self.storage = .dense(weight: weight, bias: bias)
+    }
+
+    init(quantized: QuantizedLinear) {
+        self.storage = .quantized(quantized)
+    }
+
+    init(
+        quantizedStore: QuantizedWeightStore,
+        prefix: String,
+        inFeatures: Int,
+        outFeatures: Int,
+        hasBias: Bool = false
+    ) throws {
+        self.storage = .quantized(
+            try quantizedStore.takeLinear(
+                prefix,
+                inFeatures: inFeatures,
+                outFeatures: outFeatures,
+                hasBias: hasBias
+            )
+        )
     }
 
     func callAsFunction(_ x: MLXArray) -> MLXArray {
-        if let bias {
-            return addMM(bias, x, weight.transposed())
+        switch storage {
+        case .dense(let weight, let bias):
+            if let bias {
+                return addMM(bias, x, weight.transposed())
+            }
+            return matmul(x, weight.transposed())
+        case .quantized(let q):
+            return q(x)
         }
-        return matmul(x, weight.transposed())
     }
 }
 
@@ -115,6 +144,11 @@ final class Krea2TimestepMLP {
         )
     }
 
+    init(quantizedStore: QuantizedWeightStore, tdim: Int, features: Int) throws {
+        self.linearIn = try Krea2Linear(quantizedStore: quantizedStore, prefix: "tmlp.0", inFeatures: tdim, outFeatures: features, hasBias: true)
+        self.linearOut = try Krea2Linear(quantizedStore: quantizedStore, prefix: "tmlp.2", inFeatures: features, outFeatures: features, hasBias: true)
+    }
+
     func callAsFunction(_ x: MLXArray) -> MLXArray {
         linearOut(geluApproximate(linearIn(x)))
     }
@@ -147,6 +181,10 @@ final class Krea2TimestepProj {
             weight: try store.take("tproj.1.weight", shape: [features * 6, features]).asType(.bfloat16),
             bias: try store.take("tproj.1.bias", shape: [features * 6]).asType(.bfloat16)
         )
+    }
+
+    init(quantizedStore: QuantizedWeightStore, features: Int) throws {
+        self.linear = try Krea2Linear(quantizedStore: quantizedStore, prefix: "tproj.1", inFeatures: features, outFeatures: features * 6, hasBias: true)
     }
 
     func callAsFunction(_ x: MLXArray) -> MLXArray {
@@ -207,6 +245,13 @@ final class Krea2SwiGLU {
         )
     }
 
+    init(quantizedStore: QuantizedWeightStore, prefix: String, features: Int, multiplier: Int, multiple: Int = 128) throws {
+        let dim = Self.mlpDim(features: features, multiplier: multiplier, multiple: multiple)
+        self.gate = try Krea2Linear(quantizedStore: quantizedStore, prefix: "\(prefix).gate", inFeatures: features, outFeatures: dim)
+        self.up = try Krea2Linear(quantizedStore: quantizedStore, prefix: "\(prefix).up", inFeatures: features, outFeatures: dim)
+        self.down = try Krea2Linear(quantizedStore: quantizedStore, prefix: "\(prefix).down", inFeatures: dim, outFeatures: features)
+    }
+
     func callAsFunction(_ x: MLXArray) -> MLXArray {
         down(silu(gate(x)) * up(x))
     }
@@ -253,6 +298,25 @@ final class Krea2Attention {
         self.wo = Krea2Linear(
             weight: try store.take("\(prefix).wo.weight", shape: [dim, dim]).asType(.bfloat16)
         )
+    }
+
+    init(quantizedStore: QuantizedWeightStore, prefix: String, dim: Int, heads: Int, kvheads: Int? = nil) throws {
+        let resolvedKVHeads = kvheads ?? heads
+        let headDim = dim / heads
+        self.heads = heads
+        self.kvheads = resolvedKVHeads
+        self.headDim = headDim
+        self.scale = pow(Float(headDim), -0.5)
+
+        self.wq = try Krea2Linear(quantizedStore: quantizedStore, prefix: "\(prefix).wq", inFeatures: dim, outFeatures: headDim * heads)
+        self.wk = try Krea2Linear(quantizedStore: quantizedStore, prefix: "\(prefix).wk", inFeatures: dim, outFeatures: headDim * resolvedKVHeads)
+        self.wv = try Krea2Linear(quantizedStore: quantizedStore, prefix: "\(prefix).wv", inFeatures: dim, outFeatures: headDim * resolvedKVHeads)
+        self.gate = try Krea2Linear(quantizedStore: quantizedStore, prefix: "\(prefix).gate", inFeatures: dim, outFeatures: dim)
+        self.qknorm = Krea2QKNorm(
+            qScale: try quantizedStore.takeDense("\(prefix).qknorm.qnorm.scale", shape: [headDim]).asType(.bfloat16),
+            kScale: try quantizedStore.takeDense("\(prefix).qknorm.knorm.scale", shape: [headDim]).asType(.bfloat16)
+        )
+        self.wo = try Krea2Linear(quantizedStore: quantizedStore, prefix: "\(prefix).wo", inFeatures: dim, outFeatures: dim)
     }
 
     func callAsFunction(_ x: MLXArray, freqs: MLXArray? = nil, mask: MLXArray? = nil) -> MLXArray {
@@ -316,6 +380,28 @@ final class TextFusionBlock {
         )
     }
 
+    init(quantizedStore: QuantizedWeightStore, prefix: String, features: Int, heads: Int, multiplier: Int, kvheads: Int? = nil) throws {
+        self.prenorm = Krea2RMSNorm(
+            scale: try quantizedStore.takeDense("\(prefix).prenorm.scale", shape: [features]).asType(.bfloat16)
+        )
+        self.postnorm = Krea2RMSNorm(
+            scale: try quantizedStore.takeDense("\(prefix).postnorm.scale", shape: [features]).asType(.bfloat16)
+        )
+        self.attn = try Krea2Attention(
+            quantizedStore: quantizedStore,
+            prefix: "\(prefix).attn",
+            dim: features,
+            heads: heads,
+            kvheads: kvheads
+        )
+        self.mlp = try Krea2SwiGLU(
+            quantizedStore: quantizedStore,
+            prefix: "\(prefix).mlp",
+            features: features,
+            multiplier: multiplier
+        )
+    }
+
     func callAsFunction(_ x: MLXArray, mask: MLXArray? = nil) -> MLXArray {
         var h = x + attn(prenorm(x), freqs: nil, mask: mask)
         h = h + mlp(postnorm(h))
@@ -373,6 +459,53 @@ final class TextFusionTransformer {
         self.refinerBlocks = refiner
     }
 
+    init(
+        quantizedStore: QuantizedWeightStore,
+        prefix: String,
+        numTxtLayers: Int,
+        txtDim: Int,
+        heads: Int,
+        multiplier: Int,
+        kvheads: Int? = nil
+    ) throws {
+        var layerwise: [TextFusionBlock] = []
+        layerwise.reserveCapacity(2)
+        for i in 0 ..< 2 {
+            try layerwise.append(
+                TextFusionBlock(
+                    quantizedStore: quantizedStore,
+                    prefix: "\(prefix).layerwise_blocks.\(i)",
+                    features: txtDim,
+                    heads: heads,
+                    multiplier: multiplier,
+                    kvheads: kvheads
+                )
+            )
+        }
+        self.layerwiseBlocks = layerwise
+        self.projector = try Krea2Linear(
+            quantizedStore: quantizedStore,
+            prefix: "\(prefix).projector",
+            inFeatures: numTxtLayers,
+            outFeatures: 1
+        )
+        var refiner: [TextFusionBlock] = []
+        refiner.reserveCapacity(2)
+        for i in 0 ..< 2 {
+            try refiner.append(
+                TextFusionBlock(
+                    quantizedStore: quantizedStore,
+                    prefix: "\(prefix).refiner_blocks.\(i)",
+                    features: txtDim,
+                    heads: heads,
+                    multiplier: multiplier,
+                    kvheads: kvheads
+                )
+            )
+        }
+        self.refinerBlocks = refiner
+    }
+
     func callAsFunction(_ x: MLXArray, mask: MLXArray? = nil) -> MLXArray {
         let b = x.dim(0)
         let s = x.dim(1)
@@ -409,6 +542,14 @@ final class Krea2TextMLP {
             weight: try store.take("txtmlp.3.weight", shape: [features, features]).asType(.bfloat16),
             bias: try store.take("txtmlp.3.bias", shape: [features]).asType(.bfloat16)
         )
+    }
+
+    init(quantizedStore: QuantizedWeightStore, txtDim: Int, features: Int) throws {
+        self.norm = Krea2RMSNorm(
+            scale: try quantizedStore.takeDense("txtmlp.0.scale", shape: [txtDim]).asType(.bfloat16)
+        )
+        self.linearIn = try Krea2Linear(quantizedStore: quantizedStore, prefix: "txtmlp.1", inFeatures: txtDim, outFeatures: features, hasBias: true)
+        self.linearOut = try Krea2Linear(quantizedStore: quantizedStore, prefix: "txtmlp.3", inFeatures: features, outFeatures: features, hasBias: true)
     }
 
     func callAsFunction(_ x: MLXArray) -> MLXArray {
@@ -449,6 +590,31 @@ final class SingleStreamBlock {
         )
     }
 
+    init(quantizedStore: QuantizedWeightStore, prefix: String, features: Int, heads: Int, multiplier: Int, kvheads: Int? = nil) throws {
+        self.mod = DoubleSharedModulation(
+            lin: try quantizedStore.takeDense("\(prefix).mod.lin", shape: [6 * features]).asType(.bfloat16)
+        )
+        self.prenorm = Krea2RMSNorm(
+            scale: try quantizedStore.takeDense("\(prefix).prenorm.scale", shape: [features]).asType(.bfloat16)
+        )
+        self.postnorm = Krea2RMSNorm(
+            scale: try quantizedStore.takeDense("\(prefix).postnorm.scale", shape: [features]).asType(.bfloat16)
+        )
+        self.attn = try Krea2Attention(
+            quantizedStore: quantizedStore,
+            prefix: "\(prefix).attn",
+            dim: features,
+            heads: heads,
+            kvheads: kvheads
+        )
+        self.mlp = try Krea2SwiGLU(
+            quantizedStore: quantizedStore,
+            prefix: "\(prefix).mlp",
+            features: features,
+            multiplier: multiplier
+        )
+    }
+
     func callAsFunction(_ x: MLXArray, vec: MLXArray, freqs: MLXArray, mask: MLXArray? = nil) -> MLXArray {
         let parts = mod(vec)
         let prescale = parts[0]
@@ -479,6 +645,22 @@ final class Krea2LastLayer {
         )
         self.modulation = SimpleModulation(
             lin: try store.take("last.modulation.lin", shape: [2, features]).asType(.bfloat16)
+        )
+    }
+
+    init(quantizedStore: QuantizedWeightStore, features: Int, patch: Int, channels: Int) throws {
+        self.norm = Krea2RMSNorm(
+            scale: try quantizedStore.takeDense("last.norm.scale", shape: [features]).asType(.bfloat16)
+        )
+        self.linear = try Krea2Linear(
+            quantizedStore: quantizedStore,
+            prefix: "last.linear",
+            inFeatures: features,
+            outFeatures: patch * patch * channels,
+            hasBias: true
+        )
+        self.modulation = SimpleModulation(
+            lin: try quantizedStore.takeDense("last.modulation.lin", shape: [2, features]).asType(.bfloat16)
         )
     }
 

@@ -13,11 +13,11 @@ public struct Ideogram4TransformerTrace {
 public final class Ideogram4Transformer {
     public let config: Ideogram4Config
 
-    private let inputProj: Fp8Linear
+    private let inputProj: Ideogram4Linear
     private let llmCondNorm: Ideogram4RMSNorm
-    private let llmCondProj: Fp8Linear
+    private let llmCondProj: Ideogram4Linear
     private let tEmbedding: Ideogram4EmbedScalar
-    private let adalnProj: Fp8Linear
+    private let adalnProj: Ideogram4Linear
     private let embedImageIndicatorWeight: MLXArray  // [2, embDim], bf16
     private let rotaryEmb: Ideogram4MRoPE
     private let layers: [Ideogram4TransformerBlock]
@@ -27,21 +27,21 @@ public final class Ideogram4Transformer {
         self.config = config
         let headDim = config.embDim / config.numHeads
 
-        self.inputProj = try Fp8Linear(
+        self.inputProj = try Ideogram4Linear(
             store: store, prefix: "input_proj",
             inFeatures: config.inChannels, outFeatures: config.embDim, bias: true
         )
         self.llmCondNorm = try Ideogram4RMSNorm(
             store: store, key: "llm_cond_norm.weight", dim: config.llmFeaturesDim, eps: 1e-6
         )
-        self.llmCondProj = try Fp8Linear(
+        self.llmCondProj = try Ideogram4Linear(
             store: store, prefix: "llm_cond_proj",
             inFeatures: config.llmFeaturesDim, outFeatures: config.embDim, bias: true
         )
         self.tEmbedding = try Ideogram4EmbedScalar(
             store: store, prefix: "t_embedding", dim: config.embDim, rangeMin: 0.0, rangeMax: 1.0
         )
-        self.adalnProj = try Fp8Linear(
+        self.adalnProj = try Ideogram4Linear(
             store: store, prefix: "adaln_proj",
             inFeatures: config.embDim, outFeatures: config.adalnDim, bias: true
         )
@@ -82,6 +82,78 @@ public final class Ideogram4Transformer {
     public convenience init(safetensors url: URL, config: Ideogram4Config = .default) throws {
         let store = try WeightStore(safetensors: url)
         try self.init(store: store, config: config)
+        try store.finish()
+    }
+
+    public init(quantizedStore: QuantizedWeightStore, config: Ideogram4Config = .default) throws {
+        self.config = config
+        let headDim = config.embDim / config.numHeads
+
+        self.inputProj = try Ideogram4Linear(
+            quantizedStore: quantizedStore, prefix: "input_proj",
+            inFeatures: config.inChannels, outFeatures: config.embDim, bias: true
+        )
+        self.llmCondNorm = try Ideogram4RMSNorm(
+            quantizedStore: quantizedStore, key: "llm_cond_norm.weight", dim: config.llmFeaturesDim, eps: 1e-6
+        )
+        self.llmCondProj = try Ideogram4Linear(
+            quantizedStore: quantizedStore, prefix: "llm_cond_proj",
+            inFeatures: config.llmFeaturesDim, outFeatures: config.embDim, bias: true
+        )
+        self.tEmbedding = try Ideogram4EmbedScalar(
+            quantizedStore: quantizedStore, prefix: "t_embedding", dim: config.embDim, rangeMin: 0.0, rangeMax: 1.0
+        )
+        self.adalnProj = try Ideogram4Linear(
+            quantizedStore: quantizedStore, prefix: "adaln_proj",
+            inFeatures: config.embDim, outFeatures: config.adalnDim, bias: true
+        )
+        self.embedImageIndicatorWeight = try quantizedStore.takeDense(
+            "embed_image_indicator.weight", shape: [2, config.embDim]
+        ).asType(.bfloat16)
+        self.rotaryEmb = Ideogram4MRoPE(
+            headDim: headDim,
+            base: config.ropeTheta,
+            mropeSection: config.mropeSection
+        )
+
+        var loadedLayers: [Ideogram4TransformerBlock] = []
+        loadedLayers.reserveCapacity(config.numLayers)
+        for i in 0 ..< config.numLayers {
+            loadedLayers.append(
+                try Ideogram4TransformerBlock(
+                    quantizedStore: quantizedStore,
+                    prefix: "layers.\(i)",
+                    hiddenSize: config.embDim,
+                    intermediateSize: config.intermediateSize,
+                    numHeads: config.numHeads,
+                    normEps: config.normEps,
+                    adalnDim: config.adalnDim
+                )
+            )
+        }
+        self.layers = loadedLayers
+        self.finalLayer = try Ideogram4FinalLayer(
+            quantizedStore: quantizedStore,
+            prefix: "final_layer",
+            hiddenSize: config.embDim,
+            outChannels: config.inChannels,
+            adalnDim: config.adalnDim
+        )
+    }
+
+    public convenience init(
+        prequantizedShards shardURLs: [URL],
+        bits: Int,
+        groupSize: Int = QuantizedWeightStore.defaultGroupSize,
+        config: Ideogram4Config = .default
+    ) throws {
+        let store = try QuantizedWeightStore.loadPrequantizedShards(
+            shardURLs: shardURLs,
+            bits: bits,
+            groupSize: groupSize,
+            denseDType: { _ in .bfloat16 }
+        )
+        try self.init(quantizedStore: store, config: config)
         try store.finish()
     }
 

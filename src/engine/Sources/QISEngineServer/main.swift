@@ -39,6 +39,7 @@ private func parseArgs(_ args: [String]) -> ServerConfig? {
 
 enum WorkItem {
     case generate(GenerateRequest)
+    case convert(ConvertRequest)
     case unload
 }
 
@@ -114,6 +115,43 @@ Thread.detachNewThread {
                     activeRequestId = req.id
                     cancelRequested = false
                     pendingWork = .generate(req)
+                    lastActivity = Date()
+                    condition.broadcast()
+                    condition.unlock()
+                }
+            } catch let err as RequestValidationError {
+                writer.emitError(id: err.id, code: err.code, message: err.message)
+            } catch {
+                let reqId = obj["id"] as? String
+                writer.emitError(id: reqId, code: .invalid, message: "\(error)")
+            }
+
+        case "convert":
+            condition.lock()
+            let currentlyBusyConvert = busy
+            condition.unlock()
+
+            if currentlyBusyConvert {
+                let reqId = (obj["id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                if let reqId {
+                    writer.emitError(id: reqId, code: .busy, message: "engine is busy")
+                } else {
+                    writer.emitError(id: nil, code: .invalid, message: "convert requires a non-empty string field 'id'")
+                }
+                continue
+            }
+
+            do {
+                let req = try RequestValidator.parseAndValidateConvert(obj)
+                condition.lock()
+                if busy {
+                    condition.unlock()
+                    writer.emitError(id: req.id, code: .busy, message: "engine is busy")
+                } else {
+                    busy = true
+                    activeRequestId = req.id
+                    cancelRequested = false
+                    pendingWork = .convert(req)
                     lastActivity = Date()
                     condition.broadcast()
                     condition.unlock()
@@ -220,6 +258,13 @@ while true {
     switch work {
     case .generate(let req):
         runner.run(req) {
+            condition.lock()
+            let cancelled = cancelRequested
+            condition.unlock()
+            return cancelled
+        }
+    case .convert(let req):
+        runner.runConvert(req) {
             condition.lock()
             let cancelled = cancelRequested
             condition.unlock()

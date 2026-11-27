@@ -112,7 +112,12 @@ public func writeKrea2PNG(_ decoded: MLXArray, to url: URL) throws {
 /// Memory lifecycle: loads `Krea2TextConditioner` (bf16), `Krea2Transformer` (bf16), and
 /// `QwenImageVAE` (float32) lazily on first use and keeps them resident across requests.
 public final class Krea2Pipeline {
-    private let paths: Krea2ModelPaths
+    private enum Source {
+        case original(Krea2ModelPaths)
+        case converted(QISConvertedModel)
+    }
+
+    private let source: Source
     private var conditioner: Krea2TextConditioner?
     private var transformer: Krea2Transformer?
     private var vae: QwenImageVAE?
@@ -123,7 +128,19 @@ public final class Krea2Pipeline {
         transformer: Krea2Transformer? = nil,
         vae: QwenImageVAE? = nil
     ) {
-        self.paths = paths
+        self.source = .original(paths)
+        self.conditioner = conditioner
+        self.transformer = transformer
+        self.vae = vae
+    }
+
+    public init(
+        converted: QISConvertedModel,
+        conditioner: Krea2TextConditioner? = nil,
+        transformer: Krea2Transformer? = nil,
+        vae: QwenImageVAE? = nil
+    ) {
+        self.source = .converted(converted)
         self.conditioner = conditioner
         self.transformer = transformer
         self.vae = vae
@@ -176,10 +193,21 @@ public final class Krea2Pipeline {
             } else {
                 onEvent?(.loading(component: .textEncoder))
                 let teLoadStart = CFAbsoluteTimeGetCurrent()
-                let loaded = try Krea2TextConditioner(
-                    tokenizerDirectory: paths.tokenizerDirectory,
-                    textEncoderSafetensors: paths.textEncoderURL
-                )
+                let loaded: Krea2TextConditioner
+                switch source {
+                case .original(let paths):
+                    loaded = try Krea2TextConditioner(
+                        tokenizerDirectory: paths.tokenizerDirectory,
+                        textEncoderSafetensors: paths.textEncoderURL
+                    )
+                case .converted(let model):
+                    loaded = try Krea2TextConditioner(
+                        tokenizerDirectory: model.tokenizerDirectory,
+                        prequantizedShards: try model.safetensorsURLs(for: .textEncoder),
+                        bits: model.bits,
+                        groupSize: model.groupSize
+                    )
+                }
                 let dt = CFAbsoluteTimeGetCurrent() - teLoadStart
                 loadSeconds += dt
                 activeConditioner = loaded
@@ -195,7 +223,7 @@ public final class Krea2Pipeline {
             embeds = encoded
         }
 
-        // 2. Ensure transformer (bf16) is loaded.
+        // 2. Ensure transformer is loaded.
         if shouldCancel?() == true { throw QISCancelled() }
         let activeTransformer: Krea2Transformer
         if let existing = transformer {
@@ -203,7 +231,17 @@ public final class Krea2Pipeline {
         } else {
             onEvent?(.loading(component: .transformer))
             let trLoadStart = CFAbsoluteTimeGetCurrent()
-            let loaded = try Krea2Transformer(safetensors: paths.transformerURL)
+            let loaded: Krea2Transformer
+            switch source {
+            case .original(let paths):
+                loaded = try Krea2Transformer(safetensors: paths.transformerURL)
+            case .converted(let model):
+                loaded = try Krea2Transformer(
+                    prequantizedShards: try model.safetensorsURLs(for: .transformer),
+                    bits: model.bits,
+                    groupSize: model.groupSize
+                )
+            }
             let dt = CFAbsoluteTimeGetCurrent() - trLoadStart
             loadSeconds += dt
             transformer = loaded
@@ -247,7 +285,14 @@ public final class Krea2Pipeline {
             } else {
                 onEvent?(.loading(component: .vae))
                 let vaeLoadStart = CFAbsoluteTimeGetCurrent()
-                let loaded = try QwenImageVAE(safetensors: paths.vaeURL)
+                let vaeURL: URL
+                switch source {
+                case .original(let paths):
+                    vaeURL = paths.vaeURL
+                case .converted(let model):
+                    vaeURL = try model.safetensorsURLs(for: .vae)[0]
+                }
+                let loaded = try QwenImageVAE(safetensors: vaeURL)
                 let dt = CFAbsoluteTimeGetCurrent() - vaeLoadStart
                 loadSeconds += dt
                 vae = loaded

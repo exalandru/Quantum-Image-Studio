@@ -76,6 +76,22 @@ public final class Ideogram4PromptEncoder {
         try self.init(tokenizerDirectory: tokenizerDirectory, encoder: encoder)
     }
 
+    public convenience init(
+        tokenizerDirectory: URL,
+        prequantizedShards: [URL],
+        bits: Int,
+        groupSize: Int = QuantizedWeightStore.defaultGroupSize,
+        config: Qwen3TextConfig = .ideogram4
+    ) throws {
+        let encoder = try Qwen3TextEncoder(
+            prequantizedShards: prequantizedShards,
+            bits: bits,
+            groupSize: groupSize,
+            config: config
+        )
+        try self.init(tokenizerDirectory: tokenizerDirectory, encoder: encoder)
+    }
+
     /// Applies Ideogram 4's chat template and encodes a single prompt without extra special tokens.
     public func tokenizeOne(_ prompt: String, maxLength: Int = Ideogram4PromptEncoder.maxLength) throws -> [Int32] {
         let formatted = Self.chatPrefix + prompt + Self.chatSuffix

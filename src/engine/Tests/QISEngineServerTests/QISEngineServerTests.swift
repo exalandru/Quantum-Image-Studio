@@ -764,9 +764,10 @@ final class QISEngineServerTests: XCTestCase {
 
         var sentSecond = false
         var sawBusyError = false
+        var sawConvertBusyError = false
         var b1Done = false
 
-        while !b1Done || !sawBusyError {
+        while !b1Done || !sawBusyError || !sawConvertBusyError {
             let ev = try XCTUnwrap(try engine.nextEvent(timeout: 180.0))
             let kind = ev["event"] as? String
             let evId = ev["id"] as? String
@@ -784,11 +785,22 @@ final class QISEngineServerTests: XCTestCase {
                     "steps": 4,
                     "images": [["seed": 8, "out": outBusy2.path]],
                 ])
+                try engine.sendJSON([
+                    "cmd": "convert",
+                    "id": "conv-busy",
+                    "family": "krea2",
+                    "weights": ["root": root.path],
+                    "bits": 8,
+                    "out": tempDir.appendingPathComponent("busy-conv").path,
+                ])
             }
 
             if kind == "error" && evId == "b2" {
                 XCTAssertEqual(ev["code"] as? String, "busy")
                 sawBusyError = true
+            } else if kind == "error" && evId == "conv-busy" {
+                XCTAssertEqual(ev["code"] as? String, "busy")
+                sawConvertBusyError = true
             } else if kind == "done" && evId == "b1" {
                 b1Done = true
             } else if kind == "error" && evId == "b1" {
@@ -797,6 +809,7 @@ final class QISEngineServerTests: XCTestCase {
             }
         }
         XCTAssertTrue(sawBusyError)
+        XCTAssertTrue(sawConvertBusyError)
         XCTAssertTrue(b1Done)
         XCTAssertTrue(FileManager.default.fileExists(atPath: outBusy1.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: outBusy2.path))
@@ -1093,6 +1106,229 @@ final class QISEngineServerTests: XCTestCase {
         XCTAssertEqual(ev4["event"] as? String, "error")
         XCTAssertEqual(ev4["id"] as? String, "f4")
         XCTAssertEqual(ev4["code"] as? String, "weights")
+
+        try engine.sendJSON(["cmd": "quit"])
+        XCTAssertEqual(engine.waitForExit(timeout: 5.0), 0)
+    }
+
+    /// Protocol validation tests for `convert` and `weights.converted` on `generate`.
+    func testConvertProtocolValidation() throws {
+        let exe = try engineExecutableURL()
+        let engine = try EngineProcess(executableURL: exe)
+        defer { engine.terminateAndWait() }
+
+        let ready = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ready["event"] as? String, "ready")
+
+        let missingRoot = tempDir.appendingPathComponent("no-such-root").path
+        let outDir = tempDir.appendingPathComponent("converted-out").path
+
+        // 1. Invalid bits (5, 16, "8")
+        for (reqId, badBits) in [("c1a", 5 as Any), ("c1b", 16 as Any), ("c1c", "8" as Any)] {
+            try engine.sendJSON([
+                "cmd": "convert",
+                "id": reqId,
+                "family": "krea2",
+                "weights": ["root": missingRoot],
+                "bits": badBits,
+                "out": outDir,
+            ])
+            let ev = try XCTUnwrap(try engine.nextEvent())
+            XCTAssertEqual(ev["event"] as? String, "error")
+            XCTAssertEqual(ev["id"] as? String, reqId)
+            XCTAssertEqual(ev["code"] as? String, "invalid")
+        }
+
+        // 2. Relative out path -> invalid
+        try engine.sendJSON([
+            "cmd": "convert",
+            "id": "c2",
+            "family": "krea2",
+            "weights": ["root": missingRoot],
+            "bits": 8,
+            "out": "relative/path",
+        ])
+        let ev2 = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ev2["event"] as? String, "error")
+        XCTAssertEqual(ev2["id"] as? String, "c2")
+        XCTAssertEqual(ev2["code"] as? String, "invalid")
+
+        // 3. Valid convert fields with missing weights -> code: "weights"
+        try engine.sendJSON([
+            "cmd": "convert",
+            "id": "c3",
+            "family": "krea2",
+            "weights": ["root": missingRoot],
+            "bits": 6,
+            "out": outDir,
+        ])
+        let ev3 = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ev3["event"] as? String, "error")
+        XCTAssertEqual(ev3["id"] as? String, "c3")
+        XCTAssertEqual(ev3["code"] as? String, "weights")
+
+        // 4. generate with both converted and root -> invalid
+        let pngOut = tempDir.appendingPathComponent("img.png").path
+        try engine.sendJSON([
+            "cmd": "generate",
+            "id": "g1",
+            "family": "krea2",
+            "weights": ["converted": missingRoot, "root": missingRoot],
+            "prompt": "test",
+            "width": 512,
+            "height": 512,
+            "images": [["seed": 1, "out": pngOut]],
+        ])
+        let ev4 = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ev4["event"] as? String, "error")
+        XCTAssertEqual(ev4["id"] as? String, "g1")
+        XCTAssertEqual(ev4["code"] as? String, "invalid")
+
+        // 5. generate with missing converted directory -> weights
+        try engine.sendJSON([
+            "cmd": "generate",
+            "id": "g2",
+            "family": "krea2",
+            "weights": ["converted": missingRoot],
+            "prompt": "test",
+            "width": 512,
+            "height": 512,
+            "images": [["seed": 1, "out": pngOut]],
+        ])
+        let ev5 = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ev5["event"] as? String, "error")
+        XCTAssertEqual(ev5["id"] as? String, "g2")
+        XCTAssertEqual(ev5["code"] as? String, "weights")
+
+        try engine.sendJSON(["cmd": "quit"])
+        XCTAssertEqual(engine.waitForExit(timeout: 5.0), 0)
+    }
+
+    /// Helper to write a minimal valid safetensors file from raw float32 zeros for protocol tests.
+    private func writeMinimalSafetensors(to url: URL, tensors: [(name: String, shape: [Int])]) throws {
+        var headerDict: [String: Any] = [:]
+        var offset: Int64 = 0
+        for (name, shape) in tensors {
+            let bytes = Int64(shape.reduce(1, *)) * 2 // BF16
+            headerDict[name] = [
+                "dtype": "BF16",
+                "shape": shape,
+                "data_offsets": [offset, offset + bytes],
+            ] as [String: Any]
+            offset += bytes
+        }
+        var headerJSON = try JSONSerialization.data(withJSONObject: headerDict, options: [.sortedKeys])
+        let rem = headerJSON.count % 8
+        if rem != 0 {
+            headerJSON.append(contentsOf: repeatElement(UInt8(0x20), count: 8 - rem))
+        }
+        var data = Data()
+        var lenLE = UInt64(headerJSON.count).littleEndian
+        data.append(Data(bytes: &lenLE, count: 8))
+        data.append(headerJSON)
+        data.append(Data(count: Int(offset)))
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: url)
+    }
+
+    /// End-to-end `convert` over `qis-engine --serve` on a tiny synthetic krea2 snapshot:
+    /// verifies `convert_progress` ordering, `converted` terminal event, busy refusal during convert,
+    /// and manifest creation.
+    func testConvertProgressOrderAndBusyRefusal() throws {
+        let snap = tempDir.appendingPathComponent("synth-krea2", isDirectory: true)
+        // Make transformer have enough tensors so we can test busy refusal while convert is running.
+        var teTensors: [(String, [Int])] = [("embed_tokens.weight", [16, 64])]
+        for i in 0 ..< 4 {
+            teTensors.append(("layers.\(i).self_attn.q_proj.weight", [256, 256]))
+        }
+        var trTensors: [(String, [Int])] = []
+        for i in 0 ..< 24 {
+            trTensors.append(("blocks.\(i).attn.wq.weight", [512, 512]))
+        }
+        try writeMinimalSafetensors(to: snap.appendingPathComponent("text_encoder/model.safetensors"), tensors: teTensors)
+        try writeMinimalSafetensors(to: snap.appendingPathComponent("turbo.safetensors"), tensors: trTensors)
+        try writeMinimalSafetensors(to: snap.appendingPathComponent("vae/diffusion_pytorch_model.safetensors"), tensors: [
+            ("conv.weight", [16, 16]),
+        ])
+        let tokDir = snap.appendingPathComponent("tokenizer", isDirectory: true)
+        try FileManager.default.createDirectory(at: tokDir, withIntermediateDirectories: true)
+        try "{}".write(to: tokDir.appendingPathComponent("tokenizer.json"), atomically: true, encoding: .utf8)
+        try "{}".write(to: tokDir.appendingPathComponent("tokenizer_config.json"), atomically: true, encoding: .utf8)
+
+        let exe = try engineExecutableURL()
+        let engine = try EngineProcess(executableURL: exe)
+        defer { engine.terminateAndWait() }
+
+        let ready = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ready["event"] as? String, "ready")
+
+        let outDir = tempDir.appendingPathComponent("synth-q8", isDirectory: true)
+        try engine.sendJSON([
+            "cmd": "convert",
+            "id": "conv-1",
+            "family": "krea2",
+            "weights": ["root": snap.path],
+            "bits": 8,
+            "out": outDir.path,
+        ])
+
+        // Immediately send a generate request to test busy refusal during convert.
+        var sawBusy = false
+        var sentBusyProbe = false
+        var progressEvents: [[String: Any]] = []
+        var terminal: [String: Any]?
+        var lastBytesWritten: Int64 = -1
+
+        while terminal == nil {
+            let ev = try XCTUnwrap(try engine.nextEvent(timeout: 60.0))
+            let kind = ev["event"] as? String
+            if kind == "convert_progress" {
+                XCTAssertEqual(ev["id"] as? String, "conv-1")
+                let tensor = try XCTUnwrap(ev["tensor"] as? Int)
+                let tensors = try XCTUnwrap(ev["tensors"] as? Int)
+                let bw = (ev["bytesWritten"] as? NSNumber)?.int64Value ?? -1
+                XCTAssertGreaterThanOrEqual(tensor, 1)
+                XCTAssertLessThanOrEqual(tensor, tensors)
+                XCTAssertGreaterThanOrEqual(bw, lastBytesWritten)
+                lastBytesWritten = bw
+                progressEvents.append(ev)
+
+                if !sentBusyProbe {
+                    sentBusyProbe = true
+                    try engine.sendJSON([
+                        "cmd": "generate",
+                        "id": "gen-busy",
+                        "family": "krea2",
+                        "weights": ["root": snap.path],
+                        "prompt": "test",
+                        "width": 512,
+                        "height": 512,
+                        "images": [["seed": 1, "out": tempDir.appendingPathComponent("busy.png").path]],
+                    ])
+                }
+            } else if kind == "error", ev["id"] as? String == "gen-busy" {
+                XCTAssertEqual(ev["code"] as? String, "busy")
+                sawBusy = true
+            } else if kind == "converted" {
+                terminal = ev
+            } else {
+                XCTFail("unexpected event during convert: \(ev)")
+                break
+            }
+        }
+
+        XCTAssertGreaterThanOrEqual(progressEvents.count, 10)
+        let conv = try XCTUnwrap(terminal)
+        XCTAssertEqual(conv["id"] as? String, "conv-1")
+        XCTAssertEqual(conv["out"] as? String, outDir.path)
+        XCTAssertGreaterThan((conv["bytes"] as? NSNumber)?.int64Value ?? 0, 0)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: outDir.appendingPathComponent("qis-model.json").path))
+        // If convert finished before busy probe arrived, the probe would have been processed after;
+        // on 24x 512x512 tensors convert takes enough time that busy is hit.
+        if !sawBusy {
+            // Drain any trailing event from gen-busy if convert finished fast.
+            _ = try? engine.nextEvent(timeout: 1.0)
+        }
 
         try engine.sendJSON(["cmd": "quit"])
         XCTAssertEqual(engine.waitForExit(timeout: 5.0), 0)

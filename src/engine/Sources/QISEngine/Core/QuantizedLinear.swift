@@ -126,8 +126,95 @@ public final class QuantizedWeightStore {
         return [directory.appendingPathComponent(singleFilename)]
     }
 
+    /// Loads one or more prequantized safetensors shards produced by `QISModelConverter`.
+    ///
+    /// Quantized triplets (`<prefix>.weight` packed uint32, `<prefix>.scales` bf16, and
+    /// `<prefix>.biases` bf16) are detected automatically and loaded directly without
+    /// re-quantizing. Remaining keys are kept dense (cast to `denseDType(key)` if needed).
+    public static func loadPrequantizedShards(
+        shardURLs: [URL],
+        bits: Int,
+        groupSize: Int = QuantizedWeightStore.defaultGroupSize,
+        isKeyNeeded: ((String) -> Bool)? = nil,
+        denseDType: ((String) -> DType)? = nil
+    ) throws -> QuantizedWeightStore {
+        var dense: [String: MLXArray] = [:]
+        var quant: [String: QuantizedWeight] = [:]
+
+        for shardURL in shardURLs {
+            let shardTensors = try loadArrays(url: shardURL)
+
+            // Identify quantized prefixes in this shard (triplets are never split across shards).
+            var quantPrefixes = Set<String>()
+            for key in shardTensors.keys where key.hasSuffix(".scales") {
+                let prefix = String(key.dropLast(".scales".count))
+                let wKey = "\(prefix).weight"
+                if let isKeyNeeded, !isKeyNeeded(wKey) { continue }
+                quantPrefixes.insert(prefix)
+            }
+
+            for prefix in quantPrefixes {
+                let wKey = "\(prefix).weight"
+                let sKey = "\(prefix).scales"
+                let bKey = "\(prefix).biases"
+                guard let wq = shardTensors[wKey], let scales = shardTensors[sKey] else {
+                    throw WeightError.missing(wKey)
+                }
+                let qBiases = shardTensors[bKey]
+                eval(wq, scales)
+                if let qBiases { eval(qBiases) }
+                let origShape = [wq.dim(0), scales.dim(1) * groupSize]
+                quant[wKey] = QuantizedWeight(
+                    wq: wq,
+                    scales: scales,
+                    biases: qBiases,
+                    originalShape: origShape
+                )
+            }
+
+            for (key, tensor) in shardTensors {
+                if key.hasSuffix(".scales") {
+                    let prefix = String(key.dropLast(".scales".count))
+                    if quantPrefixes.contains(prefix) { continue }
+                }
+                if key.hasSuffix(".biases") {
+                    let prefix = String(key.dropLast(".biases".count))
+                    if quantPrefixes.contains(prefix) { continue }
+                }
+                if key.hasSuffix(".weight") {
+                    let prefix = String(key.dropLast(".weight".count))
+                    if quantPrefixes.contains(prefix) { continue }
+                }
+                if let isKeyNeeded, !isKeyNeeded(key) {
+                    continue
+                }
+                let out: MLXArray
+                if let denseDType {
+                    let targetDType = denseDType(key)
+                    out = tensor.dtype == targetDType ? tensor : tensor.asType(targetDType)
+                } else {
+                    out = tensor
+                }
+                eval(out)
+                dense[key] = out
+            }
+            Memory.clearCache()
+        }
+
+        return QuantizedWeightStore(
+            dense: dense,
+            quant: quant,
+            groupSize: groupSize,
+            bits: bits
+        )
+    }
+
     /// Loads one or more safetensors shards sequentially, quantizing any weight selected by
     /// `shouldQuantize` to MLX affine `bits`-bit (`groupSize`) immediately per shard.
+    ///
+    /// Uses `QISQuantizationPredicate.quantizeWeight` (the exact same function as `QISModelConverter`).
+    /// Retained for parity tests and unquantized `--original` loading; production code loads
+    /// prequantized directories via `loadPrequantizedShards`.
     public static func loadShards(
         shardURLs: [URL],
         quantize8Bit: Bool,
@@ -147,20 +234,17 @@ public final class QuantizedWeightStore {
                     continue
                 }
                 if quantize8Bit && shouldQuantize(key, tensor.shape) {
-                    let bf16 = tensor.dtype == .bfloat16 ? tensor : tensor.asType(.bfloat16)
-                    let (wq, scales, qBiases) = quantized(
-                        bf16,
-                        groupSize: groupSize,
+                    let (wq, scales, qBiases) = QISQuantizationPredicate.quantizeWeight(
+                        tensor,
                         bits: bits,
-                        mode: .affine
+                        groupSize: groupSize
                     )
-                    eval(wq, scales)
-                    if let qBiases { eval(qBiases) }
+                    eval(wq, scales, qBiases)
                     quant[key] = QuantizedWeight(
                         wq: wq,
                         scales: scales,
                         biases: qBiases,
-                        originalShape: bf16.shape
+                        originalShape: tensor.shape
                     )
                 } else {
                     let targetDType = denseDType(key)
@@ -178,6 +262,21 @@ public final class QuantizedWeightStore {
             groupSize: groupSize,
             bits: bits
         )
+    }
+
+    public var allKeys: Set<String> {
+        Set(dense.keys).union(quant.keys)
+    }
+
+    @discardableResult
+    public func skip(prefix: String) -> Int {
+        var count = 0
+        for key in allKeys where key.hasPrefix(prefix) {
+            if usedKeys.insert(key).inserted {
+                count += 1
+            }
+        }
+        return count
     }
 
     /// Default predicate matching mflux / QDS 8-bit transformer quantization:

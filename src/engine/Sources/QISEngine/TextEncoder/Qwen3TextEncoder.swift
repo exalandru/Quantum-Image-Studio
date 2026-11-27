@@ -72,6 +72,64 @@ public final class Qwen3TextEncoder {
         Self.skipTruncatedLayers(in: store, prefix: prefix, numHiddenLayers: config.numHiddenLayers)
     }
 
+    /// Initializes a Qwen3 text encoder from a prequantized (or mixed dense/quantized) `QuantizedWeightStore`.
+    public init(quantizedStore: QuantizedWeightStore, config: Qwen3TextConfig = .krea2) throws {
+        self.config = config
+
+        let prefix = Self.detectPrefix(in: quantizedStore.allKeys)
+
+        self.embedTokensWeight = try quantizedStore.takeDense(
+            "\(prefix)embed_tokens.weight",
+            shape: [config.vocabSize, config.hiddenSize]
+        ).asType(.bfloat16)
+
+        var loadedLayers: [Qwen3DecoderLayer] = []
+        loadedLayers.reserveCapacity(config.numHiddenLayers)
+        for i in 0 ..< config.numHiddenLayers {
+            loadedLayers.append(
+                try Qwen3DecoderLayer(quantizedStore: quantizedStore, prefix: "\(prefix)layers.\(i)", config: config)
+            )
+        }
+        self.layers = loadedLayers
+
+        if config.loadFinalNorm {
+            self.norm = Qwen3RMSNorm(
+                weight: try quantizedStore.takeDense("\(prefix)norm.weight", shape: [config.hiddenSize]).asType(.bfloat16),
+                eps: config.rmsNormEps
+            )
+        } else {
+            self.norm = nil
+            quantizedStore.skip(prefix: "\(prefix)norm.")
+        }
+
+        self.rotaryEmb = Qwen3TextRotaryEmbedding(
+            dim: config.headDim,
+            base: config.ropeTheta,
+            outputFloat32: config.ropeOutputFloat32
+        )
+
+        for entry in Self.skippedKeyPrefixes {
+            quantizedStore.skip(prefix: entry.prefix)
+        }
+    }
+
+    /// Loads a prequantized Qwen3 text encoder from converted safetensors shard(s).
+    public convenience init(
+        prequantizedShards shardURLs: [URL],
+        bits: Int,
+        groupSize: Int = QuantizedWeightStore.defaultGroupSize,
+        config: Qwen3TextConfig = .krea2
+    ) throws {
+        let store = try QuantizedWeightStore.loadPrequantizedShards(
+            shardURLs: shardURLs,
+            bits: bits,
+            groupSize: groupSize,
+            denseDType: { _ in .bfloat16 }
+        )
+        try self.init(quantizedStore: store, config: config)
+        try store.finish()
+    }
+
     public convenience init(safetensors url: URL, config: Qwen3TextConfig = .krea2) throws {
         let store = try WeightStore(safetensors: url)
         try self.init(store: store, config: config)
@@ -262,7 +320,7 @@ public final class Qwen3TextEncoder {
         return try JSONDecoder().decode(ShardIndex.self, from: data).weight_map
     }
 
-    private static func isNeededKey(_ key: String, prefix: String, config: Qwen3TextConfig) -> Bool {
+    public static func isNeededKey(_ key: String, prefix: String, config: Qwen3TextConfig) -> Bool {
         if key == "\(prefix)embed_tokens.weight" {
             return true
         }

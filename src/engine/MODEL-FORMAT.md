@@ -1,0 +1,108 @@
+# QIS Converted Model Format (v1)
+
+QIS converts official HuggingFace model snapshots on-device into prequantized MLX affine directories
+(8, 6, or 4 bits, group size 64) and deletes the downloaded originals afterwards. Nothing is
+published.
+
+## Directory Layout
+
+One directory per model and precision, e.g. `<modelsDir>/krea-2-turbo/q8/`:
+
+```text
+<out>/
+├── qis-model.json                          # Authoritative manifest (version, metadata, SHA-256)
+├── text_encoder/
+│   ├── model-00001-of-NNNNN.safetensors    # Quantized shards (<= 5 GB each), or model.safetensors
+│   ├── model.safetensors.index.json        # Present when > 1 shard
+│   └── config.json                         # Copied from source (if present)
+├── transformer/
+│   ├── diffusion_pytorch_model-00001-of-NNNNN.safetensors  # (or diffusion_pytorch_model.safetensors)
+│   ├── diffusion_pytorch_model.safetensors.index.json      # Present when > 1 shard
+│   └── config.json
+├── unconditional_transformer/              # Ideogram 4 only (same layout as transformer/)
+├── vae/
+│   ├── diffusion_pytorch_model.safetensors # Original dtype, byte-for-byte copy
+│   └── config.json
+└── tokenizer/
+    ├── tokenizer.json
+    ├── tokenizer_config.json
+    └── ...                                 # chat_template.*, vocab.json, merges.txt, etc.
+```
+
+Conversion writes to `<out>.partial/` and atomically renames to `<out>` only after every shard,
+copied file, and `qis-model.json` has been finalized. Any cancellation or error removes
+`<out>.partial/`.
+
+## `qis-model.json` Schema
+
+```json
+{
+  "bits": 8,
+  "components": {
+    "text_encoder": {
+      "bits": 8,
+      "files": [
+        {
+          "bytes": 4321098765,
+          "path": "text_encoder/model.safetensors",
+          "sha256": "..."
+        }
+      ],
+      "groupSize": 64,
+      "quantized": true,
+      "totalBytes": 4321098765
+    },
+    "tokenizer": {
+      "files": [ ... ],
+      "quantized": false,
+      "totalBytes": 12345678
+    },
+    "transformer": { ... },
+    "vae": {
+      "files": [ ... ],
+      "quantized": false,
+      "totalBytes": 254123456
+    }
+  },
+  "family": "krea2",
+  "formatVersion": 1,
+  "groupSize": 64,
+  "modelId": "krea/Krea-2-Turbo",
+  "predicateVersion": 1,
+  "sourceRepo": "krea/Krea-2-Turbo",
+  "sourceRevision": "98e0fe118d17c9e3547fbb2e25acdbae2cadf7c7"
+}
+```
+
+## Quantized Tensor Layout
+
+Each quantized `.safetensors` shard stores MLX affine quantized tensors (`mode = .affine`,
+`groupSize = 64`, `bits ∈ {8, 6, 4}`):
+
+- For a quantized linear weight `<prefix>.weight` of original shape `[outFeatures, inFeatures]`:
+  - `<prefix>.weight`: `U32` (`uint32`), shape `[outFeatures, (inFeatures * bits) / 32]` (packed)
+  - `<prefix>.scales`: `BF16` (`bfloat16`), shape `[outFeatures, inFeatures / groupSize]`
+  - `<prefix>.biases`: `BF16` (`bfloat16`), shape `[outFeatures, inFeatures / groupSize]`
+- If the linear layer also has an additive bias, it stays under `<prefix>.bias` (singular, 1D
+  `[outFeatures]`), distinct from `<prefix>.biases` (plural, 2D quantization zero-points).
+- Unquantized tensors stay in their original dtype (or `F32` for H3-Image `_keep_in_fp32_modules`;
+  `BF16` for dequantized Ideogram 4 FP8 non-quantized weights).
+- Quantized triplets (`weight`, `scales`, `biases`) are never split across shard boundaries.
+- Each quantized shard header includes `__metadata__`:
+  `qis_format_version`, `qis_quantized`, `qis_bits`, `qis_group_size`, `qis_predicate_version`.
+
+## Per-Family Quantization Predicates (`predicateVersion = 1`)
+
+Common rule: only 2D `.weight` tensors with `shape[1] % 64 == 0` are eligible. VAEs are always kept
+in their original dtype. Unused Qwen3-VL keys (`visual.*`, `model.visual.*`, `lm_head.*`, and
+truncated tail layers beyond each family's `Qwen3TextConfig.numHiddenLayers`) are omitted during
+conversion.
+
+| Family | Component | Quantized | Kept Unquantized (and why) | Divergence vs mflux 0.24 |
+|---|---|---|---|---|
+| All 5 | `text_encoder` (Qwen3) | All 7 decoder-layer linears (`q/k/v/o_proj`, `gate/up/down_proj`) | `embed_tokens.weight` (bf16), all RMSNorms (1D) | mflux's generic `hasattr(module, "to_quantized")` also quantizes `nn.Embedding`; we keep `embed_tokens.weight` in bf16 per Brief Q1 ("exceptions: embeddings, norms, ..."). |
+| `krea2` | `transformer` | `blocks.*`, `txtfusion.{layerwise,refiner}_blocks.*`, `txtmlp.*` | `first.*`, `tmlp.*`, `tproj.*`, `last.*`, `txtfusion.projector.weight` (`in=12`), all norms/mod vectors | mflux 0.24 (`krea2_weight_definition.py`) quantizes every linear with `shape[-1] % 64 == 0`. We additionally exclude `first`, `tmlp`, `tproj`, `last` (~0.5 GB total) to preserve timestep/modulation/output accuracy at 6-bit and 4-bit. |
+| `qwen21` | `transformer` | Every 2D `.weight` with `shape[1] % 64 == 0` | All norms and biases | Matches `Qwen21WeightDefinition.quantization_predicate` (`src/server/qds/qwen21/weights.py`) and existing `Qwen21Transformer` bit-for-bit. |
+| `flux3` | `transformer` | Every 2D `.weight` with `shape[1] % 64 == 0` | All norms | Matches `Flux3KleinWeightDefinition.quantization_predicate` (`mflux 0.24`) and existing `Flux3Transformer` bit-for-bit. |
+| `h3image` | `transformer` | `transformer_blocks.*`, `token_refiner.refiner_blocks.*` 2D `.weight` with `shape[1] % 64 == 0` | `proj_in.*`, `time_embedder.*`, `pdd_proj_out.*` (`F32`); `context_embedder.*`, `norm_out.*` (`BF16`); all norms | Matches existing `H3ImageTransformer.shouldQuantizeWeight` bit-for-bit (mflux has no H3-Image). |
+| `ideogram4` | `transformer` + `unconditional_transformer` | FP8 dequantized to bf16, then requantized: `llm_cond_proj`, `layers.*.attention.{qkv,o}`, `layers.*.feed_forward.{w1,w2,w3}`, `layers.*.adaln_modulation` | `embed_image_indicator.weight` (embedding table, bf16), `input_proj.*`, `t_embedding.*`, `adaln_proj.*`, `final_layer.*` (bf16), all norms | mflux 0.24 leaves Ideogram 4 in FP8 (`Fp8Linear` lacks `to_quantized`). Per Brief Q1, we dequantize FP8 to bf16 and requantize to MLX affine 8/6/4-bit, excluding embeddings and input/timestep/output heads. |

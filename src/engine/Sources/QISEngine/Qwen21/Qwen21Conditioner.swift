@@ -36,6 +36,22 @@ public final class Qwen21Conditioner {
         try self.init(processorDirectory: processorDirectory, encoder: encoder)
     }
 
+    public convenience init(
+        tokenizerDirectory: URL,
+        prequantizedShards: [URL],
+        bits: Int,
+        groupSize: Int = QuantizedWeightStore.defaultGroupSize,
+        config: Qwen3TextConfig = .qwen21
+    ) throws {
+        let encoder = try Qwen3TextEncoder(
+            prequantizedShards: prequantizedShards,
+            bits: bits,
+            groupSize: groupSize,
+            config: config
+        )
+        try self.init(processorDirectory: tokenizerDirectory, encoder: encoder)
+    }
+
     public static func loadTokenizer(from processorDirectory: URL) throws -> any Tokenizer {
         let hub = HubApi(useOfflineMode: true)
         let configURL = processorDirectory.appendingPathComponent("tokenizer_config.json")

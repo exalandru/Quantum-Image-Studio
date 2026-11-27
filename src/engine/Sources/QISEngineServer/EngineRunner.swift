@@ -5,11 +5,11 @@ import QISEngine
 /// Owns the single resident model family and executes generation requests on the worker thread.
 final class EngineRunner {
     private enum Resident {
-        case krea2(root: String, pipeline: Krea2Pipeline)
-        case ideogram4(root: String, pipeline: Ideogram4Pipeline)
-        case h3image(root: String, textEncoder: String?, pipeline: H3ImagePipeline)
-        case qwen21(root: String, pipeline: Qwen21Pipeline)
-        case flux3(root: String, pipeline: Flux3Pipeline)
+        case krea2(weights: WeightsSpec, pipeline: Krea2Pipeline)
+        case ideogram4(weights: WeightsSpec, pipeline: Ideogram4Pipeline)
+        case h3image(weights: WeightsSpec, pipeline: H3ImagePipeline)
+        case qwen21(weights: WeightsSpec, pipeline: Qwen21Pipeline)
+        case flux3(weights: WeightsSpec, pipeline: Flux3Pipeline)
     }
 
     private var resident: Resident?
@@ -22,6 +22,55 @@ final class EngineRunner {
     func unload() {
         resident = nil
         Memory.clearCache()
+    }
+
+    func runConvert(_ req: ConvertRequest, shouldCancel: @escaping () -> Bool) {
+        // Free any resident model before streaming conversion so peak memory stays bounded.
+        unload()
+
+        guard let family = QISModelFamily(rawValue: req.family.rawValue) else {
+            writer.emitError(id: req.id, code: .invalid, message: "unknown family '\(req.family.rawValue)'")
+            return
+        }
+
+        let source = QISConvertSource(
+            root: URL(fileURLWithPath: req.weightsRoot, isDirectory: true),
+            textEncoder: req.textEncoderPath.map { URL(fileURLWithPath: $0, isDirectory: true) }
+        )
+        let outURL = URL(fileURLWithPath: req.outPath, isDirectory: true)
+
+        do {
+            let result = try QISModelConverter.convert(
+                family: family,
+                source: source,
+                bits: req.bits,
+                out: outURL,
+                shouldCancel: shouldCancel,
+                onProgress: { [writer] prog in
+                    writer.emitConvertProgress(
+                        id: req.id,
+                        component: prog.component,
+                        tensor: prog.tensor,
+                        tensors: prog.tensors,
+                        bytesWritten: prog.bytesWritten
+                    )
+                }
+            )
+            writer.emitConverted(
+                id: req.id,
+                out: result.out.path,
+                bytes: result.bytes,
+                seconds: result.seconds,
+                peakMemoryGB: result.peakMemoryGB
+            )
+        } catch is QISCancelled {
+            writer.emitCancelled(id: req.id, completed: nil)
+        } catch let err as QISConvertError {
+            writer.emitError(id: req.id, code: .weights, message: err.description)
+        } catch {
+            logError("convert request \(req.id) failed: \(error)")
+            writer.emitError(id: req.id, code: .internal, message: "\(error)")
+        }
     }
 
     func run(_ req: GenerateRequest, shouldCancel: @escaping () -> Bool) {
@@ -74,7 +123,7 @@ final class EngineRunner {
 
             switch req.family {
             case .krea2:
-                let pipeline = acquireKrea2(root: req.weightsRoot)
+                let pipeline = try acquireKrea2(weights: req.weights)
                 try pipeline.generate(
                     prompt: req.prompt,
                     width: req.width,
@@ -91,7 +140,7 @@ final class EngineRunner {
                 }
 
             case .ideogram4:
-                let pipeline = acquireIdeogram4(root: req.weightsRoot)
+                let pipeline = try acquireIdeogram4(weights: req.weights)
                 try pipeline.generate(
                     prompt: req.prompt,
                     width: req.width,
@@ -107,7 +156,7 @@ final class EngineRunner {
                 }
 
             case .h3image:
-                let pipeline = acquireH3Image(root: req.weightsRoot, textEncoder: req.textEncoderPath)
+                let pipeline = try acquireH3Image(weights: req.weights)
                 try pipeline.generate(
                     prompt: req.prompt,
                     width: req.width,
@@ -123,7 +172,7 @@ final class EngineRunner {
                 }
 
             case .qwen21:
-                let pipeline = acquireQwen21(root: req.weightsRoot)
+                let pipeline = try acquireQwen21(weights: req.weights)
                 try pipeline.generate(
                     prompt: req.prompt,
                     negativePrompt: req.negativePrompt,
@@ -141,7 +190,7 @@ final class EngineRunner {
                 }
 
             case .flux3:
-                let pipeline = acquireFlux3(root: req.weightsRoot)
+                let pipeline = try acquireFlux3(weights: req.weights)
                 try pipeline.generate(
                     prompt: req.prompt,
                     width: req.width,
@@ -185,79 +234,112 @@ final class EngineRunner {
         }
     }
 
-    private func acquireKrea2(root: String) -> Krea2Pipeline {
-        if case .krea2(let existingRoot, let pipeline) = resident, existingRoot == root {
+    private func acquireKrea2(weights: WeightsSpec) throws -> Krea2Pipeline {
+        if case .krea2(let existing, let pipeline) = resident, existing == weights {
             return pipeline
         }
         if resident != nil {
             resident = nil
             Memory.clearCache()
         }
-        let paths = Krea2ModelPaths(snapshotRoot: URL(fileURLWithPath: root, isDirectory: true))
-        let pipeline = Krea2Pipeline(paths: paths)
-        resident = .krea2(root: root, pipeline: pipeline)
+        let pipeline: Krea2Pipeline
+        switch weights {
+        case .converted(let dir):
+            let model = try QISConvertedModel(directory: URL(fileURLWithPath: dir, isDirectory: true), expectedFamily: .krea2)
+            pipeline = Krea2Pipeline(converted: model)
+        case .original(let root, _):
+            let paths = Krea2ModelPaths(snapshotRoot: URL(fileURLWithPath: root, isDirectory: true))
+            pipeline = Krea2Pipeline(paths: paths)
+        }
+        resident = .krea2(weights: weights, pipeline: pipeline)
         return pipeline
     }
 
-    private func acquireIdeogram4(root: String) -> Ideogram4Pipeline {
-        if case .ideogram4(let existingRoot, let pipeline) = resident, existingRoot == root {
+    private func acquireIdeogram4(weights: WeightsSpec) throws -> Ideogram4Pipeline {
+        if case .ideogram4(let existing, let pipeline) = resident, existing == weights {
             return pipeline
         }
         if resident != nil {
             resident = nil
             Memory.clearCache()
         }
-        let paths = Ideogram4ModelPaths(snapshotRoot: URL(fileURLWithPath: root, isDirectory: true))
-        let pipeline = Ideogram4Pipeline(paths: paths)
-        resident = .ideogram4(root: root, pipeline: pipeline)
+        let pipeline: Ideogram4Pipeline
+        switch weights {
+        case .converted(let dir):
+            let model = try QISConvertedModel(directory: URL(fileURLWithPath: dir, isDirectory: true), expectedFamily: .ideogram4)
+            pipeline = Ideogram4Pipeline(converted: model)
+        case .original(let root, _):
+            let paths = Ideogram4ModelPaths(snapshotRoot: URL(fileURLWithPath: root, isDirectory: true))
+            pipeline = Ideogram4Pipeline(paths: paths)
+        }
+        resident = .ideogram4(weights: weights, pipeline: pipeline)
         return pipeline
     }
 
-    private func acquireH3Image(root: String, textEncoder: String?) -> H3ImagePipeline {
-        if case .h3image(let existingRoot, let existingTE, let pipeline) = resident,
-           existingRoot == root, existingTE == textEncoder
-        {
+    private func acquireH3Image(weights: WeightsSpec) throws -> H3ImagePipeline {
+        if case .h3image(let existing, let pipeline) = resident, existing == weights {
             return pipeline
         }
         if resident != nil {
             resident = nil
             Memory.clearCache()
         }
-        let teURL = textEncoder.map { URL(fileURLWithPath: $0, isDirectory: true) }
-        let paths = H3ImageModelPaths(
-            snapshotRoot: URL(fileURLWithPath: root, isDirectory: true),
-            textEncoderDirectory: teURL
-        )
-        let pipeline = H3ImagePipeline(paths: paths, quantize8Bit: true)
-        resident = .h3image(root: root, textEncoder: textEncoder, pipeline: pipeline)
+        let pipeline: H3ImagePipeline
+        switch weights {
+        case .converted(let dir):
+            let model = try QISConvertedModel(directory: URL(fileURLWithPath: dir, isDirectory: true), expectedFamily: .h3image)
+            pipeline = H3ImagePipeline(converted: model)
+        case .original(let root, let textEncoder):
+            let teURL = textEncoder.map { URL(fileURLWithPath: $0, isDirectory: true) }
+            let paths = H3ImageModelPaths(
+                snapshotRoot: URL(fileURLWithPath: root, isDirectory: true),
+                textEncoderDirectory: teURL
+            )
+            pipeline = H3ImagePipeline(paths: paths, quantize8Bit: false)
+        }
+        resident = .h3image(weights: weights, pipeline: pipeline)
         return pipeline
     }
 
-    private func acquireQwen21(root: String) -> Qwen21Pipeline {
-        if case .qwen21(let existingRoot, let pipeline) = resident, existingRoot == root {
+    private func acquireQwen21(weights: WeightsSpec) throws -> Qwen21Pipeline {
+        if case .qwen21(let existing, let pipeline) = resident, existing == weights {
             return pipeline
         }
         if resident != nil {
             resident = nil
             Memory.clearCache()
         }
-        let paths = Qwen21ModelPaths(snapshotRoot: URL(fileURLWithPath: root, isDirectory: true))
-        let pipeline = Qwen21Pipeline(paths: paths, quantize8Bit: true)
-        resident = .qwen21(root: root, pipeline: pipeline)
+        let pipeline: Qwen21Pipeline
+        switch weights {
+        case .converted(let dir):
+            let model = try QISConvertedModel(directory: URL(fileURLWithPath: dir, isDirectory: true), expectedFamily: .qwen21)
+            pipeline = Qwen21Pipeline(converted: model)
+        case .original(let root, _):
+            let paths = Qwen21ModelPaths(snapshotRoot: URL(fileURLWithPath: root, isDirectory: true))
+            pipeline = Qwen21Pipeline(paths: paths, quantize8Bit: false)
+        }
+        resident = .qwen21(weights: weights, pipeline: pipeline)
         return pipeline
     }
 
-    private func acquireFlux3(root: String) -> Flux3Pipeline {
-        if case .flux3(let existingRoot, let pipeline) = resident, existingRoot == root {
+    private func acquireFlux3(weights: WeightsSpec) throws -> Flux3Pipeline {
+        if case .flux3(let existing, let pipeline) = resident, existing == weights {
             return pipeline
         }
         if resident != nil {
             resident = nil
             Memory.clearCache()
         }
-        let paths = Flux3ModelPaths(snapshotRoot: URL(fileURLWithPath: root, isDirectory: true))
-        let pipeline = Flux3Pipeline(paths: paths, quantize8Bit: true)
-        resident = .flux3(root: root, pipeline: pipeline)
+        let pipeline: Flux3Pipeline
+        switch weights {
+        case .converted(let dir):
+            let model = try QISConvertedModel(directory: URL(fileURLWithPath: dir, isDirectory: true), expectedFamily: .flux3)
+            pipeline = Flux3Pipeline(converted: model)
+        case .original(let root, _):
+            let paths = Flux3ModelPaths(snapshotRoot: URL(fileURLWithPath: root, isDirectory: true))
+            pipeline = Flux3Pipeline(paths: paths, quantize8Bit: false)
+        }
+        resident = .flux3(weights: weights, pipeline: pipeline)
         return pipeline
     }
 

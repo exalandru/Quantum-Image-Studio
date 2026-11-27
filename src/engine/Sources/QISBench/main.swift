@@ -17,17 +17,109 @@ private let defaultQwen21SnapshotPath =
 private let defaultFlux3SnapshotPath =
     "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--black-forest-labs--flux-3-image-klein/snapshots/3b767ff9b5261d71645e2ec49d87d298d955238d"
 
+private let defaultH3TextEncoderPath =
+    "$QUANTUM_DEV_DATA/Projects/QuantumFilmMaker/.models/h3/release/FL2VA/text_encoder"
+
 private func printUsage() {
     print(
         """
         Usage:
-          qis-bench krea2 --prompt "..." --width 1024 --height 1024 --steps 8 --seed 42 --scheduler er_sde --out /path/x.png [--snapshot /path/to/snapshot]
-          qis-bench ideogram4 --prompt-file caption.json --width 1024 --height 1024 --preset V4_DEFAULT_20 --seed 42 --out /path/x.png [--snapshot /path/to/snapshot]
-          qis-bench h3image --prompt "..." --width 1024 --height 1024 --seed 42 --min-area 1024 --out /path/x.png [--bf16] [--snapshot /path/to/snapshot] [--text-encoder /path/to/text_encoder]
-          qis-bench qwen21 --prompt "..." [--negative-prompt "..."] --width 2048 --height 2048 --steps 40 --guidance 1.0 --seed 42 --out /path/x.png [--bf16] [--snapshot /path/to/snapshot]
-          qis-bench flux3 --prompt "..." --width 1024 --height 1024 --steps 16 --seed 42 --out /path/x.png [--bf16] [--snapshot /path/to/snapshot]
+          qis-bench convert <krea2|ideogram4|h3image|qwen21|flux3> --bits 8|6|4 --out /path/dir [--snapshot /path] [--text-encoder /path]
+          qis-bench krea2 --prompt "..." --width 1024 --height 1024 --steps 8 --seed 42 --scheduler er_sde --out /path/x.png [--converted /path | --original --snapshot /path] [--save-latent /path.safetensors]
+          qis-bench ideogram4 --prompt-file caption.json --width 1024 --height 1024 --preset V4_DEFAULT_20 --seed 42 --out /path/x.png [--converted /path | --original --snapshot /path] [--save-latent /path.safetensors]
+          qis-bench h3image --prompt "..." --width 2048 --height 2048 --seed 42 --min-area 1024 --out /path/x.png [--converted /path | --original --snapshot /path --text-encoder /path] [--save-latent /path.safetensors]
+          qis-bench qwen21 --prompt "..." [--negative-prompt "..."] --width 1024 --height 1024 --steps 40 --guidance 1.0 --seed 42 --out /path/x.png [--converted /path | --original --snapshot /path] [--save-latent /path.safetensors]
+          qis-bench flux3 --prompt "..." --width 1024 --height 1024 --steps 16 --seed 42 --out /path/x.png [--converted /path | --original --snapshot /path] [--save-latent /path.safetensors]
         """
     )
+}
+
+private func saveLatentIfRequested(_ latent: MLXArray?, path: String?) throws {
+    guard let latent, let path else { return }
+    let url = URL(fileURLWithPath: path)
+    let parent = url.deletingLastPathComponent()
+    try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+    let f32 = latent.asType(.float32)
+    eval(f32)
+    try save(arrays: ["latent": f32], url: url)
+}
+
+private func runConvert(_ args: [String]) throws {
+    guard args.count >= 2, let family = QISModelFamily(rawValue: args[1]) else {
+        fputs("Usage: qis-bench convert <krea2|ideogram4|h3image|qwen21|flux3> --bits 8|6|4 --out /path/dir\n", stderr)
+        exit(2)
+    }
+
+    var bits = 8
+    var outPath: String?
+    var snapshotPath: String?
+    var textEncoderPath: String?
+
+    var i = 2
+    while i < args.count {
+        let flag = args[i]
+        guard i + 1 < args.count else {
+            fputs("Missing value for \(flag)\n", stderr)
+            exit(2)
+        }
+        let val = args[i + 1]
+        switch flag {
+        case "--bits":
+            guard let b = Int(val), QISQuantizationPredicate.supportedBits.contains(b) else {
+                fputs("Invalid --bits: \(val) (expected 8, 6, or 4)\n", stderr)
+                exit(2)
+            }
+            bits = b
+        case "--out":
+            outPath = val
+        case "--snapshot":
+            snapshotPath = val
+        case "--text-encoder":
+            textEncoderPath = val
+        default:
+            fputs("Unknown option: \(flag)\n", stderr)
+            exit(2)
+        }
+        i += 2
+    }
+
+    guard let outPath else {
+        fputs("--out is required.\n", stderr)
+        exit(2)
+    }
+
+    let resolvedSnapshot: String = snapshotPath ?? {
+        switch family {
+        case .krea2: return ProcessInfo.processInfo.environment["QIS_KREA2_SNAPSHOT"] ?? defaultKrea2SnapshotPath
+        case .ideogram4: return ProcessInfo.processInfo.environment["QIS_IDEOGRAM4_SNAPSHOT"] ?? defaultIdeogram4SnapshotPath
+        case .h3image: return ProcessInfo.processInfo.environment["QIS_H3IMAGE_SNAPSHOT"] ?? defaultH3ImageSnapshotPath
+        case .qwen21: return ProcessInfo.processInfo.environment["QIS_QWEN21_SNAPSHOT"] ?? defaultQwen21SnapshotPath
+        case .flux3: return ProcessInfo.processInfo.environment["QIS_FLUX3_SNAPSHOT"] ?? defaultFlux3SnapshotPath
+        }
+    }()
+
+    let resolvedTE: String? = textEncoderPath ?? (family == .h3image
+        ? (ProcessInfo.processInfo.environment["QIS_H3IMAGE_TEXT_ENCODER"] ?? defaultH3TextEncoderPath)
+        : nil)
+
+    let source = QISConvertSource(
+        root: URL(fileURLWithPath: resolvedSnapshot, isDirectory: true),
+        textEncoder: resolvedTE.map { URL(fileURLWithPath: $0, isDirectory: true) }
+    )
+    let outURL = URL(fileURLWithPath: outPath, isDirectory: true)
+    let result = try QISModelConverter.convert(
+        family: family,
+        source: source,
+        bits: bits,
+        out: outURL
+    )
+
+    let sizeGB = Double(result.bytes) / 1e9
+    print("qis-bench convert \(family.rawValue) (bits=\(bits))")
+    print(String(format: "  bytes:      %.2f GB (%lld bytes)", sizeGB, result.bytes))
+    print(String(format: "  seconds:    %.2f s", result.seconds))
+    print(String(format: "  peakMemory: %.2f GB", result.peakMemoryGB))
+    print("  out:        \(result.out.path)")
 }
 
 private func runKrea2(_ args: [String]) throws {
@@ -38,11 +130,18 @@ private func runKrea2(_ args: [String]) throws {
     var seed: UInt64 = 42
     var scheduler: Krea2SchedulerKind = .erSDE
     var outPath: String?
+    var convertedPath: String?
+    var saveLatentPath: String?
     var snapshotPath = ProcessInfo.processInfo.environment["QIS_KREA2_SNAPSHOT"] ?? defaultKrea2SnapshotPath
 
     var i = 1
     while i < args.count {
         let flag = args[i]
+        if flag == "--original" || flag == "--bf16" {
+            convertedPath = nil
+            i += 1
+            continue
+        }
         guard i + 1 < args.count else {
             fputs("Missing value for \(flag)\n", stderr)
             printUsage()
@@ -50,31 +149,18 @@ private func runKrea2(_ args: [String]) throws {
         }
         let val = args[i + 1]
         switch flag {
-        case "--prompt":
-            prompt = val
+        case "--prompt": prompt = val
         case "--width":
-            guard let v = Int(val), v > 0 else {
-                fputs("Invalid --width: \(val)\n", stderr)
-                exit(2)
-            }
+            guard let v = Int(val), v > 0 else { fputs("Invalid --width: \(val)\n", stderr); exit(2) }
             width = v
         case "--height":
-            guard let v = Int(val), v > 0 else {
-                fputs("Invalid --height: \(val)\n", stderr)
-                exit(2)
-            }
+            guard let v = Int(val), v > 0 else { fputs("Invalid --height: \(val)\n", stderr); exit(2) }
             height = v
         case "--steps":
-            guard let v = Int(val), v > 0 else {
-                fputs("Invalid --steps: \(val)\n", stderr)
-                exit(2)
-            }
+            guard let v = Int(val), v > 0 else { fputs("Invalid --steps: \(val)\n", stderr); exit(2) }
             steps = v
         case "--seed":
-            guard let v = UInt64(val) else {
-                fputs("Invalid --seed: \(val)\n", stderr)
-                exit(2)
-            }
+            guard let v = UInt64(val) else { fputs("Invalid --seed: \(val)\n", stderr); exit(2) }
             seed = v
         case "--scheduler":
             guard let s = Krea2SchedulerKind(rawValue: val) else {
@@ -82,10 +168,10 @@ private func runKrea2(_ args: [String]) throws {
                 exit(2)
             }
             scheduler = s
-        case "--out":
-            outPath = val
-        case "--snapshot":
-            snapshotPath = val
+        case "--out": outPath = val
+        case "--converted": convertedPath = val
+        case "--snapshot": snapshotPath = val
+        case "--save-latent": saveLatentPath = val
         default:
             fputs("Unknown option: \(flag)\n", stderr)
             printUsage()
@@ -101,8 +187,19 @@ private func runKrea2(_ args: [String]) throws {
     }
 
     Memory.peakMemory = 0
-    let paths = Krea2ModelPaths(snapshotRoot: URL(fileURLWithPath: snapshotPath, isDirectory: true))
-    let pipeline = Krea2Pipeline(paths: paths)
+    let pipeline: Krea2Pipeline
+    let mode: String
+    if let convertedPath {
+        let model = try QISConvertedModel(directory: URL(fileURLWithPath: convertedPath, isDirectory: true), expectedFamily: .krea2)
+        pipeline = Krea2Pipeline(converted: model)
+        mode = "q\(model.bits)"
+    } else {
+        let paths = Krea2ModelPaths(snapshotRoot: URL(fileURLWithPath: snapshotPath, isDirectory: true))
+        pipeline = Krea2Pipeline(paths: paths)
+        mode = "bf16"
+    }
+
+    var finalLatent: MLXArray?
     let outURL = URL(fileURLWithPath: outPath)
     let metrics = try pipeline.generate(
         prompt: prompt,
@@ -110,10 +207,16 @@ private func runKrea2(_ args: [String]) throws {
         height: height,
         steps: steps,
         seeds: [seed],
-        scheduler: scheduler
+        scheduler: scheduler,
+        progress: { _, stepIdx, latents in
+            if saveLatentPath != nil && stepIdx == steps - 1 {
+                finalLatent = latents
+            }
+        }
     ) { _, _, decoded, _ in
         try writeKrea2PNG(decoded, to: outURL)
     }
+    try saveLatentIfRequested(finalLatent, path: saveLatentPath)
 
     let stepList = metrics.stepSeconds.enumerated()
         .map { String(format: "s%d=%.3fs", $0.offset, $0.element) }
@@ -123,7 +226,7 @@ private func runKrea2(_ args: [String]) throws {
         : metrics.stepSeconds.reduce(0, +) / Double(metrics.stepSeconds.count)
     let peakGB = Double(metrics.peakMemoryBytes) / 1e9
 
-    print("qis-bench krea2 (\(width)x\(height), steps=\(steps), seed=\(seed), scheduler=\(scheduler.rawValue))")
+    print("qis-bench krea2 (\(width)x\(height), steps=\(steps), seed=\(seed), scheduler=\(scheduler.rawValue), mode=\(mode))")
     print(String(format: "  load:       %.3f s", metrics.loadSeconds))
     print(String(format: "  encode:     %.3f s", metrics.encodeSeconds))
     print(String(format: "  steps:      mean %.3f s [%@]", meanStep, stepList))
@@ -141,11 +244,18 @@ private func runIdeogram4(_ args: [String]) throws {
     var preset = "V4_DEFAULT_20"
     var seed: UInt64 = 42
     var outPath: String?
+    var convertedPath: String?
+    var saveLatentPath: String?
     var snapshotPath = ProcessInfo.processInfo.environment["QIS_IDEOGRAM4_SNAPSHOT"] ?? defaultIdeogram4SnapshotPath
 
     var i = 1
     while i < args.count {
         let flag = args[i]
+        if flag == "--original" || flag == "--bf16" {
+            convertedPath = nil
+            i += 1
+            continue
+        }
         guard i + 1 < args.count else {
             fputs("Missing value for \(flag)\n", stderr)
             printUsage()
@@ -153,34 +263,22 @@ private func runIdeogram4(_ args: [String]) throws {
         }
         let val = args[i + 1]
         switch flag {
-        case "--prompt-file":
-            promptFile = val
-        case "--prompt":
-            promptText = val
+        case "--prompt-file": promptFile = val
+        case "--prompt": promptText = val
         case "--width":
-            guard let v = Int(val), v > 0 else {
-                fputs("Invalid --width: \(val)\n", stderr)
-                exit(2)
-            }
+            guard let v = Int(val), v > 0 else { fputs("Invalid --width: \(val)\n", stderr); exit(2) }
             width = v
         case "--height":
-            guard let v = Int(val), v > 0 else {
-                fputs("Invalid --height: \(val)\n", stderr)
-                exit(2)
-            }
+            guard let v = Int(val), v > 0 else { fputs("Invalid --height: \(val)\n", stderr); exit(2) }
             height = v
-        case "--preset":
-            preset = val
+        case "--preset": preset = val
         case "--seed":
-            guard let v = UInt64(val) else {
-                fputs("Invalid --seed: \(val)\n", stderr)
-                exit(2)
-            }
+            guard let v = UInt64(val) else { fputs("Invalid --seed: \(val)\n", stderr); exit(2) }
             seed = v
-        case "--out":
-            outPath = val
-        case "--snapshot":
-            snapshotPath = val
+        case "--out": outPath = val
+        case "--converted": convertedPath = val
+        case "--snapshot": snapshotPath = val
+        case "--save-latent": saveLatentPath = val
         default:
             fputs("Unknown option: \(flag)\n", stderr)
             printUsage()
@@ -207,18 +305,35 @@ private func runIdeogram4(_ args: [String]) throws {
     }
 
     Memory.peakMemory = 0
-    let paths = Ideogram4ModelPaths(snapshotRoot: URL(fileURLWithPath: snapshotPath, isDirectory: true))
-    let pipeline = Ideogram4Pipeline(paths: paths)
+    let pipeline: Ideogram4Pipeline
+    let mode: String
+    if let convertedPath {
+        let model = try QISConvertedModel(directory: URL(fileURLWithPath: convertedPath, isDirectory: true), expectedFamily: .ideogram4)
+        pipeline = Ideogram4Pipeline(converted: model)
+        mode = "q\(model.bits)"
+    } else {
+        let paths = Ideogram4ModelPaths(snapshotRoot: URL(fileURLWithPath: snapshotPath, isDirectory: true))
+        pipeline = Ideogram4Pipeline(paths: paths)
+        mode = "fp8"
+    }
+
+    var finalLatent: MLXArray?
     let outURL = URL(fileURLWithPath: outPath)
     let metrics = try pipeline.generate(
         prompt: prompt,
         width: width,
         height: height,
         preset: preset,
-        seeds: [seed]
+        seeds: [seed],
+        progress: { _, _, latents in
+            if saveLatentPath != nil {
+                finalLatent = latents
+            }
+        }
     ) { _, _, decoded, _ in
         try writeKrea2PNG(decoded, to: outURL)
     }
+    try saveLatentIfRequested(finalLatent, path: saveLatentPath)
 
     let stepList = metrics.stepSeconds.enumerated()
         .map { String(format: "s%d=%.3fs", $0.offset, $0.element) }
@@ -228,7 +343,7 @@ private func runIdeogram4(_ args: [String]) throws {
         : metrics.stepSeconds.reduce(0, +) / Double(metrics.stepSeconds.count)
     let peakGB = Double(metrics.peakMemoryBytes) / 1e9
 
-    print("qis-bench ideogram4 (\(width)x\(height), preset=\(preset), steps=\(metrics.stepSeconds.count), seed=\(seed))")
+    print("qis-bench ideogram4 (\(width)x\(height), preset=\(preset), steps=\(metrics.stepSeconds.count), seed=\(seed), mode=\(mode))")
     print(String(format: "  load:       %.3f s", metrics.loadSeconds))
     print(String(format: "  encode:     %.3f s", metrics.encodeSeconds))
     print(String(format: "  steps:      mean %.3f s [%@]", meanStep, stepList))
@@ -240,22 +355,22 @@ private func runIdeogram4(_ args: [String]) throws {
 
 private func runH3Image(_ args: [String]) throws {
     var prompt: String?
-    var width = 1024
-    var height = 1024
+    var width = 2048
+    var height = 2048
     var seed: UInt64 = 42
     var minArea = H3ImageConstants.defaultMinGenerationArea
     var outPath: String?
-    var useBF16 = false
+    var convertedPath: String?
+    var saveLatentPath: String?
     var snapshotPath = ProcessInfo.processInfo.environment["QIS_H3IMAGE_SNAPSHOT"] ?? defaultH3ImageSnapshotPath
-    // Dev default: the QuantumFilmMaker copy of H3's conditioner on this machine (same files as the repo's).
     var textEncoderPath: String? = ProcessInfo.processInfo.environment["QIS_H3IMAGE_TEXT_ENCODER"]
-        ?? "$QUANTUM_DEV_DATA/Projects/QuantumFilmMaker/.models/h3/release/FL2VA/text_encoder"
+        ?? defaultH3TextEncoderPath
 
     var i = 1
     while i < args.count {
         let flag = args[i]
-        if flag == "--bf16" {
-            useBF16 = true
+        if flag == "--original" || flag == "--bf16" {
+            convertedPath = nil
             i += 1
             continue
         }
@@ -266,38 +381,24 @@ private func runH3Image(_ args: [String]) throws {
         }
         let val = args[i + 1]
         switch flag {
-        case "--prompt":
-            prompt = val
+        case "--prompt": prompt = val
         case "--width":
-            guard let v = Int(val), v > 0 else {
-                fputs("Invalid --width: \(val)\n", stderr)
-                exit(2)
-            }
+            guard let v = Int(val), v > 0 else { fputs("Invalid --width: \(val)\n", stderr); exit(2) }
             width = v
         case "--height":
-            guard let v = Int(val), v > 0 else {
-                fputs("Invalid --height: \(val)\n", stderr)
-                exit(2)
-            }
+            guard let v = Int(val), v > 0 else { fputs("Invalid --height: \(val)\n", stderr); exit(2) }
             height = v
         case "--seed":
-            guard let v = UInt64(val) else {
-                fputs("Invalid --seed: \(val)\n", stderr)
-                exit(2)
-            }
+            guard let v = UInt64(val) else { fputs("Invalid --seed: \(val)\n", stderr); exit(2) }
             seed = v
         case "--min-area":
-            guard let v = Int(val), v >= 1024 else {
-                fputs("Invalid --min-area: \(val)\n", stderr)
-                exit(2)
-            }
+            guard let v = Int(val), v >= 1024 else { fputs("Invalid --min-area: \(val)\n", stderr); exit(2) }
             minArea = v
-        case "--out":
-            outPath = val
-        case "--snapshot":
-            snapshotPath = val
-        case "--text-encoder":
-            textEncoderPath = val
+        case "--out": outPath = val
+        case "--converted": convertedPath = val
+        case "--snapshot": snapshotPath = val
+        case "--text-encoder": textEncoderPath = val
+        case "--save-latent": saveLatentPath = val
         default:
             fputs("Unknown option: \(flag)\n", stderr)
             printUsage()
@@ -313,22 +414,39 @@ private func runH3Image(_ args: [String]) throws {
     }
 
     Memory.peakMemory = 0
-    let teURL = textEncoderPath.map { URL(fileURLWithPath: $0, isDirectory: true) }
-    let paths = H3ImageModelPaths(
-        snapshotRoot: URL(fileURLWithPath: snapshotPath, isDirectory: true),
-        textEncoderDirectory: teURL
-    )
-    let pipeline = H3ImagePipeline(paths: paths, quantize8Bit: !useBF16)
+    let pipeline: H3ImagePipeline
+    let mode: String
+    if let convertedPath {
+        let model = try QISConvertedModel(directory: URL(fileURLWithPath: convertedPath, isDirectory: true), expectedFamily: .h3image)
+        pipeline = H3ImagePipeline(converted: model)
+        mode = "q\(model.bits)"
+    } else {
+        let teURL = textEncoderPath.map { URL(fileURLWithPath: $0, isDirectory: true) }
+        let paths = H3ImageModelPaths(
+            snapshotRoot: URL(fileURLWithPath: snapshotPath, isDirectory: true),
+            textEncoderDirectory: teURL
+        )
+        pipeline = H3ImagePipeline(paths: paths, quantize8Bit: false)
+        mode = "bf16"
+    }
+
+    var finalLatent: MLXArray?
     let outURL = URL(fileURLWithPath: outPath)
     let metrics = try pipeline.generate(
         prompt: prompt,
         width: width,
         height: height,
         minGenerationArea: minArea,
-        seeds: [seed]
+        seeds: [seed],
+        progress: { _, _, latents in
+            if saveLatentPath != nil {
+                finalLatent = latents
+            }
+        }
     ) { _, _, _, imageU8, _ in
         try writeH3ImageUInt8PNG(imageU8, to: outURL, outputWidth: width, outputHeight: height)
     }
+    try saveLatentIfRequested(finalLatent, path: saveLatentPath)
 
     let stepList = metrics.stepSeconds.enumerated()
         .map { String(format: "s%d=%.3fs", $0.offset, $0.element) }
@@ -337,7 +455,6 @@ private func runH3Image(_ args: [String]) throws {
         ? 0.0
         : metrics.stepSeconds.reduce(0, +) / Double(metrics.stepSeconds.count)
     let peakGB = Double(metrics.peakMemoryBytes) / 1e9
-    let mode = useBF16 ? "bf16" : "q8"
 
     print("qis-bench h3image (\(width)x\(height), canvas=\(metrics.canvasWidth)x\(metrics.canvasHeight), minArea=\(minArea), seed=\(seed), mode=\(mode))")
     print(String(format: "  textLoad:   %.3f s", metrics.textLoadSeconds))
@@ -360,14 +477,15 @@ private func runQwen21(_ args: [String]) throws {
     var guidance: Float = Qwen21Constants.defaultGuidance
     var seed: UInt64 = 42
     var outPath: String?
-    var useBF16 = false
+    var convertedPath: String?
+    var saveLatentPath: String?
     var snapshotPath = ProcessInfo.processInfo.environment["QIS_QWEN21_SNAPSHOT"] ?? defaultQwen21SnapshotPath
 
     var i = 1
     while i < args.count {
         let flag = args[i]
-        if flag == "--bf16" {
-            useBF16 = true
+        if flag == "--original" || flag == "--bf16" {
+            convertedPath = nil
             i += 1
             continue
         }
@@ -378,44 +496,27 @@ private func runQwen21(_ args: [String]) throws {
         }
         let val = args[i + 1]
         switch flag {
-        case "--prompt":
-            prompt = val
-        case "--negative-prompt":
-            negativePrompt = val
+        case "--prompt": prompt = val
+        case "--negative-prompt": negativePrompt = val
         case "--width":
-            guard let v = Int(val), v > 0 else {
-                fputs("Invalid --width: \(val)\n", stderr)
-                exit(2)
-            }
+            guard let v = Int(val), v > 0 else { fputs("Invalid --width: \(val)\n", stderr); exit(2) }
             width = v
         case "--height":
-            guard let v = Int(val), v > 0 else {
-                fputs("Invalid --height: \(val)\n", stderr)
-                exit(2)
-            }
+            guard let v = Int(val), v > 0 else { fputs("Invalid --height: \(val)\n", stderr); exit(2) }
             height = v
         case "--steps":
-            guard let v = Int(val), v > 0 else {
-                fputs("Invalid --steps: \(val)\n", stderr)
-                exit(2)
-            }
+            guard let v = Int(val), v > 0 else { fputs("Invalid --steps: \(val)\n", stderr); exit(2) }
             steps = v
         case "--guidance":
-            guard let v = Float(val), v.isFinite, v >= 0 else {
-                fputs("Invalid --guidance: \(val)\n", stderr)
-                exit(2)
-            }
+            guard let v = Float(val), v.isFinite, v >= 0 else { fputs("Invalid --guidance: \(val)\n", stderr); exit(2) }
             guidance = v
         case "--seed":
-            guard let v = UInt64(val) else {
-                fputs("Invalid --seed: \(val)\n", stderr)
-                exit(2)
-            }
+            guard let v = UInt64(val) else { fputs("Invalid --seed: \(val)\n", stderr); exit(2) }
             seed = v
-        case "--out":
-            outPath = val
-        case "--snapshot":
-            snapshotPath = val
+        case "--out": outPath = val
+        case "--converted": convertedPath = val
+        case "--snapshot": snapshotPath = val
+        case "--save-latent": saveLatentPath = val
         default:
             fputs("Unknown option: \(flag)\n", stderr)
             printUsage()
@@ -431,8 +532,19 @@ private func runQwen21(_ args: [String]) throws {
     }
 
     Memory.peakMemory = 0
-    let paths = Qwen21ModelPaths(snapshotRoot: URL(fileURLWithPath: snapshotPath, isDirectory: true))
-    let pipeline = Qwen21Pipeline(paths: paths, quantize8Bit: !useBF16)
+    let pipeline: Qwen21Pipeline
+    let mode: String
+    if let convertedPath {
+        let model = try QISConvertedModel(directory: URL(fileURLWithPath: convertedPath, isDirectory: true), expectedFamily: .qwen21)
+        pipeline = Qwen21Pipeline(converted: model)
+        mode = "q\(model.bits)"
+    } else {
+        let paths = Qwen21ModelPaths(snapshotRoot: URL(fileURLWithPath: snapshotPath, isDirectory: true))
+        pipeline = Qwen21Pipeline(paths: paths, quantize8Bit: false)
+        mode = "bf16"
+    }
+
+    var finalLatent: MLXArray?
     let outURL = URL(fileURLWithPath: outPath)
     let metrics = try pipeline.generate(
         prompt: prompt,
@@ -441,16 +553,21 @@ private func runQwen21(_ args: [String]) throws {
         height: height,
         steps: steps,
         guidance: guidance,
-        seeds: [seed]
+        seeds: [seed],
+        progress: { _, stepIdx, latents in
+            if saveLatentPath != nil && stepIdx == steps - 1 {
+                finalLatent = latents
+            }
+        }
     ) { _, _, decoded, _ in
         try writeQwen21PNG(decoded, to: outURL)
     }
+    try saveLatentIfRequested(finalLatent, path: saveLatentPath)
 
     let meanStep = metrics.stepSeconds.isEmpty
         ? 0.0
         : metrics.stepSeconds.reduce(0, +) / Double(metrics.stepSeconds.count)
     let peakGB = Double(metrics.peakMemoryBytes) / 1e9
-    let mode = useBF16 ? "bf16" : "q8"
 
     print("qis-bench qwen21 (\(width)x\(height), steps=\(steps), guidance=\(guidance), seed=\(seed), mode=\(mode))")
     print(String(format: "  load:       %.3f s", metrics.loadSeconds))
@@ -469,14 +586,15 @@ private func runFlux3(_ args: [String]) throws {
     var steps = Flux3Constants.defaultSteps
     var seed: UInt64 = 42
     var outPath: String?
-    var useBF16 = false
+    var convertedPath: String?
+    var saveLatentPath: String?
     var snapshotPath = ProcessInfo.processInfo.environment["QIS_FLUX3_SNAPSHOT"] ?? defaultFlux3SnapshotPath
 
     var i = 1
     while i < args.count {
         let flag = args[i]
-        if flag == "--bf16" {
-            useBF16 = true
+        if flag == "--original" || flag == "--bf16" {
+            convertedPath = nil
             i += 1
             continue
         }
@@ -487,36 +605,23 @@ private func runFlux3(_ args: [String]) throws {
         }
         let val = args[i + 1]
         switch flag {
-        case "--prompt":
-            prompt = val
+        case "--prompt": prompt = val
         case "--width":
-            guard let v = Int(val), v > 0 else {
-                fputs("Invalid --width: \(val)\n", stderr)
-                exit(2)
-            }
+            guard let v = Int(val), v > 0 else { fputs("Invalid --width: \(val)\n", stderr); exit(2) }
             width = v
         case "--height":
-            guard let v = Int(val), v > 0 else {
-                fputs("Invalid --height: \(val)\n", stderr)
-                exit(2)
-            }
+            guard let v = Int(val), v > 0 else { fputs("Invalid --height: \(val)\n", stderr); exit(2) }
             height = v
         case "--steps":
-            guard let v = Int(val), v > 0 else {
-                fputs("Invalid --steps: \(val)\n", stderr)
-                exit(2)
-            }
+            guard let v = Int(val), v > 0 else { fputs("Invalid --steps: \(val)\n", stderr); exit(2) }
             steps = v
         case "--seed":
-            guard let v = UInt64(val) else {
-                fputs("Invalid --seed: \(val)\n", stderr)
-                exit(2)
-            }
+            guard let v = UInt64(val) else { fputs("Invalid --seed: \(val)\n", stderr); exit(2) }
             seed = v
-        case "--out":
-            outPath = val
-        case "--snapshot":
-            snapshotPath = val
+        case "--out": outPath = val
+        case "--converted": convertedPath = val
+        case "--snapshot": snapshotPath = val
+        case "--save-latent": saveLatentPath = val
         default:
             fputs("Unknown option: \(flag)\n", stderr)
             printUsage()
@@ -532,24 +637,40 @@ private func runFlux3(_ args: [String]) throws {
     }
 
     Memory.peakMemory = 0
-    let paths = Flux3ModelPaths(snapshotRoot: URL(fileURLWithPath: snapshotPath, isDirectory: true))
-    let pipeline = Flux3Pipeline(paths: paths, quantize8Bit: !useBF16)
+    let pipeline: Flux3Pipeline
+    let mode: String
+    if let convertedPath {
+        let model = try QISConvertedModel(directory: URL(fileURLWithPath: convertedPath, isDirectory: true), expectedFamily: .flux3)
+        pipeline = Flux3Pipeline(converted: model)
+        mode = "q\(model.bits)"
+    } else {
+        let paths = Flux3ModelPaths(snapshotRoot: URL(fileURLWithPath: snapshotPath, isDirectory: true))
+        pipeline = Flux3Pipeline(paths: paths, quantize8Bit: false)
+        mode = "bf16"
+    }
+
+    var finalLatent: MLXArray?
     let outURL = URL(fileURLWithPath: outPath)
     let metrics = try pipeline.generate(
         prompt: prompt,
         width: width,
         height: height,
         steps: steps,
-        seeds: [seed]
+        seeds: [seed],
+        progress: { _, stepIdx, latents in
+            if saveLatentPath != nil && stepIdx == steps - 1 {
+                finalLatent = latents
+            }
+        }
     ) { _, _, decoded, _ in
         try writeFlux3PNG(decoded, to: outURL)
     }
+    try saveLatentIfRequested(finalLatent, path: saveLatentPath)
 
     let meanStep = metrics.stepSeconds.isEmpty
         ? 0.0
         : metrics.stepSeconds.reduce(0, +) / Double(metrics.stepSeconds.count)
     let peakGB = Double(metrics.peakMemoryBytes) / 1e9
-    let mode = useBF16 ? "bf16" : "q8"
 
     print("qis-bench flux3 (\(width)x\(height), steps=\(steps), seed=\(seed), mode=\(mode))")
     print(String(format: "  load:       %.3f s", metrics.loadSeconds))
@@ -568,16 +689,12 @@ private func run() throws {
         exit(0)
     }
     switch command {
-    case "krea2":
-        try runKrea2(args)
-    case "ideogram4":
-        try runIdeogram4(args)
-    case "h3image":
-        try runH3Image(args)
-    case "qwen21":
-        try runQwen21(args)
-    case "flux3":
-        try runFlux3(args)
+    case "convert": try runConvert(args)
+    case "krea2": try runKrea2(args)
+    case "ideogram4": try runIdeogram4(args)
+    case "h3image": try runH3Image(args)
+    case "qwen21": try runQwen21(args)
+    case "flux3": try runFlux3(args)
     default:
         printUsage()
         exit(2)

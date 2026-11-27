@@ -138,13 +138,21 @@ public func writeH3ImageUInt8PNG(
 ///    they arrive (~35 GB resident), run the 6-step PDD denoising loop, then release or retain DiT.
 /// 3. Load the 2D ViT VAE (~2.3 GB), denormalize latents, and decode tiled to ImageNet-normalized RGB.
 public final class H3ImagePipeline {
-    private let paths: H3ImageModelPaths
-    private let quantize8Bit: Bool
+    private enum Source {
+        case original(H3ImageModelPaths, quantize8Bit: Bool)
+        case converted(QISConvertedModel)
+    }
+
+    private let source: Source
     private var vae: H3ImageVAE?
 
-    public init(paths: H3ImageModelPaths, quantize8Bit: Bool = true, vae: H3ImageVAE? = nil) {
-        self.paths = paths
-        self.quantize8Bit = quantize8Bit
+    public init(paths: H3ImageModelPaths, quantize8Bit: Bool = false, vae: H3ImageVAE? = nil) {
+        self.source = .original(paths, quantize8Bit: quantize8Bit)
+        self.vae = vae
+    }
+
+    public init(converted: QISConvertedModel, vae: H3ImageVAE? = nil) {
+        self.source = .converted(converted)
         self.vae = vae
     }
 
@@ -197,10 +205,21 @@ public final class H3ImagePipeline {
             promptEmbeds = try {
                 onEvent?(.loading(component: .textEncoder))
                 let t0 = CFAbsoluteTimeGetCurrent()
-                let conditioner = try H3ImageConditioner(
-                    tokenizerDirectory: paths.tokenizerDirectory,
-                    textEncoderDirectory: paths.textEncoderDirectory
-                )
+                let conditioner: H3ImageConditioner
+                switch source {
+                case .original(let paths, _):
+                    conditioner = try H3ImageConditioner(
+                        tokenizerDirectory: paths.tokenizerDirectory,
+                        textEncoderDirectory: paths.textEncoderDirectory
+                    )
+                case .converted(let model):
+                    conditioner = try H3ImageConditioner(
+                        tokenizerDirectory: model.tokenizerDirectory,
+                        prequantizedShards: try model.safetensorsURLs(for: .textEncoder),
+                        bits: model.bits,
+                        groupSize: model.groupSize
+                    )
+                }
                 textLoadSeconds = CFAbsoluteTimeGetCurrent() - t0
                 onEvent?(.loaded(component: .textEncoder, seconds: textLoadSeconds))
 
@@ -237,10 +256,20 @@ public final class H3ImagePipeline {
                 if shouldCancel?() == true { throw QISCancelled() }
                 onEvent?(.loading(component: .transformer))
                 let t0 = CFAbsoluteTimeGetCurrent()
-                let transformer = try H3ImageTransformer(
-                    directory: paths.transformerDirectory,
-                    quantize8Bit: quantize8Bit
-                )
+                let transformer: H3ImageTransformer
+                switch source {
+                case .original(let paths, let quantize8Bit):
+                    transformer = try H3ImageTransformer(
+                        directory: paths.transformerDirectory,
+                        quantize8Bit: quantize8Bit
+                    )
+                case .converted(let model):
+                    transformer = try H3ImageTransformer(
+                        prequantizedShards: try model.safetensorsURLs(for: .transformer),
+                        bits: model.bits,
+                        groupSize: model.groupSize
+                    )
+                }
                 ditLoadSeconds = CFAbsoluteTimeGetCurrent() - t0
                 onEvent?(.loaded(component: .transformer, seconds: ditLoadSeconds))
 
@@ -292,7 +321,14 @@ public final class H3ImagePipeline {
                     } else {
                         onEvent?(.loading(component: .vae))
                         let vaeLoadStart = CFAbsoluteTimeGetCurrent()
-                        let loaded = try H3ImageVAE(safetensors: paths.vaeURL)
+                        let vaeURL: URL
+                        switch source {
+                        case .original(let paths, _):
+                            vaeURL = paths.vaeURL
+                        case .converted(let model):
+                            vaeURL = try model.safetensorsURLs(for: .vae)[0]
+                        }
+                        let loaded = try H3ImageVAE(safetensors: vaeURL)
                         let dt = CFAbsoluteTimeGetCurrent() - vaeLoadStart
                         vaeLoadSeconds += dt
                         vae = loaded

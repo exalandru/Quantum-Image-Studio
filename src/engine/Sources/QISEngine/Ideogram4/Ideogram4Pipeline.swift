@@ -34,7 +34,12 @@ public struct Ideogram4GenerationMetrics: Sendable {
 /// Memory lifecycle: loads the FP8 Qwen3 prompt encoder, conditional/unconditional transformers,
 /// and FLUX.2 VAE lazily on first use and keeps them resident across requests.
 public final class Ideogram4Pipeline {
-    private let paths: Ideogram4ModelPaths
+    private enum Source {
+        case original(Ideogram4ModelPaths)
+        case converted(QISConvertedModel)
+    }
+
+    private let source: Source
     private var promptEncoder: Ideogram4PromptEncoder?
     private var conditionalTransformer: Ideogram4Transformer?
     private var unconditionalTransformer: Ideogram4Transformer?
@@ -47,7 +52,21 @@ public final class Ideogram4Pipeline {
         unconditionalTransformer: Ideogram4Transformer? = nil,
         vae: Flux2VAE? = nil
     ) {
-        self.paths = paths
+        self.source = .original(paths)
+        self.promptEncoder = promptEncoder
+        self.conditionalTransformer = conditionalTransformer
+        self.unconditionalTransformer = unconditionalTransformer
+        self.vae = vae
+    }
+
+    public init(
+        converted: QISConvertedModel,
+        promptEncoder: Ideogram4PromptEncoder? = nil,
+        conditionalTransformer: Ideogram4Transformer? = nil,
+        unconditionalTransformer: Ideogram4Transformer? = nil,
+        vae: Flux2VAE? = nil
+    ) {
+        self.source = .converted(converted)
         self.promptEncoder = promptEncoder
         self.conditionalTransformer = conditionalTransformer
         self.unconditionalTransformer = unconditionalTransformer
@@ -126,10 +145,21 @@ public final class Ideogram4Pipeline {
             } else {
                 onEvent?(.loading(component: .textEncoder))
                 let teLoadStart = CFAbsoluteTimeGetCurrent()
-                let loaded = try Ideogram4PromptEncoder(
-                    tokenizerDirectory: paths.tokenizerDirectory,
-                    textEncoderSafetensors: paths.textEncoderURL
-                )
+                let loaded: Ideogram4PromptEncoder
+                switch source {
+                case .original(let paths):
+                    loaded = try Ideogram4PromptEncoder(
+                        tokenizerDirectory: paths.tokenizerDirectory,
+                        textEncoderSafetensors: paths.textEncoderURL
+                    )
+                case .converted(let model):
+                    loaded = try Ideogram4PromptEncoder(
+                        tokenizerDirectory: model.tokenizerDirectory,
+                        prequantizedShards: try model.safetensorsURLs(for: .textEncoder),
+                        bits: model.bits,
+                        groupSize: model.groupSize
+                    )
+                }
                 let dt = CFAbsoluteTimeGetCurrent() - teLoadStart
                 loadSeconds += dt
                 activePromptEncoder = loaded
@@ -159,7 +189,17 @@ public final class Ideogram4Pipeline {
         if let existing = conditionalTransformer {
             condTr = existing
         } else {
-            let loaded = try Ideogram4Transformer(safetensors: paths.conditionalTransformerURL)
+            let loaded: Ideogram4Transformer
+            switch source {
+            case .original(let paths):
+                loaded = try Ideogram4Transformer(safetensors: paths.conditionalTransformerURL)
+            case .converted(let model):
+                loaded = try Ideogram4Transformer(
+                    prequantizedShards: try model.safetensorsURLs(for: .transformer),
+                    bits: model.bits,
+                    groupSize: model.groupSize
+                )
+            }
             conditionalTransformer = loaded
             condTr = loaded
         }
@@ -169,7 +209,17 @@ public final class Ideogram4Pipeline {
         if let existing = unconditionalTransformer {
             uncondTr = existing
         } else {
-            let loaded = try Ideogram4Transformer(safetensors: paths.unconditionalTransformerURL)
+            let loaded: Ideogram4Transformer
+            switch source {
+            case .original(let paths):
+                loaded = try Ideogram4Transformer(safetensors: paths.unconditionalTransformerURL)
+            case .converted(let model):
+                loaded = try Ideogram4Transformer(
+                    prequantizedShards: try model.safetensorsURLs(for: .unconditionalTransformer),
+                    bits: model.bits,
+                    groupSize: model.groupSize
+                )
+            }
             unconditionalTransformer = loaded
             uncondTr = loaded
         }
@@ -239,7 +289,14 @@ public final class Ideogram4Pipeline {
             } else {
                 onEvent?(.loading(component: .vae))
                 let t0 = CFAbsoluteTimeGetCurrent()
-                let loaded = try Flux2VAE(safetensors: paths.vaeURL)
+                let vaeURL: URL
+                switch source {
+                case .original(let paths):
+                    vaeURL = paths.vaeURL
+                case .converted(let model):
+                    vaeURL = try model.safetensorsURLs(for: .vae)[0]
+                }
+                let loaded = try Flux2VAE(safetensors: vaeURL)
                 let dt = CFAbsoluteTimeGetCurrent() - t0
                 loadSeconds += dt
                 vae = loaded

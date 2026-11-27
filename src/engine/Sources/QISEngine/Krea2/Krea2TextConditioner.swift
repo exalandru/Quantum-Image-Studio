@@ -49,6 +49,22 @@ public final class Krea2TextConditioner {
         try self.init(tokenizerDirectory: tokenizerDirectory, encoder: encoder)
     }
 
+    public convenience init(
+        tokenizerDirectory: URL,
+        prequantizedShards: [URL],
+        bits: Int,
+        groupSize: Int = QuantizedWeightStore.defaultGroupSize,
+        config: Qwen3TextConfig = .krea2
+    ) throws {
+        let encoder = try Qwen3TextEncoder(
+            prequantizedShards: prequantizedShards,
+            bits: bits,
+            groupSize: groupSize,
+            config: config
+        )
+        try self.init(tokenizerDirectory: tokenizerDirectory, encoder: encoder)
+    }
+
     /// Applies `KREA2_TEMPLATE` and tokenizes a single prompt with `max_length=1024` truncation
     /// and `padding="longest"` (no padding for batch size 1).
     public func tokenize(_ prompt: String) -> (inputIds: MLXArray, attentionMask: MLXArray) {
