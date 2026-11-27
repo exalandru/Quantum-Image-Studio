@@ -1,4 +1,5 @@
 import CoreGraphics
+import CryptoKit
 import ImageIO
 import XCTest
 @testable import QISCore
@@ -27,18 +28,32 @@ final class EngineHostAndQueueTests: XCTestCase {
         throw XCTSkip("FakeQISEngine binary not found at \(direct.path)")
     }
 
-    /// Populates a synthetic HF cache snapshot for Krea 2 Turbo so WeightsResolver passes.
+    /// Populates a synthetic converted model directory for Krea 2 Turbo so WeightsResolver passes.
     private func populateFakeKrea2Weights(in modelsDir: URL) throws {
         let krea = try XCTUnwrap(Catalogue.model(id: "krea-2-turbo"))
-        let rev = try XCTUnwrap(krea.snapshotRevision)
-        let snapDir = modelsDir
-            .appendingPathComponent("hub/models--krea--Krea-2-Turbo/snapshots/\(rev)", isDirectory: true)
+        let dir = WeightsResolver.convertedDirectory(for: krea, bits: 8, in: modelsDir)
         let fm = FileManager.default
-        for rel in krea.requiredFiles {
-            let file = snapDir.appendingPathComponent(rel)
-            try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try Data([0x01, 0x02]).write(to: file)
-        }
+        let payload = Data([0x01, 0x02, 0x03, 0x04])
+        let weightURL = dir.appendingPathComponent("transformer/diffusion_pytorch_model.safetensors")
+        try fm.createDirectory(at: weightURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try payload.write(to: weightURL)
+        let sha = SHA256.hash(data: payload).map { String(format: "%02x", $0) }.joined()
+        let manifest = QISModelManifest(
+            family: krea.family.rawValue,
+            modelId: krea.id,
+            bits: 8,
+            components: [
+                "transformer": QISComponentManifest(
+                    quantized: true,
+                    bits: 8,
+                    groupSize: 64,
+                    files: [QISManifestFile(path: "transformer/diffusion_pytorch_model.safetensors", bytes: Int64(payload.count), sha256: sha)],
+                    totalBytes: Int64(payload.count)
+                ),
+            ]
+        )
+        let data = try JSONEncoder().encode(manifest)
+        try data.write(to: dir.appendingPathComponent(QISModelManifest.filename))
     }
 
     // MARK: - Protocol Event Parser
@@ -539,7 +554,7 @@ final class EngineHostAndQueueTests: XCTestCase {
         XCTAssertEqual(after.status, .failed)
         let errMsg = try XCTUnwrap(after.error)
         XCTAssertTrue(errMsg.contains("code: weights"), "Expected code: weights, got: \(errMsg)")
-        XCTAssertTrue(errMsg.contains("turbo.safetensors"), "Expected missing file name, got: \(errMsg)")
+        XCTAssertTrue(errMsg.contains("not installed"), "Expected converted model missing message, got: \(errMsg)")
         XCTAssertEqual(host.starts, 0)
     }
 
@@ -563,7 +578,7 @@ final class EngineHostAndQueueTests: XCTestCase {
         let req = try Catalogue.buildGenerateRequest(
             model: krea,
             parameters: GenerationParameters(requestID: "err-1", prompt: "hi", width: 512, height: 512, steps: 2),
-            weights: ResolvedWeightPaths(root: URL(fileURLWithPath: "/models/krea2")),
+            weights: ResolvedWeightPaths(converted: URL(fileURLWithPath: "/models/krea-2-turbo/q8")),
             images: [EngineGenerateImageTarget(seed: 1, out: root.appendingPathComponent("o.png").path)]
         )
         let outcome = try await failHost.generate(req)

@@ -35,7 +35,7 @@ struct ComposerView: View {
                 } label: {
                     HStack(spacing: Theme.s2) {
                         ModelDot(color: Theme.modelColor(for: model.family))
-                        Text(model.label)
+                        Text(app.modelPickerLabel(for: model))
                             .font(Theme.fontSM())
                             .foregroundStyle(Theme.text)
                             .lineLimit(1)
@@ -168,18 +168,30 @@ private struct ModelPickerMenu: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             ForEach(app.pickerModels) { entry in
+                let bits = app.installedBits(for: entry)
                 ModelMenuRow(
                     entry: entry,
                     state: app.installState(for: entry),
+                    installedBits: bits,
                     description: app.modelDescription(entry),
-                    isSelected: entry.id == app.selectedModelID
-                ) {
-                    app.selectModel(entry.id)
-                }
+                    isSelected: entry.id == app.selectedModelID,
+                    onSelect: {
+                        app.selectModel(entry.id)
+                    },
+                    onChangePrecision: {
+                        app.openInstallSheet(for: entry, replacingBits: bits)
+                    },
+                    onRemove: {
+                        app.confirmRemoveModel(entry)
+                    },
+                    onInstall: {
+                        app.openInstallSheet(for: entry)
+                    }
+                )
             }
         }
         .padding(Theme.s1)
-        .frame(width: 400)
+        .frame(width: 420)
         .background(
             RoundedRectangle(cornerRadius: Theme.radiusLg)
                 .fill(Theme.raised)
@@ -195,9 +207,13 @@ private struct ModelPickerMenu: View {
 private struct ModelMenuRow: View {
     let entry: ModelEntry
     let state: AppModel.ModelInstallState
+    let installedBits: Int?
     let description: String
     let isSelected: Bool
     let onSelect: () -> Void
+    let onChangePrecision: () -> Void
+    let onRemove: () -> Void
+    let onInstall: () -> Void
     @State private var hover = false
 
     private var isSelectable: Bool {
@@ -213,6 +229,27 @@ private struct ModelMenuRow: View {
                     .foregroundStyle(isSelectable ? Theme.text : Theme.faint)
                 Spacer(minLength: Theme.s1)
                 stateTag
+                if installedBits != nil {
+                    Menu {
+                        Button("Change precision…") {
+                            onChangePrecision()
+                        }
+                        Divider()
+                        Button("Remove", role: .destructive) {
+                            onRemove()
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: Theme.iconSm, weight: .regular))
+                            .foregroundStyle(Theme.muted)
+                            .frame(width: Theme.tagH, height: Theme.tagH)
+                            .contentShape(Rectangle())
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("Model options")
+                }
             }
             Text(description)
                 .font(Theme.fontXS())
@@ -234,15 +271,24 @@ private struct ModelMenuRow: View {
                 onSelect()
             }
         }
+        .contextMenu {
+            if installedBits != nil {
+                Button("Change precision…") { onChangePrecision() }
+                Divider()
+                Button("Remove", role: .destructive) { onRemove() }
+            } else if entry.status == .available {
+                Button("Install…") { onInstall() }
+            }
+        }
     }
 
     @ViewBuilder
     private var stateTag: some View {
         switch state {
         case .loaded:
-            Tag(text: "Loaded", style: .live)
+            Tag(text: installedBits.map { "Loaded · \($0) bits" } ?? "Loaded", style: .live)
         case .onDisk:
-            Tag(text: "On disk", style: .plain)
+            Tag(text: installedBits.map { "On disk · \($0) bits" } ?? "On disk", style: .plain)
         case .notDownloaded:
             Tag(text: "Not downloaded", style: .warn)
         case .comingSoon:
@@ -340,6 +386,37 @@ private struct GenerationSettingsPopover: View {
                         selection: $app.preset,
                         compact: true
                     )
+                }
+            }
+
+            // Guidance (Qwen-Image 2.1)
+            if model.capabilities.supportsGuidance {
+                let minG = model.capabilities.guidanceMin ?? 0.0
+                let maxG = model.capabilities.guidanceMax ?? 10.0
+                settingRow("Guidance") {
+                    HStack(spacing: Theme.s2) {
+                        Slider(value: $app.guidance, in: minG...maxG, step: 0.5)
+                            .tint(Theme.accent)
+                        Text(String(format: "%.1f", app.guidance))
+                            .font(Theme.mono)
+                            .foregroundStyle(Theme.muted)
+                            .frame(width: 36, alignment: .trailing)
+                    }
+                    .frame(height: Theme.controlH)
+                }
+            }
+
+            // Negative prompt (Qwen-Image 2.1)
+            if model.capabilities.supportsNegativePrompt {
+                settingRow("Negative") {
+                    TextField("what to avoid…", text: $app.negativePrompt)
+                        .textFieldStyle(.plain)
+                        .font(Theme.fontSM())
+                        .foregroundStyle(Theme.text)
+                        .padding(.horizontal, Theme.s2)
+                        .frame(height: Theme.controlH)
+                        .background(RoundedRectangle(cornerRadius: Theme.radius).fill(Theme.sunken))
+                        .overlay(RoundedRectangle(cornerRadius: Theme.radius).stroke(Theme.line, lineWidth: 1))
                 }
             }
 

@@ -55,7 +55,9 @@ final class PathsAndSettingsTests: XCTestCase {
 
         let url = root.appendingPathComponent("settings.json")
         let loaded = try Settings.load(from: url)
-        XCTAssertEqual(loaded.modelsDirectory, "$QUANTUM_DEV_DATA/AI Models/Diffusion")
+        XCTAssertEqual(loaded.modelsDirectory, Settings.defaultModelsDirectory)
+        XCTAssertTrue(loaded.modelsDirectory.hasSuffix("Library/Application Support/com.exalandru.qis/models"))
+        XCTAssertNil(loaded.sourceCacheDirectory)
         XCTAssertEqual(
             loaded.h3TextEncoderDirectory,
             "$QUANTUM_DEV_DATA/Projects/QuantumFilmMaker/.models/h3/release/FL2VA/text_encoder"
@@ -95,6 +97,7 @@ final class PathsAndSettingsTests: XCTestCase {
         // Modify known fields and rewrite
         settings.engineIdleSeconds = 600
         settings.modelsDirectory = "/tmp/custom-models"
+        settings.sourceCacheDirectory = "/tmp/hf-cache"
         settings.queuePaused = true
         settings.projectWorkspaces["proj-1"] = "Gallery"
         settings.projectWorkspaces["proj-2"] = "Light Table"
@@ -108,6 +111,7 @@ final class PathsAndSettingsTests: XCTestCase {
         let reloaded = try Settings.load(from: url)
         XCTAssertEqual(reloaded.engineIdleSeconds, 600)
         XCTAssertEqual(reloaded.modelsDirectory, "/tmp/custom-models")
+        XCTAssertEqual(reloaded.sourceCacheDirectory, "/tmp/hf-cache")
         XCTAssertTrue(reloaded.queuePaused)
         XCTAssertEqual(reloaded.projectWorkspaces, ["proj-1": "Gallery", "proj-2": "Light Table"])
         XCTAssertEqual(reloaded.unknownFields["futureFlag"], .bool(true))

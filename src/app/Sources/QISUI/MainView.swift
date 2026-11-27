@@ -153,6 +153,11 @@ public struct MainView: View {
 
                 StatusBarView(app: app)
             }
+
+            if let sheetModel = app.installSheetModel {
+                InstallModelSheet(app: app, model: sheetModel)
+                    .zIndex(50)
+            }
         }
         .background(Theme.bg)
         .background(WindowConfigurator())
@@ -197,6 +202,24 @@ public struct MainView: View {
             }
         } message: { item in
             Text("Delete this \(item.width)×\(item.height) image (seed \(item.storedImage.seed))? This cannot be undone.")
+        }
+        .alert(
+            "Remove model?",
+            isPresented: Binding(
+                get: { app.modelPendingRemove != nil },
+                set: { if !$0 { app.modelPendingRemove = nil } }
+            ),
+            presenting: app.modelPendingRemove
+        ) { item in
+            Button("Remove", role: .destructive) {
+                app.performRemoveModel(item)
+            }
+            Button("Cancel", role: .cancel) {
+                app.modelPendingRemove = nil
+            }
+        } message: { item in
+            let freed = InstallModelSheet.formatGB(item.bytes)
+            Text("Remove \(item.model.label) (\(item.bits) bits)? This will free \(freed) on disk. You can install it again later.")
         }
     }
 }

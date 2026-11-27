@@ -413,18 +413,14 @@ public final class GenerationQueue: @unchecked Sendable {
             return
         }
 
-        // 2. Verify weights on disk (never auto-download)
+        // 2. Verify converted weights on disk (never auto-download)
         let settings = loadSettings()
         let resolvedWeights = WeightsResolver.resolve(model: model, settings: settings)
-        guard resolvedWeights.allFilesPresent, let weightPaths = resolvedWeights.weightPaths else {
-            let missingList = resolvedWeights.missingFiles.map(\.relativePath)
-            let detail = missingList.isEmpty
-                ? "snapshot directory missing"
-                : missingList.joined(separator: ", ")
+        guard resolvedWeights.isInstalled, let weightPaths = resolvedWeights.weightPaths else {
             finish(
                 id: runningJob.id,
                 status: .failed,
-                error: "code: weights — Missing weight files for \(model.label): \(detail)"
+                error: "code: weights — Converted model not installed for \(model.label)"
             )
             return
         }
@@ -483,6 +479,24 @@ public final class GenerationQueue: @unchecked Sendable {
                 height: runningJob.height,
                 minArea: runningJob.params.minArea
             )
+        case .qwen21:
+            genParams = GenerationParameters(
+                requestID: runningJob.id,
+                prompt: runningJob.prompt,
+                negativePrompt: runningJob.negativePrompt,
+                guidance: runningJob.params.guidance,
+                width: runningJob.width,
+                height: runningJob.height,
+                steps: runningJob.steps
+            )
+        case .flux3:
+            genParams = GenerationParameters(
+                requestID: runningJob.id,
+                prompt: runningJob.prompt,
+                width: runningJob.width,
+                height: runningJob.height,
+                steps: runningJob.steps
+            )
         default:
             genParams = GenerationParameters(
                 requestID: runningJob.id,
@@ -526,9 +540,11 @@ public final class GenerationQueue: @unchecked Sendable {
             defaultSteps: runningJob.steps
         )
 
-        // 6. Execute via EngineHost
+        // 6. Execute via EngineHost (coordinated with ModelInstaller conversion via GPU slot)
+        await engine.acquireGPUSlot()
         let outcome: EngineGenerateOutcome
         do {
+            defer { engine.releaseGPUSlot() }
             outcome = try await engine.generate(request) { [weak self] event in
                 guard let self else { return }
                 self.handleEngineEvent(event, job: runningJob, tracker: tracker)
@@ -589,7 +605,7 @@ public final class GenerationQueue: @unchecked Sendable {
                 notifyGeneration(refreshed)
             }
 
-        case .ready, .done, .cancelled, .error, .unloaded:
+        case .ready, .done, .convertProgress, .converted, .cancelled, .error, .unloaded:
             break
         }
     }

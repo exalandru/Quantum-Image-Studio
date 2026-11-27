@@ -33,6 +33,7 @@ app: engine
 	  fi
 	cp Info.plist "$(APP)/Contents/Info.plist"
 	cp "$(ROOT)/assets/icons/icon.icns" "$(APP)/Contents/Resources/AppIcon.icns"
+	cp Sources/QISCore/Resources/footprints.json "$(APP)/Contents/Resources/footprints.json"
 	codesign --force --deep -s - "$(APP)"
 	@echo "built $(APP)"
 

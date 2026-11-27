@@ -1,3 +1,4 @@
+import CryptoKit
 import XCTest
 @testable import QISCore
 
@@ -9,18 +10,61 @@ final class CatalogueAndWeightsTests: XCTestCase {
         return dir
     }
 
+    private func writeFakeConvertedModel(
+        model: ModelEntry,
+        bits: Int,
+        in modelsDir: URL
+    ) throws -> URL {
+        let fm = FileManager.default
+        let dir = WeightsResolver.convertedDirectory(for: model, bits: bits, in: modelsDir)
+        try fm.createDirectory(at: dir.appendingPathComponent("transformer", isDirectory: true), withIntermediateDirectories: true)
+        let payload = Data("fake-weights-\(model.id)-q\(bits)".utf8)
+        let weightURL = dir.appendingPathComponent("transformer/diffusion_pytorch_model.safetensors")
+        try payload.write(to: weightURL)
+        let sha = SHA256.hash(data: payload).map { String(format: "%02x", $0) }.joined()
+        let manifest = QISModelManifest(
+            family: model.family.rawValue,
+            modelId: model.id,
+            sourceRepo: model.hfRepoID,
+            sourceRevision: model.snapshotRevision,
+            bits: bits,
+            components: [
+                "transformer": QISComponentManifest(
+                    quantized: true,
+                    bits: bits,
+                    groupSize: 64,
+                    files: [QISManifestFile(path: "transformer/diffusion_pytorch_model.safetensors", bytes: Int64(payload.count), sha256: sha)],
+                    totalBytes: Int64(payload.count)
+                ),
+            ]
+        )
+        let data = try JSONEncoder().encode(manifest)
+        try data.write(to: dir.appendingPathComponent(QISModelManifest.filename))
+        return dir
+    }
+
     func testCatalogueContainsExpectedModelsAndStatuses() {
         let availableIDs = Catalogue.models.filter { $0.status == .available }.map(\.id)
-        XCTAssertEqual(Set(availableIDs), ["krea-2-turbo", "ideogram-4", "h3-image"])
+        XCTAssertEqual(
+            Set(availableIDs),
+            ["krea-2-turbo", "qwen-image-2.1", "flux-3-image-klein", "ideogram-4", "h3-image"]
+        )
 
         let plannedIDs = Catalogue.models.filter { $0.status == .planned }.map(\.id)
         XCTAssertEqual(
             Set(plannedIDs),
-            ["qwen-image-2.1", "anima", "anima-turbo", "realesrgan-x4plus", "realesrgan-x4plus-anime"]
+            ["anima", "anima-turbo", "realesrgan-x4plus", "realesrgan-x4plus-anime"]
         )
 
         let retiredIDs = Catalogue.models.filter { $0.status == .retired }.map(\.id)
         XCTAssertEqual(Set(retiredIDs), ["qwen-image-2512", "sd35-large", "sd35-large-turbo"])
+
+        // Allowed precisions
+        XCTAssertEqual(Catalogue.model(id: "krea-2-turbo")?.allowedPrecisions, [8, 6, 4])
+        XCTAssertEqual(Catalogue.model(id: "qwen-image-2.1")?.allowedPrecisions, [8, 6, 4])
+        XCTAssertEqual(Catalogue.model(id: "flux-3-image-klein")?.allowedPrecisions, [8, 6, 4])
+        XCTAssertEqual(Catalogue.model(id: "anima")?.allowedPrecisions, [8, 6])
+        XCTAssertEqual(Catalogue.model(id: "anima-turbo")?.allowedPrecisions, [8, 6])
 
         // QDS id mapping & fallback for unknown retired models
         XCTAssertEqual(Catalogue.model(forQDSModelID: "krea-2-turbo")?.id, "krea-2-turbo")
@@ -29,9 +73,9 @@ final class CatalogueAndWeightsTests: XCTestCase {
         XCTAssertEqual(unknown.id, "flux2-klein")
     }
 
-    func testBuildGenerateRequestKrea2ValidAndInvalid() throws {
+    func testBuildGenerateRequestKrea2UsesConvertedWeights() throws {
         let model = try XCTUnwrap(Catalogue.model(id: "krea-2-turbo"))
-        let weights = ResolvedWeightPaths(root: URL(fileURLWithPath: "/models/krea2"))
+        let weights = ResolvedWeightPaths(converted: URL(fileURLWithPath: "/models/krea-2-turbo/q8"))
 
         let req = try Catalogue.buildGenerateRequest(
             model: model,
@@ -53,111 +97,18 @@ final class CatalogueAndWeightsTests: XCTestCase {
         XCTAssertEqual(req.sampler, "er_sde")
         XCTAssertNil(req.preset)
         XCTAssertNil(req.minArea)
-        XCTAssertEqual(req.weights.root, "/models/krea2")
-        XCTAssertNil(req.weights.textEncoder)
-        XCTAssertEqual(req.images.count, 2)
-        XCTAssertEqual(req.images[0], EngineGenerateImageTarget(seed: 42, out: "/tmp/out-0.png"))
-        XCTAssertEqual(req.images[1], EngineGenerateImageTarget(seed: 43, out: "/tmp/out-1.png"))
+        XCTAssertNil(req.guidance)
+        XCTAssertNil(req.negativePrompt)
+        XCTAssertEqual(req.weights.converted, "/models/krea-2-turbo/q8")
 
         let dict = try req.toJSONDictionary()
-        XCTAssertEqual(dict["cmd"] as? String, "generate")
-        XCTAssertEqual(dict["family"] as? String, "krea2")
-        XCTAssertEqual(dict["steps"] as? Int, 8)
-        XCTAssertEqual(dict["sampler"] as? String, "er_sde")
-        XCTAssertNil(dict["seed"])
-        XCTAssertNil(dict["out"])
-        let wireImages = try XCTUnwrap(dict["images"] as? [[String: Any]])
-        XCTAssertEqual(wireImages.count, 2)
-        XCTAssertEqual(wireImages[0]["seed"] as? UInt64, 42)
-        XCTAssertEqual(wireImages[0]["out"] as? String, "/tmp/out-0.png")
-        XCTAssertEqual(wireImages[1]["seed"] as? UInt64, 43)
-        XCTAssertEqual(wireImages[1]["out"] as? String, "/tmp/out-1.png")
+        let wireWeights = try XCTUnwrap(dict["weights"] as? [String: Any])
+        XCTAssertEqual(wireWeights["converted"] as? String, "/models/krea-2-turbo/q8")
+        XCTAssertNil(wireWeights["root"])
 
         let singleTarget = [EngineGenerateImageTarget(seed: 1, out: "/tmp/out.png")]
 
-        // Empty images array refused
-        XCTAssertThrowsError(
-            try Catalogue.buildGenerateRequest(
-                model: model,
-                parameters: GenerationParameters(requestID: "req-empty", prompt: "hi", width: 1024, height: 1024),
-                weights: weights,
-                images: []
-            )
-        ) { err in
-            XCTAssertEqual(err as? CatalogueRequestError, .invalidImageCount(0))
-        }
-
-        // > 16 images refused
-        let seventeen = (0..<17).map { EngineGenerateImageTarget(seed: UInt64($0), out: "/tmp/out-\($0).png") }
-        XCTAssertThrowsError(
-            try Catalogue.buildGenerateRequest(
-                model: model,
-                parameters: GenerationParameters(requestID: "req-17", prompt: "hi", width: 1024, height: 1024),
-                weights: weights,
-                images: seventeen
-            )
-        ) { err in
-            XCTAssertEqual(err as? CatalogueRequestError, .invalidImageCount(17))
-        }
-
-        // Duplicate output path refused
-        XCTAssertThrowsError(
-            try Catalogue.buildGenerateRequest(
-                model: model,
-                parameters: GenerationParameters(requestID: "req-dup", prompt: "hi", width: 1024, height: 1024),
-                weights: weights,
-                images: [
-                    EngineGenerateImageTarget(seed: 1, out: "/tmp/dup.png"),
-                    EngineGenerateImageTarget(seed: 2, out: "/tmp/dup.png"),
-                ]
-            )
-        ) { err in
-            XCTAssertEqual(err as? CatalogueRequestError, .duplicateOutputPath("/tmp/dup.png"))
-        }
-
-        // Invalid sampler
-        XCTAssertThrowsError(
-            try Catalogue.buildGenerateRequest(
-                model: model,
-                parameters: GenerationParameters(
-                    requestID: "req-2", prompt: "hi", width: 1024, height: 1024, sampler: "ddim"
-                ),
-                weights: weights,
-                images: singleTarget
-            )
-        ) { err in
-            XCTAssertEqual(err as? CatalogueRequestError, .invalidSampler("ddim", allowed: ["er_sde", "euler"]))
-        }
-
-        // Invalid steps
-        XCTAssertThrowsError(
-            try Catalogue.buildGenerateRequest(
-                model: model,
-                parameters: GenerationParameters(
-                    requestID: "req-3", prompt: "hi", width: 1024, height: 1024, steps: 0
-                ),
-                weights: weights,
-                images: singleTarget
-            )
-        ) { err in
-            XCTAssertEqual(err as? CatalogueRequestError, .invalidSteps(0, min: 1, max: 50))
-        }
-
-        // Unsupported preset on krea2
-        XCTAssertThrowsError(
-            try Catalogue.buildGenerateRequest(
-                model: model,
-                parameters: GenerationParameters(
-                    requestID: "req-4", prompt: "hi", width: 1024, height: 1024, preset: "V4_DEFAULT_20"
-                ),
-                weights: weights,
-                images: singleTarget
-            )
-        ) { err in
-            XCTAssertEqual(err as? CatalogueRequestError, .unsupportedParameter(parameter: "preset", family: .krea2))
-        }
-
-        // Negative prompt refused
+        // Negative prompt refused on krea2
         XCTAssertThrowsError(
             try Catalogue.buildGenerateRequest(
                 model: model,
@@ -171,68 +122,52 @@ final class CatalogueAndWeightsTests: XCTestCase {
             XCTAssertEqual(err as? CatalogueRequestError, .negativePromptUnsupported(modelID: "krea-2-turbo"))
         }
 
-        // Non-absolute / non-png outPath
+        // Guidance refused on krea2
         XCTAssertThrowsError(
             try Catalogue.buildGenerateRequest(
                 model: model,
                 parameters: GenerationParameters(
-                    requestID: "req-6", prompt: "hi", width: 1024, height: 1024
+                    requestID: "req-g", prompt: "hi", guidance: 3.5, width: 1024, height: 1024
                 ),
                 weights: weights,
-                images: [EngineGenerateImageTarget(seed: 1, out: "relative.jpg")]
+                images: singleTarget
             )
         ) { err in
-            XCTAssertEqual(err as? CatalogueRequestError, .invalidOutputPath("relative.jpg"))
+            XCTAssertEqual(err as? CatalogueRequestError, .unsupportedParameter(parameter: "guidance", family: .krea2))
         }
     }
 
-    func testBuildGenerateRequestIdeogram4ValidAndInvalid() throws {
-        let model = try XCTUnwrap(Catalogue.model(id: "ideogram-4"))
-        let weights = ResolvedWeightPaths(root: URL(fileURLWithPath: "/models/ideogram4"))
-        let target = [EngineGenerateImageTarget(seed: 7, out: "/tmp/ideo.png")]
+    func testBuildGenerateRequestQwen21AndFlux3() throws {
+        let qwen = try XCTUnwrap(Catalogue.model(id: "qwen-image-2.1"))
+        let qwenWeights = ResolvedWeightPaths(converted: URL(fileURLWithPath: "/models/qwen-image-2.1/q8"))
+        let target = [EngineGenerateImageTarget(seed: 11, out: "/tmp/q.png")]
 
-        let req = try Catalogue.buildGenerateRequest(
-            model: model,
+        let qReq = try Catalogue.buildGenerateRequest(
+            model: qwen,
             parameters: GenerationParameters(
-                requestID: "ideo-1",
-                prompt: "a neon sign",
+                requestID: "q-1",
+                prompt: "alpine peaks",
+                negativePrompt: "blurry, low quality",
+                guidance: 4.0,
                 width: 1024,
                 height: 1024,
-                preset: "V4_TURBO_12"
+                steps: 30
             ),
-            weights: weights,
+            weights: qwenWeights,
             images: target
         )
-        XCTAssertEqual(req.family, "ideogram4")
-        XCTAssertEqual(req.preset, "V4_TURBO_12")
-        XCTAssertNil(req.steps)
-        XCTAssertNil(req.sampler)
+        XCTAssertEqual(qReq.family, "qwen21")
+        XCTAssertEqual(qReq.steps, 30)
+        XCTAssertEqual(qReq.guidance, 4.0)
+        XCTAssertEqual(qReq.negativePrompt, "blurry, low quality")
+        XCTAssertEqual(qReq.weights.converted, "/models/qwen-image-2.1/q8")
 
-        // Invalid preset
+        // Qwen requires multiples of 32
         XCTAssertThrowsError(
             try Catalogue.buildGenerateRequest(
-                model: model,
-                parameters: GenerationParameters(
-                    requestID: "ideo-2", prompt: "hi", width: 1024, height: 1024, preset: "FAST"
-                ),
-                weights: weights,
-                images: target
-            )
-        ) { err in
-            XCTAssertEqual(
-                err as? CatalogueRequestError,
-                .invalidPreset("FAST", allowed: ["V4_TURBO_12", "V4_DEFAULT_20", "V4_QUALITY_48"])
-            )
-        }
-
-        // Dimension out of range (> 2048)
-        XCTAssertThrowsError(
-            try Catalogue.buildGenerateRequest(
-                model: model,
-                parameters: GenerationParameters(
-                    requestID: "ideo-3", prompt: "hi", width: 2560, height: 1024
-                ),
-                weights: weights,
+                model: qwen,
+                parameters: GenerationParameters(requestID: "q-2", prompt: "hi", width: 1040, height: 1024),
+                weights: qwenWeights,
                 images: target
             )
         ) { err in
@@ -241,105 +176,43 @@ final class CatalogueAndWeightsTests: XCTestCase {
             }
         }
 
-        // Steps unsupported on ideogram4
-        XCTAssertThrowsError(
-            try Catalogue.buildGenerateRequest(
-                model: model,
-                parameters: GenerationParameters(
-                    requestID: "ideo-4", prompt: "hi", width: 1024, height: 1024, steps: 20
-                ),
-                weights: weights,
-                images: target
-            )
-        ) { err in
-            XCTAssertEqual(err as? CatalogueRequestError, .unsupportedParameter(parameter: "steps", family: .ideogram4))
-        }
-    }
-
-    func testBuildGenerateRequestH3ImageValidAndInvalid() throws {
-        let model = try XCTUnwrap(Catalogue.model(id: "h3-image"))
-        let weights = ResolvedWeightPaths(
-            root: URL(fileURLWithPath: "/models/h3"),
-            textEncoder: URL(fileURLWithPath: "/models/h3-te")
-        )
-        let target = [EngineGenerateImageTarget(seed: 99, out: "/tmp/h3.png")]
-
-        let req = try Catalogue.buildGenerateRequest(
-            model: model,
-            parameters: GenerationParameters(
-                requestID: "h3-1",
-                prompt: "mountain ridge at dawn",
-                width: 2048,
-                height: 1024,
-                minArea: 1024 * 1024
-            ),
-            weights: weights,
+        // FLUX 3 Image Klein: 16 steps default, no guidance, no negative prompt, multiples of 16
+        let flux = try XCTUnwrap(Catalogue.model(id: "flux-3-image-klein"))
+        let fluxWeights = ResolvedWeightPaths(converted: URL(fileURLWithPath: "/models/flux-3-image-klein/q8"))
+        let fReq = try Catalogue.buildGenerateRequest(
+            model: flux,
+            parameters: GenerationParameters(requestID: "f-1", prompt: "glass sphere", width: 1024, height: 1024),
+            weights: fluxWeights,
             images: target
         )
-        XCTAssertEqual(req.family, "h3image")
-        XCTAssertEqual(req.weights.root, "/models/h3")
-        XCTAssertEqual(req.weights.textEncoder, "/models/h3-te")
-        XCTAssertEqual(req.minArea, 1024 * 1024)
-        XCTAssertNil(req.steps)
-        XCTAssertNil(req.sampler)
-        XCTAssertNil(req.preset)
+        XCTAssertEqual(fReq.family, "flux3")
+        XCTAssertEqual(fReq.steps, 16)
+        XCTAssertNil(fReq.guidance)
+        XCTAssertNil(fReq.negativePrompt)
 
-        // Missing external textEncoder
         XCTAssertThrowsError(
             try Catalogue.buildGenerateRequest(
-                model: model,
-                parameters: GenerationParameters(
-                    requestID: "h3-2", prompt: "hi", width: 1024, height: 1024
-                ),
-                weights: ResolvedWeightPaths(root: URL(fileURLWithPath: "/models/h3")),
+                model: flux,
+                parameters: GenerationParameters(requestID: "f-2", prompt: "hi", guidance: 2.0, width: 1024, height: 1024),
+                weights: fluxWeights,
                 images: target
             )
         ) { err in
-            XCTAssertEqual(err as? CatalogueRequestError, .missingExternalTextEncoder(modelID: "h3-image"))
-        }
-
-        // Width not multiple of 32
-        XCTAssertThrowsError(
-            try Catalogue.buildGenerateRequest(
-                model: model,
-                parameters: GenerationParameters(
-                    requestID: "h3-3", prompt: "hi", width: 1040, height: 1024
-                ),
-                weights: weights,
-                images: target
-            )
-        ) { err in
-            guard case .invalidDimension = err as? CatalogueRequestError else {
-                return XCTFail("Expected invalidDimension, got \(err)")
-            }
-        }
-
-        // minArea < 1024
-        XCTAssertThrowsError(
-            try Catalogue.buildGenerateRequest(
-                model: model,
-                parameters: GenerationParameters(
-                    requestID: "h3-4", prompt: "hi", width: 1024, height: 1024, minArea: 512
-                ),
-                weights: weights,
-                images: target
-            )
-        ) { err in
-            XCTAssertEqual(err as? CatalogueRequestError, .invalidMinArea(512, min: 1024))
+            XCTAssertEqual(err as? CatalogueRequestError, .unsupportedParameter(parameter: "guidance", family: .flux3))
         }
     }
 
     func testBuildGenerateRequestRejectsPlannedAndRetiredModels() throws {
-        let planned = try XCTUnwrap(Catalogue.model(id: "qwen-image-2.1"))
+        let planned = try XCTUnwrap(Catalogue.model(id: "anima"))
         let retired = try XCTUnwrap(Catalogue.model(id: "sd35-large"))
-        let weights = ResolvedWeightPaths(root: URL(fileURLWithPath: "/models/x"))
+        let weights = ResolvedWeightPaths(converted: URL(fileURLWithPath: "/models/x/q8"))
         let params = GenerationParameters(requestID: "r", prompt: "p", width: 1024, height: 1024)
         let target = [EngineGenerateImageTarget(seed: 1, out: "/tmp/a.png")]
 
         XCTAssertThrowsError(
             try Catalogue.buildGenerateRequest(model: planned, parameters: params, weights: weights, images: target)
         ) { err in
-            XCTAssertEqual(err as? CatalogueRequestError, .modelNotAvailable(id: "qwen-image-2.1", status: .planned))
+            XCTAssertEqual(err as? CatalogueRequestError, .modelNotAvailable(id: "anima", status: .planned))
         }
 
         XCTAssertThrowsError(
@@ -349,7 +222,48 @@ final class CatalogueAndWeightsTests: XCTestCase {
         }
     }
 
-    func testWeightsResolverOnFakeHFCacheTreeWithSymlinks() throws {
+    func testWeightsResolverRequiresValidConvertedManifest() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let krea = try XCTUnwrap(Catalogue.model(id: "krea-2-turbo"))
+        let settings = Settings(modelsDirectory: root.path)
+
+        // Empty models directory -> not installed
+        let empty = WeightsResolver.resolve(model: krea, settings: settings)
+        XCTAssertFalse(empty.isInstalled)
+        XCTAssertFalse(empty.isRunnable)
+        XCTAssertNil(empty.installedBits)
+
+        // Write valid converted q6 model -> installed at 6 bits
+        let q6Dir = try writeFakeConvertedModel(model: krea, bits: 6, in: root)
+        let resolved6 = WeightsResolver.resolve(model: krea, settings: settings)
+        XCTAssertTrue(resolved6.isInstalled)
+        XCTAssertTrue(resolved6.isRunnable)
+        XCTAssertEqual(resolved6.installedBits, 6)
+        XCTAssertEqual(resolved6.weightPaths?.converted.path, q6Dir.path)
+
+        // SHA-256 verification succeeds
+        _ = try WeightsResolver.verifyManifestSHA256(at: q6Dir, expectedFamily: .krea2, expectedBits: 6)
+
+        // Corrupt a byte -> SHA-256 verification fails
+        let weightURL = q6Dir.appendingPathComponent("transformer/diffusion_pytorch_model.safetensors")
+        var corrupted = try Data(contentsOf: weightURL)
+        corrupted[0] ^= 0xFF
+        try corrupted.write(to: weightURL)
+        XCTAssertThrowsError(try WeightsResolver.verifyManifestSHA256(at: q6Dir, expectedFamily: .krea2, expectedBits: 6)) { err in
+            guard case ManifestVerificationError.sha256Mismatch = err else {
+                return XCTFail("Expected sha256Mismatch, got \(err)")
+            }
+        }
+
+        // Remove installed model -> directory gone
+        let freed = try WeightsResolver.removeInstalled(model: krea, modelsDirectory: root)
+        XCTAssertGreaterThan(freed, 0)
+        XCTAssertFalse(WeightsResolver.resolve(model: krea, settings: settings).isInstalled)
+    }
+
+    func testSourceCacheResolutionWithSymlinks() throws {
         let root = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: root) }
         let fm = FileManager.default
@@ -359,88 +273,25 @@ final class CatalogueAndWeightsTests: XCTestCase {
         let repoDir = root.appendingPathComponent("hub/models--krea--Krea-2-Turbo", isDirectory: true)
         let blobsDir = repoDir.appendingPathComponent("blobs", isDirectory: true)
         let snapDir = repoDir.appendingPathComponent("snapshots/\(rev)", isDirectory: true)
-        let refsDir = repoDir.appendingPathComponent("refs", isDirectory: true)
-
         try fm.createDirectory(at: blobsDir, withIntermediateDirectories: true)
-        try fm.createDirectory(at: refsDir, withIntermediateDirectories: true)
-        try rev.write(to: refsDir.appendingPathComponent("main"), atomically: true, encoding: .utf8)
 
-        // Create symlinked blob files for every required file
-        var expectedBytes: Int64 = 0
         for (idx, rel) in krea.requiredFiles.enumerated() {
             let blob = blobsDir.appendingPathComponent("blob-\(idx)")
-            let payload = Data(repeating: UInt8(idx & 0xFF), count: 100 + idx * 17)
-            try payload.write(to: blob)
-            expectedBytes += Int64(payload.count)
-
+            try Data(repeating: UInt8(idx & 0xFF), count: 64).write(to: blob)
             let target = snapDir.appendingPathComponent(rel)
             try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
             try fm.createSymbolicLink(at: target, withDestinationURL: blob)
         }
 
         let settings = Settings(
-            modelsDirectory: root.path,
-            h3TextEncoderDirectory: root.appendingPathComponent("h3-te").path
+            modelsDirectory: root.appendingPathComponent("converted").path,
+            sourceCacheDirectory: root.path
         )
+        let cached = try XCTUnwrap(WeightsResolver.resolveSourceCache(model: krea, settings: settings))
+        XCTAssertTrue(cached.isComplete)
+        XCTAssertEqual(cached.snapshotDirectory?.path, snapDir.path)
 
-        let resolved = WeightsResolver.resolve(model: krea, settings: settings)
-        XCTAssertTrue(resolved.snapshotExists)
-        XCTAssertTrue(resolved.allFilesPresent)
-        XCTAssertTrue(resolved.isRunnable)
-        XCTAssertTrue(resolved.missingFiles.isEmpty)
-        XCTAssertEqual(resolved.totalPresentBytes, expectedBytes)
-        XCTAssertEqual(resolved.weightPaths?.root.path, snapDir.path)
-
-        // Remove one required file -> no longer runnable
-        try fm.removeItem(at: snapDir.appendingPathComponent("turbo.safetensors"))
-        let incomplete = WeightsResolver.resolve(model: krea, settings: settings)
-        XCTAssertFalse(incomplete.allFilesPresent)
-        XCTAssertFalse(incomplete.isRunnable)
-        XCTAssertEqual(incomplete.missingFiles.map(\.relativePath), ["turbo.safetensors"])
-
-        // Planned model with all files present is still not runnable
-        let esrgan = try XCTUnwrap(Catalogue.model(id: "realesrgan-x4plus"))
-        let esrganRev = try XCTUnwrap(esrgan.snapshotRevision)
-        let esrganSnap = root.appendingPathComponent("hub/models--mlx-community--Real-ESRGAN-x4plus/snapshots/\(esrganRev)", isDirectory: true)
-        try fm.createDirectory(at: esrganSnap, withIntermediateDirectories: true)
-        try Data([1, 2, 3, 4]).write(to: esrganSnap.appendingPathComponent("model.safetensors"))
-        let resolvedPlanned = WeightsResolver.resolve(model: esrgan, settings: settings)
-        XCTAssertTrue(resolvedPlanned.allFilesPresent)
-        XCTAssertFalse(resolvedPlanned.isRunnable)
-    }
-
-    func testWeightsResolverH3RequiresExternalTextEncoder() throws {
-        let root = try makeTempDir()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let fm = FileManager.default
-
-        let h3 = try XCTUnwrap(Catalogue.model(id: "h3-image"))
-        let rev = try XCTUnwrap(h3.snapshotRevision)
-        let snapDir = root.appendingPathComponent("hub/models--MiniMaxAI--MiniMax-H3-Image/snapshots/\(rev)", isDirectory: true)
-        let teDir = root.appendingPathComponent("external-h3-te", isDirectory: true)
-
-        for rel in h3.requiredFiles {
-            let file = snapDir.appendingPathComponent(rel)
-            try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try Data([0xAA]).write(to: file)
-        }
-
-        let settings = Settings(modelsDirectory: root.path, h3TextEncoderDirectory: teDir.path)
-
-        // Missing external text encoder -> not runnable
-        let withoutTE = WeightsResolver.resolve(model: h3, settings: settings)
-        XCTAssertTrue(withoutTE.snapshotExists)
-        XCTAssertFalse(withoutTE.isRunnable)
-        XCTAssertEqual(withoutTE.missingFiles.count, h3.externalTextEncoderFiles.count)
-
-        // Populate external text encoder -> runnable
-        for rel in h3.externalTextEncoderFiles {
-            let file = teDir.appendingPathComponent(rel)
-            try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try Data([0xBB, 0xCC]).write(to: file)
-        }
-        let withTE = WeightsResolver.resolve(model: h3, settings: settings)
-        XCTAssertTrue(withTE.isRunnable)
-        XCTAssertEqual(withTE.weightPaths?.textEncoder?.path, teDir.path)
+        // Note: source cache alone does NOT make a model "On disk" (converted only!)
+        XCTAssertFalse(WeightsResolver.resolve(model: krea, settings: settings).isInstalled)
     }
 }

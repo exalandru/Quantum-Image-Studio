@@ -1,4 +1,141 @@
+import CryptoKit
 import Foundation
+
+// MARK: - QIS Converted Model Manifest (MODEL-FORMAT.md v1)
+
+public struct QISManifestFile: Codable, Equatable, Sendable {
+    public var path: String
+    public var bytes: Int64
+    public var sha256: String
+
+    public init(path: String, bytes: Int64, sha256: String) {
+        self.path = path
+        self.bytes = bytes
+        self.sha256 = sha256
+    }
+}
+
+public struct QISComponentManifest: Codable, Equatable, Sendable {
+    public var quantized: Bool
+    public var bits: Int?
+    public var groupSize: Int?
+    public var files: [QISManifestFile]
+    public var totalBytes: Int64
+
+    public init(
+        quantized: Bool,
+        bits: Int? = nil,
+        groupSize: Int? = nil,
+        files: [QISManifestFile],
+        totalBytes: Int64
+    ) {
+        self.quantized = quantized
+        self.bits = bits
+        self.groupSize = groupSize
+        self.files = files
+        self.totalBytes = totalBytes
+    }
+}
+
+public struct QISModelManifest: Codable, Equatable, Sendable {
+    public static let filename = "qis-model.json"
+    public static let currentFormatVersion = 1
+
+    public var formatVersion: Int
+    public var family: String
+    public var modelId: String?
+    public var sourceRepo: String?
+    public var sourceRevision: String?
+    public var bits: Int
+    public var groupSize: Int
+    public var predicateVersion: Int
+    public var components: [String: QISComponentManifest]
+
+    public var totalBytes: Int64 {
+        components.values.reduce(0) { $0 + $1.totalBytes }
+    }
+
+    public init(
+        formatVersion: Int = QISModelManifest.currentFormatVersion,
+        family: String,
+        modelId: String? = nil,
+        sourceRepo: String? = nil,
+        sourceRevision: String? = nil,
+        bits: Int,
+        groupSize: Int = 64,
+        predicateVersion: Int = 1,
+        components: [String: QISComponentManifest]
+    ) {
+        self.formatVersion = formatVersion
+        self.family = family
+        self.modelId = modelId
+        self.sourceRepo = sourceRepo
+        self.sourceRevision = sourceRevision
+        self.bits = bits
+        self.groupSize = groupSize
+        self.predicateVersion = predicateVersion
+        self.components = components
+    }
+
+    public static func load(from directory: URL) throws -> QISModelManifest {
+        let url = directory.appendingPathComponent(Self.filename, isDirectory: false)
+        let data = try Data(contentsOf: url)
+        return try JSONDecoder().decode(QISModelManifest.self, from: data)
+    }
+}
+
+public enum ManifestVerificationError: Error, LocalizedError, Equatable {
+    case missingManifest(URL)
+    case invalidFormatVersion(Int)
+    case familyMismatch(expected: String, actual: String)
+    case bitsMismatch(expected: Int, actual: Int)
+    case missingFile(String)
+    case sizeMismatch(path: String, expected: Int64, actual: Int64)
+    case sha256Mismatch(path: String, expected: String, actual: String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .missingManifest(let url):
+            return "Missing qis-model.json at \(url.path)"
+        case .invalidFormatVersion(let v):
+            return "Unsupported converted model formatVersion \(v)"
+        case .familyMismatch(let expected, let actual):
+            return "Converted model family mismatch: expected \(expected), got \(actual)"
+        case .bitsMismatch(let expected, let actual):
+            return "Converted model bits mismatch: expected \(expected), got \(actual)"
+        case .missingFile(let rel):
+            return "Missing converted file '\(rel)'"
+        case .sizeMismatch(let path, let expected, let actual):
+            return "Size mismatch for '\(path)': expected \(expected) bytes, got \(actual)"
+        case .sha256Mismatch(let path, let expected, let actual):
+            return "SHA-256 mismatch for '\(path)': expected \(expected), got \(actual)"
+        }
+    }
+}
+
+// MARK: - Installed & Source Resolution Types
+
+public struct InstalledModelInfo: Equatable, Sendable {
+    public var modelID: String
+    public var bits: Int
+    public var directory: URL
+    public var manifest: QISModelManifest
+    public var totalBytes: Int64
+
+    public init(
+        modelID: String,
+        bits: Int,
+        directory: URL,
+        manifest: QISModelManifest,
+        totalBytes: Int64
+    ) {
+        self.modelID = modelID
+        self.bits = bits
+        self.directory = directory
+        self.manifest = manifest
+        self.totalBytes = totalBytes
+    }
+}
 
 public struct WeightFileStatus: Equatable, Sendable {
     public var relativePath: String
@@ -15,8 +152,7 @@ public struct WeightFileStatus: Equatable, Sendable {
     }
 }
 
-public struct ResolvedWeights: Equatable, Sendable {
-    public var model: ModelEntry
+public struct SourceSnapshotResolution: Equatable, Sendable {
     public var snapshotDirectory: URL?
     public var snapshotExists: Bool
     public var textEncoderDirectory: URL?
@@ -26,45 +162,243 @@ public struct ResolvedWeights: Equatable, Sendable {
         files.filter { !$0.present }
     }
 
-    public var presentFiles: [WeightFileStatus] {
-        files.filter(\.present)
-    }
-
-    public var allFilesPresent: Bool {
+    public var isComplete: Bool {
         snapshotExists && !files.isEmpty && files.allSatisfy(\.present)
     }
 
     public var totalPresentBytes: Int64 {
         files.compactMap(\.sizeBytes).reduce(0, +)
     }
+}
 
-    /// A model is runnable iff its catalogue status is `.available` and every required weight file is present.
+/// Resolution of a model's installed converted weights on disk (used by UI and GenerationQueue).
+public struct ResolvedWeights: Equatable, Sendable {
+    public var model: ModelEntry
+    public var installed: InstalledModelInfo?
+
+    public var isInstalled: Bool {
+        installed != nil
+    }
+
+    /// Backwards-compatible alias: true iff a valid converted model directory is on disk.
+    public var allFilesPresent: Bool {
+        installed != nil
+    }
+
+    /// A model is runnable iff its catalogue status is `.available` and a valid converted directory is on disk.
     public var isRunnable: Bool {
-        model.status == .available && allFilesPresent
+        model.status == .available && installed != nil
+    }
+
+    public var installedBits: Int? {
+        installed?.bits
+    }
+
+    public var totalPresentBytes: Int64 {
+        installed?.totalBytes ?? 0
     }
 
     public var weightPaths: ResolvedWeightPaths? {
-        guard let snapshotDirectory, snapshotExists else { return nil }
-        if model.requiresExternalTextEncoder {
-            guard let textEncoderDirectory else { return nil }
-            return ResolvedWeightPaths(root: snapshotDirectory, textEncoder: textEncoderDirectory)
-        }
-        return ResolvedWeightPaths(root: snapshotDirectory)
+        guard let installed else { return nil }
+        return ResolvedWeightPaths(converted: installed.directory)
+    }
+
+    public init(model: ModelEntry, installed: InstalledModelInfo?) {
+        self.model = model
+        self.installed = installed
     }
 }
 
-/// Resolves Hugging Face cache snapshots and verifies required weight files on disk (no downloading).
+// MARK: - WeightsResolver
+
+/// Resolves QIS's own converted models under `settings.modelsDirectory`, verifies `qis-model.json`
+/// manifests, and resolves optional read-only HF source snapshots under `settings.sourceCacheDirectory`.
 public enum WeightsResolver {
     /// Converts `"org/name"` to `"models--org--name"`.
     public static func hubFolderName(for hfRepoID: String) -> String {
         "models--" + hfRepoID.replacingOccurrences(of: "/", with: "--")
     }
 
+    /// Canonical converted directory path: `<modelsDirectory>/<model.id>/q<bits>`.
+    public static func convertedDirectory(for model: ModelEntry, bits: Int, in modelsDirectory: URL) -> URL {
+        modelsDirectory
+            .appendingPathComponent(model.id, isDirectory: true)
+            .appendingPathComponent("q\(bits)", isDirectory: true)
+    }
+
+    /// Resolves whether a valid converted model exists for `model` in `settings.modelsDirectory`.
     public static func resolve(model: ModelEntry, settings: Settings) -> ResolvedWeights {
+        let installed = resolveInstalled(model: model, modelsDirectory: settings.modelsDirectoryURL)
+        return ResolvedWeights(model: model, installed: installed)
+    }
+
+    /// Returns the highest-precision valid converted installation for `model` under `modelsDirectory`, or `nil`.
+    public static func resolveInstalled(model: ModelEntry, modelsDirectory: URL) -> InstalledModelInfo? {
+        let precisions = model.allowedPrecisions.isEmpty ? [8, 6, 4] : model.allowedPrecisions.sorted(by: >)
+        for bits in precisions {
+            let dir = convertedDirectory(for: model, bits: bits, in: modelsDirectory)
+            if let info = validateConvertedDirectory(dir, expectedModel: model, expectedBits: bits) {
+                return info
+            }
+        }
+        return nil
+    }
+
+    /// Lists all valid converted precision installations for `model` under `modelsDirectory`.
+    public static func listInstalledPrecisions(model: ModelEntry, modelsDirectory: URL) -> [InstalledModelInfo] {
+        let precisions = model.allowedPrecisions.isEmpty ? [8, 6, 4] : model.allowedPrecisions.sorted(by: >)
+        return precisions.compactMap { bits in
+            let dir = convertedDirectory(for: model, bits: bits, in: modelsDirectory)
+            return validateConvertedDirectory(dir, expectedModel: model, expectedBits: bits)
+        }
+    }
+
+    /// Fast structural + file-size validation of a converted model directory (used for UI status and pre-generation check).
+    public static func validateConvertedDirectory(
+        _ directory: URL,
+        expectedModel: ModelEntry,
+        expectedBits: Int? = nil
+    ) -> InstalledModelInfo? {
+        let fm = FileManager.default
+        let manifestURL = directory.appendingPathComponent(QISModelManifest.filename, isDirectory: false)
+        guard fm.fileExists(atPath: manifestURL.path),
+              let manifest = try? QISModelManifest.load(from: directory)
+        else {
+            return nil
+        }
+        guard manifest.formatVersion == QISModelManifest.currentFormatVersion,
+              manifest.family == expectedModel.family.rawValue,
+              [8, 6, 4].contains(manifest.bits),
+              !manifest.components.isEmpty
+        else {
+            return nil
+        }
+        if let expectedBits, manifest.bits != expectedBits {
+            return nil
+        }
+
+        var sumBytes: Int64 = 0
+        for comp in manifest.components.values {
+            for file in comp.files {
+                let fileURL = directory.appendingPathComponent(file.path, isDirectory: false)
+                var isDir: ObjCBool = false
+                guard fm.fileExists(atPath: fileURL.path, isDirectory: &isDir), !isDir.boolValue,
+                      let attrs = try? fm.attributesOfItem(atPath: fileURL.path),
+                      let size = (attrs[.size] as? NSNumber)?.int64Value,
+                      size == file.bytes
+                else {
+                    return nil
+                }
+                sumBytes += size
+            }
+        }
+
+        return InstalledModelInfo(
+            modelID: expectedModel.id,
+            bits: manifest.bits,
+            directory: directory,
+            manifest: manifest,
+            totalBytes: sumBytes
+        )
+    }
+
+    /// Full cryptographic SHA-256 verification of every file listed in `qis-model.json`.
+    @discardableResult
+    public static func verifyManifestSHA256(
+        at directory: URL,
+        expectedFamily: ModelFamily? = nil,
+        expectedBits: Int? = nil
+    ) throws -> QISModelManifest {
+        let fm = FileManager.default
+        let manifestURL = directory.appendingPathComponent(QISModelManifest.filename, isDirectory: false)
+        guard fm.fileExists(atPath: manifestURL.path) else {
+            throw ManifestVerificationError.missingManifest(manifestURL)
+        }
+        let manifest = try QISModelManifest.load(from: directory)
+        guard manifest.formatVersion == QISModelManifest.currentFormatVersion else {
+            throw ManifestVerificationError.invalidFormatVersion(manifest.formatVersion)
+        }
+        if let expectedFamily, manifest.family != expectedFamily.rawValue {
+            throw ManifestVerificationError.familyMismatch(expected: expectedFamily.rawValue, actual: manifest.family)
+        }
+        if let expectedBits, manifest.bits != expectedBits {
+            throw ManifestVerificationError.bitsMismatch(expected: expectedBits, actual: manifest.bits)
+        }
+
+        for comp in manifest.components.values {
+            for file in comp.files {
+                let fileURL = directory.appendingPathComponent(file.path, isDirectory: false)
+                var isDir: ObjCBool = false
+                guard fm.fileExists(atPath: fileURL.path, isDirectory: &isDir), !isDir.boolValue else {
+                    throw ManifestVerificationError.missingFile(file.path)
+                }
+                let attrs = try fm.attributesOfItem(atPath: fileURL.path)
+                let actualSize = (attrs[.size] as? NSNumber)?.int64Value ?? -1
+                guard actualSize == file.bytes else {
+                    throw ManifestVerificationError.sizeMismatch(path: file.path, expected: file.bytes, actual: actualSize)
+                }
+                let actualSHA = try WeightsDownloader.sha256OfFile(at: fileURL)
+                guard actualSHA.lowercased() == file.sha256.lowercased() else {
+                    throw ManifestVerificationError.sha256Mismatch(path: file.path, expected: file.sha256, actual: actualSHA)
+                }
+            }
+        }
+        return manifest
+    }
+
+    /// Removes all installed converted precision directories for `model` under `modelsDirectory`.
+    /// Returns the total bytes freed.
+    @discardableResult
+    public static func removeInstalled(model: ModelEntry, modelsDirectory: URL) throws -> Int64 {
+        let fm = FileManager.default
+        let modelDir = modelsDirectory.appendingPathComponent(model.id, isDirectory: true)
+        guard fm.fileExists(atPath: modelDir.path) else { return 0 }
+        let freed = directorySizeBytes(at: modelDir)
+        try fm.removeItem(at: modelDir)
+        return freed
+    }
+
+    /// Removes a specific precision directory `<modelsDirectory>/<model.id>/q<bits>`.
+    @discardableResult
+    public static func removeInstalledPrecision(model: ModelEntry, bits: Int, modelsDirectory: URL) throws -> Int64 {
+        let fm = FileManager.default
+        let dir = convertedDirectory(for: model, bits: bits, in: modelsDirectory)
+        guard fm.fileExists(atPath: dir.path) else { return 0 }
+        let freed = directorySizeBytes(at: dir)
+        try fm.removeItem(at: dir)
+        return freed
+    }
+
+    public static func directorySizeBytes(at url: URL) -> Int64 {
+        let fm = FileManager.default
+        guard let enumerator = fm.enumerator(
+            at: url,
+            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+            options: [.skipsHiddenFiles]
+        ) else { return 0 }
+        var total: Int64 = 0
+        for case let fileURL as URL in enumerator {
+            guard let vals = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  vals.isRegularFile == true,
+                  let sz = vals.fileSize
+            else { continue }
+            total += Int64(sz)
+        }
+        return total
+    }
+
+    // MARK: - Read-Only HF Source Cache Resolution
+
+    /// Checks whether a Hugging Face cache directory (such as `settings.sourceCacheDirectory` or
+    /// `<modelsDirectory>/.downloads/<model.id>`) holds a complete source snapshot for `model`.
+    public static func resolveSourceSnapshot(
+        model: ModelEntry,
+        cacheDirectory: URL,
+        h3TextEncoderDirectory: URL? = nil
+    ) -> SourceSnapshotResolution {
         let fm = FileManager.default
         guard let repoID = model.hfRepoID else {
-            return ResolvedWeights(
-                model: model,
+            return SourceSnapshotResolution(
                 snapshotDirectory: nil,
                 snapshotExists: false,
                 textEncoderDirectory: nil,
@@ -72,7 +406,7 @@ public enum WeightsResolver {
             )
         }
 
-        let repoRoot = settings.modelsDirectoryURL
+        let repoRoot = cacheDirectory
             .appendingPathComponent("hub", isDirectory: true)
             .appendingPathComponent(hubFolderName(for: repoID), isDirectory: true)
         let snapshotsRoot = repoRoot.appendingPathComponent("snapshots", isDirectory: true)
@@ -102,20 +436,67 @@ public enum WeightsResolver {
 
         var externalTEDir: URL? = nil
         if model.requiresExternalTextEncoder {
-            let teDir = settings.h3TextEncoderDirectoryURL
-            externalTEDir = teDir
-            for rel in model.externalTextEncoderFiles {
-                let url = teDir.appendingPathComponent(rel, isDirectory: false)
-                statuses.append(inspectFile(relativePath: "text_encoder/\(rel)", url: url, fm: fm))
+            // 1. Prefer explicit h3TextEncoderDirectory if present on disk.
+            var teCandidate: URL? = nil
+            if let explicit = h3TextEncoderDirectory {
+                var teIsDir: ObjCBool = false
+                if fm.fileExists(atPath: explicit.path, isDirectory: &teIsDir), teIsDir.boolValue {
+                    teCandidate = explicit
+                }
+            }
+            // 2. Fallback to externalTextEncoderRepoID inside cacheDirectory.
+            if teCandidate == nil, let teRepo = model.externalTextEncoderRepoID {
+                let teRepoRoot = cacheDirectory
+                    .appendingPathComponent("hub", isDirectory: true)
+                    .appendingPathComponent(hubFolderName(for: teRepo), isDirectory: true)
+                let teSnaps = teRepoRoot.appendingPathComponent("snapshots", isDirectory: true)
+                if let snap = resolveSnapshotDirectory(
+                    repoRoot: teRepoRoot,
+                    snapshotsRoot: teSnaps,
+                    preferredRevision: model.externalTextEncoderRevision,
+                    fm: fm
+                ) {
+                    if let prefix = model.externalTextEncoderPathPrefix, !prefix.isEmpty {
+                        teCandidate = snap.appendingPathComponent(prefix, isDirectory: true)
+                    } else {
+                        teCandidate = snap
+                    }
+                }
+            }
+            let resolvedTE = teCandidate ?? h3TextEncoderDirectory
+            externalTEDir = resolvedTE
+            if let resolvedTE {
+                for rel in model.externalTextEncoderFiles {
+                    let url = resolvedTE.appendingPathComponent(rel, isDirectory: false)
+                    statuses.append(inspectFile(relativePath: "text_encoder/\(rel)", url: url, fm: fm))
+                }
+            } else {
+                for rel in model.externalTextEncoderFiles {
+                    statuses.append(WeightFileStatus(
+                        relativePath: "text_encoder/\(rel)",
+                        url: cacheDirectory.appendingPathComponent(rel),
+                        present: false,
+                        sizeBytes: nil
+                    ))
+                }
             }
         }
 
-        return ResolvedWeights(
-            model: model,
+        return SourceSnapshotResolution(
             snapshotDirectory: snapshotDir,
             snapshotExists: snapshotExists,
             textEncoderDirectory: externalTEDir,
             files: statuses
+        )
+    }
+
+    /// Checks `settings.sourceCacheDirectory` (read-only) for a complete source snapshot.
+    public static func resolveSourceCache(model: ModelEntry, settings: Settings) -> SourceSnapshotResolution? {
+        guard let cacheDir = settings.sourceCacheDirectoryURL else { return nil }
+        return resolveSourceSnapshot(
+            model: model,
+            cacheDirectory: cacheDir,
+            h3TextEncoderDirectory: settings.h3TextEncoderDirectoryURL
         )
     }
 
@@ -127,7 +508,6 @@ public enum WeightsResolver {
     ) -> URL? {
         var isDir: ObjCBool = false
 
-        // 1. Check preferred revision from catalogue if present on disk.
         if let rev = preferredRevision, !rev.isEmpty {
             let candidate = snapshotsRoot.appendingPathComponent(rev, isDirectory: true)
             if fm.fileExists(atPath: candidate.path, isDirectory: &isDir), isDir.boolValue {
@@ -135,7 +515,6 @@ public enum WeightsResolver {
             }
         }
 
-        // 2. Check refs/main.
         let refMain = repoRoot.appendingPathComponent("refs/main", isDirectory: false)
         if let raw = try? String(contentsOf: refMain, encoding: .utf8) {
             let rev = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -147,7 +526,6 @@ public enum WeightsResolver {
             }
         }
 
-        // 3. Fallback to first existing directory under snapshots/.
         if let entries = try? fm.contentsOfDirectory(atPath: snapshotsRoot.path) {
             for name in entries.sorted() where !name.hasPrefix(".") {
                 let candidate = snapshotsRoot.appendingPathComponent(name, isDirectory: true)
@@ -157,7 +535,6 @@ public enum WeightsResolver {
             }
         }
 
-        // 4. Not on disk; return expected path if we know a revision.
         if let rev = preferredRevision, !rev.isEmpty {
             return snapshotsRoot.appendingPathComponent(rev, isDirectory: true)
         }

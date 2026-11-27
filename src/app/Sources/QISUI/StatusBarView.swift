@@ -19,37 +19,47 @@ struct StatusBarView: View {
                     .foregroundStyle(Theme.muted)
             }
 
-            // Available models with colour dots
+            // Available models with colour dots and installed precision
             ForEach(availableModels) { model in
-                let installed = app.weightsByModelID[model.id]?.allFilesPresent ?? false
+                let bits = app.installedBits(for: model)
+                let installed = bits != nil
                 HStack(spacing: Theme.s1) {
                     ModelDot(color: installed ? Theme.modelColor(for: model.family) : Theme.faint)
-                    Text(installed ? model.label : "\(model.label) · not downloaded")
+                    Text(installed ? "\(model.label) · \(bits!)b" : "\(model.label) · not installed")
                         .foregroundStyle(installed ? Theme.muted : Theme.faint)
                 }
             }
 
-            // Active weight download progress
-            if let dl = app.downloadProgress {
+            // Active model installation progress (background or foreground)
+            if let inst = app.installProgress {
                 HStack(spacing: Theme.s1) {
                     QISSpinner()
-                    Text(downloadStatusText(dl))
-                        .foregroundStyle(Theme.accent)
                     Button {
-                        app.cancelDownload()
+                        if let m = Catalogue.model(id: inst.modelID) {
+                            app.openInstallSheet(for: m)
+                        }
+                    } label: {
+                        Text(installStatusText(inst))
+                            .foregroundStyle(Theme.accent)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Show installation progress")
+
+                    Button {
+                        app.cancelInstall()
                     } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(Theme.muted)
                     }
                     .buttonStyle(.plain)
-                    .help("Cancel download")
+                    .help("Cancel installation")
                 }
             }
 
             Spacer(minLength: Theme.s2)
 
-            Text("Library \(abbreviatedPath(app.paths.root.path)) · \(app.freeDiskGB) GB free")
+            Text("Models \(abbreviatedPath(app.settings.modelsDirectory)) · \(app.freeDiskGB) GB free")
                 .foregroundStyle(Theme.muted)
         }
         .font(Theme.fontXS())
@@ -85,14 +95,28 @@ struct StatusBarView: View {
         }
     }
 
-    private func downloadStatusText(_ dl: WeightsDownloadProgress) -> String {
-        let modelLabel = Catalogue.model(id: dl.modelID)?.label ?? dl.modelID
-        let mb = Double(dl.bytesDownloaded) / 1_048_576.0
-        if let total = dl.totalBytes, total > 0 {
-            let pct = Int((Double(dl.bytesDownloaded) / Double(total) * 100.0).rounded())
-            return "Downloading \(modelLabel) (\(dl.fileIndex + 1)/\(dl.fileCount)) · \(pct)%"
+    private func installStatusText(_ inst: InstallProgress) -> String {
+        let modelLabel = Catalogue.model(id: inst.modelID)?.label ?? inst.modelID
+        let pct = Int((inst.overallFraction * 100.0).rounded())
+        switch inst.phase {
+        case .checkingDisk:
+            return "Checking disk for \(modelLabel)…"
+        case .downloading:
+            return "Downloading \(modelLabel) (\(inst.downloadFileIndex + 1)/\(max(1, inst.downloadFileCount))) · \(pct)%"
+        case .waitingForGPU:
+            return "Waiting for GPU to convert \(modelLabel)…"
+        case .converting:
+            if let comp = inst.convertComponent, inst.convertTensors > 0 {
+                return "Converting \(modelLabel) (\(inst.bits)b) · \(comp.replacingOccurrences(of: "_", with: " ")) \(inst.convertTensor)/\(inst.convertTensors)"
+            }
+            return "Converting \(modelLabel) (\(inst.bits)b) · \(pct)%"
+        case .verifying:
+            return "Verifying \(modelLabel)…"
+        case .cleaningUp:
+            return "Cleaning up \(modelLabel)…"
+        case .completed, .cancelled, .failed:
+            return modelLabel
         }
-        return String(format: "Downloading %@ (%d/%d) · %.0f MB", modelLabel, dl.fileIndex + 1, dl.fileCount, mb)
     }
 
     private func abbreviatedPath(_ path: String) -> String {

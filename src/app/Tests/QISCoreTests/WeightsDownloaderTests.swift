@@ -298,7 +298,7 @@ final class WeightsDownloaderTests: XCTestCase {
             progressLock.unlock()
         }
 
-        XCTAssertTrue(resolved.isRunnable)
+        XCTAssertTrue(resolved.isComplete)
         XCTAssertTrue(resolved.missingFiles.isEmpty)
 
         // Verify exact HF cache symlink layout: snapshots/<rev>/<rel> -> ../../blobs/<sha> (or ../../../blobs/<sha>)
@@ -313,8 +313,8 @@ final class WeightsDownloaderTests: XCTestCase {
         )
         XCTAssertTrue(teDest.hasPrefix("../../../blobs/"), "Got: \(teDest)")
 
-        // Verify refs/main written
-        let refMain = root.appendingPathComponent("hub/models--krea--Krea-2-Turbo/refs/main")
+        // Verify refs/main written under .downloads/
+        let refMain = settings.downloadsDirectoryURL.appendingPathComponent("hub/models--krea--Krea-2-Turbo/refs/main")
         XCTAssertEqual(try String(contentsOf: refMain, encoding: .utf8), rev)
 
         XCTAssertFalse(progressLock.withLock { progressEvents.isEmpty })

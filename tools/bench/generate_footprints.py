@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+"""
+Generate src/app/Sources/QISCore/Resources/footprints.json from
+build/agents/q1-results.json and src/engine/FOOTPRINTS.md.
+
+Formula for missing (unmeasured) entries:
+  - Quantized affine weights (group_size=64) take (bits + 0.5) bits/element
+    (bits for packed weights + 0.5 bits/elem for bf16 scales and biases).
+  - Converted disk size scales the quantized portion by (bits + 0.5) / (ref_bits + 0.5)
+    while keeping unquantized components (VAE, embeddings, norms) constant.
+  - Peak generating footprint at the model's default resolution =
+    active_weights_gb(bits) + family_non_weight_overhead_gb
+    where non_weight_overhead_gb is derived from the family's measured peak footprint
+    minus its active weight size in q1-results.json or FOOTPRINTS.md.
+  - All estimated entries are flagged "measured": false so the install sheet displays "~".
+"""
+import json
+import re
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+Q1_RESULTS = REPO_ROOT / "build/agents/q1-results.json"
+FOOTPRINTS_MD = REPO_ROOT / "src/engine/FOOTPRINTS.md"
+OUT_JSON = REPO_ROOT / "src/app/Sources/QISCore/Resources/footprints.json"
+
+FAMILY_TO_MODEL_ID = {
+    "krea2": "krea-2-turbo",
+    "ideogram4": "ideogram-4",
+    "h3image": "h3-image",
+    "qwen21": "qwen-image-2.1",
+    "flux3": "flux-3-image-klein",
+}
+
+DEFAULT_RES = {
+    "krea2": 1024,
+    "ideogram4": 1024,
+    "h3image": 2048,
+    "qwen21": 1024,
+    "flux3": 1024,
+}
+
+
+def parse_footprints_md(path: Path) -> dict[tuple[str, int], dict[str, float]]:
+    """Extracts (family, res) -> {mlx_peak_after_gb, footprint_after_gb} from FOOTPRINTS.md."""
+    table: dict[tuple[str, int], dict[str, float]] = {}
+    for line in path.read_text().splitlines():
+        if not line.startswith("|"):
+            continue
+        cols = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cols) < 12 or cols[0] in ("family", "---"):
+            continue
+        fam = cols[0]
+        m = re.match(r"^(\d+)x\1$", cols[1])
+        if not m:
+            continue
+        res = int(m.group(1))
+        try:
+            table[(fam, res)] = {
+                "mlx_peak_after_gb": float(cols[9]),
+                "footprint_after_gb": float(cols[11]),
+            }
+        except ValueError:
+            continue
+    return table
+
+
+def max_measured_footprint(runs: dict, family: str, bits: int, res: int) -> float | None:
+    prefix = f"{family}/q{bits}/{res}/"
+    vals = [
+        v["footprint_gb"]
+        for k, v in runs.items()
+        if k.startswith(prefix) and isinstance(v.get("footprint_gb"), (int, float))
+    ]
+    return max(vals) if vals else None
+
+
+def estimate_ideogram4(bits: int, q8_bytes: int, q8_peak_gb: float) -> tuple[int, float]:
+    # Ideogram 4 keeps dual transformers + VAE resident during denoising; text encoder is released first.
+    # Unquantized portion (VAE 0.17 GB + non-quantized heads/embeddings ~0.50 GB) = 0.67 GB.
+    unquant_bytes = 670_000_000
+    quant_q8_bytes = max(0, q8_bytes - unquant_bytes)
+    scale = (bits + 0.5) / 8.5
+    est_bytes = int(round(unquant_bytes + quant_q8_bytes * scale))
+    non_weight_overhead_gb = q8_peak_gb - (q8_bytes / 1e9)
+    est_peak_gb = round((est_bytes / 1e9) + non_weight_overhead_gb, 2)
+    return est_bytes, est_peak_gb
+
+
+def estimate_qwen21(bits: int, md_row: dict[str, float]) -> tuple[int, float]:
+    # Exact tensor counts from Qwen/Qwen-Image-2.1 safetensors headers:
+    #   transformer: 7,115,112,448 quantized elements
+    #   text_encoder: 6,945,767,424 quantized elements + ~1.25 GB embed_tokens/norms (visual/lm_head omitted)
+    #   vae: 1,350,989,512 bytes (untouched F32)
+    tr_elems = 7_115_112_448
+    te_elems = 6_945_767_424
+    te_unquant_bytes = 1_250_000_000
+    vae_bytes = 1_350_989_512
+
+    bpe = (bits + 0.5) / 8.0
+    tr_bytes = int(round(tr_elems * bpe))
+    te_bytes = int(round(te_elems * bpe)) + te_unquant_bytes
+    total_bytes = tr_bytes + te_bytes + vae_bytes
+
+    # Non-weight overhead at 1024^2 from FOOTPRINTS.md (footprint_after - mlx_peak_after = 21.77 - 16.74 = 5.03 GB).
+    # Text encoder is released before denoising, so peak active weights = max(text_encoder, transformer + vae).
+    overhead_gb = md_row["footprint_after_gb"] - md_row["mlx_peak_after_gb"]
+    active_weights_gb = max(te_bytes, tr_bytes + vae_bytes) / 1e9
+    est_peak_gb = round(active_weights_gb + overhead_gb, 2)
+    return total_bytes, est_peak_gb
+
+
+def estimate_h3image(bits: int, q4_bytes: int, q4_peak_gb: float) -> tuple[int, float]:
+    # H3-Image releases its 51-layer text encoder before loading the DiT, so peak active weights are
+    # max(text_encoder, transformer) ≈ half of the quantized portion.
+    # VAE is untouched F32 = 2,336,973,400 bytes.
+    vae_bytes = 2_336_973_400
+    quant_q4_bytes = max(0, q4_bytes - vae_bytes)
+    scale = (bits + 0.5) / 4.5
+    est_bytes = int(round(vae_bytes + quant_q4_bytes * scale))
+
+    active_q4_gb = (quant_q4_bytes * 0.5) / 1e9
+    non_weight_overhead_gb = q4_peak_gb - active_q4_gb
+    active_est_gb = ((est_bytes - vae_bytes) * 0.5) / 1e9
+    est_peak_gb = round(active_est_gb + non_weight_overhead_gb, 2)
+    return est_bytes, est_peak_gb
+
+
+def main() -> None:
+    q1 = json.loads(Q1_RESULTS.read_text())
+    convs = q1.get("conversions", {})
+    runs = q1.get("runs", {})
+    md = parse_footprints_md(FOOTPRINTS_MD)
+
+    models_out: dict[str, dict] = {}
+
+    for family, model_id in FAMILY_TO_MODEL_ID.items():
+        res = DEFAULT_RES[family]
+        precisions: dict[str, dict] = {}
+
+        for bits in (8, 6, 4):
+            conv_key = f"{family}/q{bits}"
+            conv = convs.get(conv_key)
+            peak = max_measured_footprint(runs, family, bits, res)
+
+            if conv is not None and peak is not None:
+                precisions[str(bits)] = {
+                    "convertedBytes": int(conv["bytes"]),
+                    "peakMemoryGB": round(float(peak), 2),
+                    "measured": True,
+                }
+            else:
+                if family == "ideogram4":
+                    q8_bytes = int(convs["ideogram4/q8"]["bytes"])
+                    q8_peak = max_measured_footprint(runs, "ideogram4", 8, res)
+                    assert q8_peak is not None
+                    est_bytes, est_peak = estimate_ideogram4(bits, q8_bytes, q8_peak)
+                elif family == "qwen21":
+                    est_bytes, est_peak = estimate_qwen21(bits, md[("qwen21", res)])
+                elif family == "h3image":
+                    q4_bytes = int(convs["h3image/q4"]["bytes"])
+                    q4_peak = max_measured_footprint(runs, "h3image", 4, res)
+                    assert q4_peak is not None
+                    est_bytes, est_peak = estimate_h3image(bits, q4_bytes, q4_peak)
+                else:
+                    raise RuntimeError(f"Unexpected missing entry: {family} q{bits}")
+
+                precisions[str(bits)] = {
+                    "convertedBytes": est_bytes,
+                    "peakMemoryGB": est_peak,
+                    "measured": False,
+                }
+
+        models_out[model_id] = {
+            "family": family,
+            "defaultWidth": res,
+            "defaultHeight": res,
+            "precisions": precisions,
+        }
+
+    payload = {
+        "schemaVersion": 1,
+        "headroomGB": 8.0,
+        "formula": "Estimated entries compute convertedBytes by scaling quantized weights by (bits+0.5)/(ref_bits+0.5) plus constant unquantized components, and peakMemoryGB = active_weights_gb + family_measured_non_weight_overhead_gb.",
+        "models": models_out,
+    }
+
+    OUT_JSON.parent.mkdir(parents=True, exist_ok=True)
+    OUT_JSON.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+    print(f"Wrote {OUT_JSON}")
+    for mid, m in sorted(models_out.items()):
+        row = "  ".join(
+            f"q{b}: {p['convertedBytes']/1e9:.2f}GB disk / {'' if p['measured'] else '~'}{p['peakMemoryGB']:.2f}GB peak"
+            for b, p in [(8, m["precisions"]["8"]), (6, m["precisions"]["6"]), (4, m["precisions"]["4"])]
+        )
+        print(f"  {mid:20s} ({m['defaultWidth']}x{m['defaultHeight']}): {row}")
+
+
+if __name__ == "__main__":
+    main()

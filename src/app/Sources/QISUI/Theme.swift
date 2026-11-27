@@ -69,10 +69,11 @@ enum Theme {
     // Model colours
     static let modelQwen = Color(hex: 0xa78bfa)
     static let modelKrea = Color(hex: 0x5eb8ff)
+    static let modelFlux = Color(hex: 0x34d399)
     static let modelAnima = Color(hex: 0xf472b6)
     static let modelEsr = Color(hex: 0x4ade80)
-    static let modelIdeogram = Color(hex: 0xa78bfa)
-    static let modelH3 = Color(hex: 0xf472b6)
+    static let modelIdeogram = Color(hex: 0xc084fc)
+    static let modelH3 = Color(hex: 0xfb923c)
 
     // Spacing scale (strictly 6 / 10 / 16 / 24 / 36)
     static let s1: CGFloat = 6
@@ -111,9 +112,23 @@ enum Theme {
         case .ideogram4: return modelIdeogram
         case .h3image: return modelH3
         case .qwen21, .qwen: return modelQwen
+        case .flux3: return modelFlux
         case .anima: return modelAnima
         case .realesrgan: return modelEsr
         case .sd35, .unknown: return muted
+        }
+    }
+
+    static func modelInitial(for family: ModelFamily) -> String {
+        switch family {
+        case .krea2: return "K"
+        case .ideogram4: return "I"
+        case .h3image: return "H"
+        case .qwen21, .qwen: return "Q"
+        case .flux3: return "F"
+        case .anima: return "A"
+        case .realesrgan: return "R"
+        case .sd35, .unknown: return "M"
         }
     }
 

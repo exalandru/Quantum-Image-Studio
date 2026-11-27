@@ -13,11 +13,31 @@ public struct SettingsView: View {
         Form {
             Section("Model Weights") {
                 HStack {
-                    TextField("Models directory", text: $app.settings.modelsDirectory)
+                    TextField("Models directory (converted)", text: $app.settings.modelsDirectory)
                         .onSubmit { app.saveSettings() }
                     Button("Choose…") {
                         if let url = chooseFolder(initial: app.settings.modelsDirectory) {
                             app.settings.modelsDirectory = url.path
+                            app.saveSettings()
+                        }
+                    }
+                }
+
+                HStack {
+                    TextField(
+                        "Source cache (optional, read-only HF cache)",
+                        text: Binding(
+                            get: { app.settings.sourceCacheDirectory ?? "" },
+                            set: {
+                                let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                                app.settings.sourceCacheDirectory = trimmed.isEmpty ? nil : trimmed
+                            }
+                        )
+                    )
+                    .onSubmit { app.saveSettings() }
+                    Button("Choose…") {
+                        if let url = chooseFolder(initial: app.settings.sourceCacheDirectory ?? app.settings.modelsDirectory) {
+                            app.settings.sourceCacheDirectory = url.path
                             app.saveSettings()
                         }
                     }

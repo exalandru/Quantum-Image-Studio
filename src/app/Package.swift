@@ -16,6 +16,9 @@ let package = Package(
         .target(
             name: "QISCore",
             path: "Sources/QISCore",
+            resources: [
+                .process("Resources"),
+            ],
             swiftSettings: swift5
         ),
         .target(

@@ -66,6 +66,7 @@ public final class AppModel {
     public let engine: EngineHost
     public let queue: GenerationQueue
     public let downloader: WeightsDownloader
+    public let installer: ModelInstaller
 
     // Persisted settings
     public var settings: QISCore.Settings
@@ -100,10 +101,13 @@ public final class AppModel {
     var weightsByModelID: [String: ResolvedWeights] = [:]
     var freeDiskGB: Int = 0
 
-    // Download state
-    var downloadProgress: WeightsDownloadProgress?
-    var downloadError: String?
-    private var downloadTask: Task<Void, Never>?
+    // Download & install state
+    public var installSheetModel: ModelEntry?
+    public var installSheetReplacingBits: Int?
+    public var installProgress: InstallProgress?
+    public var installError: String?
+    private var installTask: Task<Void, Never>?
+    var modelPendingRemove: (model: ModelEntry, bits: Int, bytes: Int64)?
 
     // Composer state
     public var prompt: String = "" {
@@ -114,6 +118,8 @@ public final class AppModel {
             }
         }
     }
+    public var negativePrompt: String = ""
+    public var guidance: Double = 1.0
     var promptError: Bool = false
     var generateErrorLabel: String?
     public var selectedModelID: String = "krea-2-turbo"
@@ -169,6 +175,7 @@ public final class AppModel {
         self.engine = EngineHost(config: engineConfig)
         self.queue = GenerationQueue(store: store, engine: engine, paths: paths)
         self.downloader = WeightsDownloader()
+        self.installer = ModelInstaller(engine: engine, downloader: downloader)
         self.queuePaused = queue.isPaused
 
         let settingsURL = paths.settingsURL
@@ -256,7 +263,8 @@ public final class AppModel {
     // MARK: - Lifecycle
 
     public func shutdownOnQuit() {
-        downloadTask?.cancel()
+        installTask?.cancel()
+        installer.cancel()
         downloader.cancel()
         engine.stop(reason: .requested)
     }
@@ -288,7 +296,7 @@ public final class AppModel {
             map[model.id] = WeightsResolver.resolve(model: model, settings: settings)
         }
         weightsByModelID = map
-        freeDiskGB = Self.freeDiskSpaceGB(at: paths.root)
+        freeDiskGB = Int(SystemHardware.freeDiskBytes(at: settings.modelsDirectoryURL) / 1_000_000_000)
     }
 
     private static func freeDiskSpaceGB(at url: URL) -> Int {
@@ -545,6 +553,17 @@ public final class AppModel {
         return .notDownloaded
     }
 
+    func installedBits(for model: ModelEntry) -> Int? {
+        weightsByModelID[model.id]?.installedBits
+    }
+
+    func modelPickerLabel(for model: ModelEntry) -> String {
+        if let bits = installedBits(for: model) {
+            return "\(model.label) · \(bits) bits"
+        }
+        return model.label
+    }
+
     func modelDescription(_ model: ModelEntry) -> String {
         var parts: [String] = []
         switch model.family {
@@ -554,6 +573,12 @@ public final class AppModel {
                 parts.append("max \(maxD) px")
             }
             parts.append("fast distilled")
+        case .qwen21:
+            parts.append("\(model.capabilities.defaultSteps) steps")
+            parts.append("negative prompt + guidance")
+        case .flux3:
+            parts.append("\(model.capabilities.defaultSteps) steps")
+            parts.append("fast distilled · no guidance")
         case .ideogram4:
             parts.append("presets 12 / 20 / 48 steps")
             if let maxD = model.capabilities.sizeRules.maxDimension {
@@ -590,6 +615,10 @@ public final class AppModel {
         steps = model.capabilities.defaultSteps
         sampler = model.capabilities.defaultSampler ?? "er_sde"
         preset = model.capabilities.defaultPreset ?? "V4_DEFAULT_20"
+        guidance = model.capabilities.defaultGuidance ?? 1.0
+        if !model.capabilities.supportsNegativePrompt {
+            negativePrompt = ""
+        }
     }
 
     public func resolvedSize(for model: ModelEntry? = nil) -> (width: Int, height: Int, capped: Bool) {
@@ -679,8 +708,8 @@ public final class AppModel {
             return err
         }
         if installState(for: selectedModel) == .notDownloaded {
-            if downloadProgress?.modelID == selectedModel.id {
-                return "Downloading…"
+            if installProgress?.modelID == selectedModel.id {
+                return "Installing…"
             }
             return "Download \(selectedModel.label)…"
         }
@@ -694,7 +723,7 @@ public final class AppModel {
     public func submitGenerate() {
         let model = selectedModel
         if installState(for: model) == .notDownloaded {
-            startDownload(for: model)
+            openInstallSheet(for: model)
             return
         }
 
@@ -739,9 +768,14 @@ public final class AppModel {
             params.preset = preset
         case .h3image:
             params.minArea = model.capabilities.defaultMinArea
+        case .qwen21:
+            params.guidance = guidance
         default:
             break
         }
+
+        let trimmedNeg = negativePrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let negOut: String? = (model.capabilities.supportsNegativePrompt && !trimmedNeg.isEmpty) ? trimmedNeg : nil
 
         let genID = UUID().uuidString.lowercased()
         let gen = Generation(
@@ -749,6 +783,7 @@ public final class AppModel {
             projectID: projectID,
             groupID: genID,
             prompt: trimmed,
+            negativePrompt: negOut,
             modelID: model.id,
             kind: "txt2img",
             n: imageCount,
@@ -797,6 +832,10 @@ public final class AppModel {
         syncComposerDefaults(for: resolvedModel.id)
         if let s = generation.params.sampler { sampler = s }
         if let p = generation.params.preset { preset = p }
+        if let g = generation.params.guidance { guidance = g }
+        if resolvedModel.capabilities.supportsNegativePrompt {
+            negativePrompt = generation.negativePrompt ?? ""
+        }
         if generation.steps > 0 { steps = generation.steps }
         imageCount = max(1, min(16, generation.n))
         // Pick closest aspect and MP
@@ -964,41 +1003,110 @@ public final class AppModel {
         }
     }
 
-    // MARK: - Downloads
+    // MARK: - Model Installation & Removal
 
-    func startDownload(for model: ModelEntry) {
-        guard downloadTask == nil else {
-            showToast("A download is already running")
+    public func openInstallSheet(for model: ModelEntry, replacingBits: Int? = nil) {
+        showModelMenu = false
+        showSettingsPopover = false
+        showQueuePopover = false
+        installError = nil
+        installSheetReplacingBits = replacingBits
+        installSheetModel = model
+    }
+
+    public func closeInstallSheet() {
+        installSheetModel = nil
+        installSheetReplacingBits = nil
+        installError = nil
+    }
+
+    public func hideInstallSheetToBackground() {
+        installSheetModel = nil
+    }
+
+    public func startInstall(model: ModelEntry, bits: Int, replacingBits: Int? = nil) {
+        guard installTask == nil else {
+            showToast("Another installation is already running")
             return
         }
-        downloadError = nil
+        installError = nil
         let currentSettings = settings
-        downloadTask = Task { [weak self] in
+        installTask = Task { [weak self] in
             guard let self else { return }
             do {
-                _ = try await downloader.downloadMissingFiles(for: model, settings: currentSettings) { prog in
+                let info = try await installer.install(
+                    model: model,
+                    bits: bits,
+                    settings: currentSettings,
+                    replacingBits: replacingBits
+                ) { prog in
                     Task { @MainActor in
-                        self.downloadProgress = prog
+                        self.installProgress = prog
                     }
                 }
-                self.downloadProgress = nil
-                self.downloadTask = nil
+                self.installProgress = nil
+                self.installTask = nil
+                if self.installSheetModel?.id == model.id {
+                    self.installSheetModel = nil
+                    self.installSheetReplacingBits = nil
+                }
                 self.refreshWeightsAndDisk()
-                self.showToast("\(model.label) downloaded")
+                self.showToast("\(model.label) (\(info.bits) bits) installed", duration: 3.0)
+            } catch ModelInstallError.cancelled {
+                self.installProgress = nil
+                self.installTask = nil
+                self.refreshWeightsAndDisk()
+                self.showToast("Installation cancelled")
             } catch {
-                self.downloadProgress = nil
-                self.downloadTask = nil
-                self.downloadError = error.localizedDescription
+                self.installProgress = nil
+                self.installTask = nil
+                self.installError = error.localizedDescription
+                self.refreshWeightsAndDisk()
                 self.showToast(error.localizedDescription, duration: 4.0)
             }
         }
     }
 
-    func cancelDownload() {
-        downloader.cancel()
-        downloadTask?.cancel()
-        downloadTask = nil
-        downloadProgress = nil
+    public func cancelInstall() {
+        installer.cancel()
+        installTask?.cancel()
+    }
+
+    public func confirmRemoveModel(_ model: ModelEntry) {
+        guard let installed = weightsByModelID[model.id]?.installed else { return }
+        showModelMenu = false
+        modelPendingRemove = (model: model, bits: installed.bits, bytes: installed.totalBytes)
+    }
+
+    public func performRemoveModel(_ item: (model: ModelEntry, bits: Int, bytes: Int64)) {
+        modelPendingRemove = nil
+        Task { @MainActor in
+            if loadedModelID == item.model.id && engine.isRunning {
+                try? await engine.unload()
+                syncEngineState()
+            }
+            do {
+                let freed = try WeightsResolver.removeInstalled(model: item.model, modelsDirectory: settings.modelsDirectoryURL)
+                refreshWeightsAndDisk()
+                let gb = String(format: "%.1f GB", Double(freed) / 1_000_000_000.0)
+                showToast("Removed \(item.model.label) · \(gb) freed", duration: 3.0)
+            } catch {
+                showToast("Could not remove \(item.model.label): \(error.localizedDescription)", duration: 4.0)
+            }
+        }
+    }
+
+    public func chooseModelsDirectoryAndSave() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = settings.modelsDirectoryURL
+        if panel.runModal() == .OK, let url = panel.url {
+            settings.modelsDirectory = url.path
+            saveSettings()
+        }
     }
 
     // MARK: - Settings & Import

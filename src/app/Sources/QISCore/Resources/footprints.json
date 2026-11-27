@@ -1,0 +1,117 @@
+{
+  "formula": "Estimated entries compute convertedBytes by scaling quantized weights by (bits+0.5)/(ref_bits+0.5) plus constant unquantized components, and peakMemoryGB = active_weights_gb + family_measured_non_weight_overhead_gb.",
+  "headroomGB": 8.0,
+  "models": {
+    "flux-3-image-klein": {
+      "defaultHeight": 1024,
+      "defaultWidth": 1024,
+      "family": "flux3",
+      "precisions": {
+        "4": {
+          "convertedBytes": 6063989724,
+          "measured": true,
+          "peakMemoryGB": 7.72
+        },
+        "6": {
+          "convertedBytes": 8258561260,
+          "measured": true,
+          "peakMemoryGB": 9.08
+        },
+        "8": {
+          "convertedBytes": 10453228863,
+          "measured": true,
+          "peakMemoryGB": 10.5
+        }
+      }
+    },
+    "h3-image": {
+      "defaultHeight": 2048,
+      "defaultWidth": 2048,
+      "family": "h3image",
+      "precisions": {
+        "4": {
+          "convertedBytes": 36682370950,
+          "measured": true,
+          "peakMemoryGB": 23.15
+        },
+        "6": {
+          "convertedBytes": 51946992083,
+          "measured": false,
+          "peakMemoryGB": 30.78
+        },
+        "8": {
+          "convertedBytes": 67211613217,
+          "measured": false,
+          "peakMemoryGB": 38.41
+        }
+      }
+    },
+    "ideogram-4": {
+      "defaultHeight": 1024,
+      "defaultWidth": 1024,
+      "family": "ideogram4",
+      "precisions": {
+        "4": {
+          "convertedBytes": 15465451746,
+          "measured": false,
+          "peakMemoryGB": 20.86
+        },
+        "6": {
+          "convertedBytes": 22041208077,
+          "measured": false,
+          "peakMemoryGB": 27.43
+        },
+        "8": {
+          "convertedBytes": 28616964409,
+          "measured": true,
+          "peakMemoryGB": 34.01
+        }
+      }
+    },
+    "krea-2-turbo": {
+      "defaultHeight": 1024,
+      "defaultWidth": 1024,
+      "family": "krea2",
+      "precisions": {
+        "4": {
+          "convertedBytes": 11474224385,
+          "measured": true,
+          "peakMemoryGB": 13.0
+        },
+        "6": {
+          "convertedBytes": 15520548402,
+          "measured": true,
+          "peakMemoryGB": 16.04
+        },
+        "8": {
+          "convertedBytes": 19566872258,
+          "measured": true,
+          "peakMemoryGB": 19.31
+        }
+      }
+    },
+    "qwen-image-2.1": {
+      "defaultHeight": 1024,
+      "defaultWidth": 1024,
+      "family": "qwen21",
+      "precisions": {
+        "4": {
+          "convertedBytes": 10510234440,
+          "measured": false,
+          "peakMemoryGB": 10.38
+        },
+        "6": {
+          "convertedBytes": 14025454408,
+          "measured": false,
+          "peakMemoryGB": 12.16
+        },
+        "8": {
+          "convertedBytes": 17540674376,
+          "measured": false,
+          "peakMemoryGB": 13.94
+        }
+      }
+    }
+  },
+  "schemaVersion": 1
+}

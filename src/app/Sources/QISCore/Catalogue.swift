@@ -5,6 +5,7 @@ public enum ModelFamily: String, Codable, Equatable, Sendable, CaseIterable {
     case ideogram4
     case h3image
     case qwen21
+    case flux3
     case anima
     case realesrgan
     case qwen
@@ -65,6 +66,10 @@ public struct SizeRules: Codable, Equatable, Sendable {
 
 public struct ModelCapabilities: Codable, Equatable, Sendable {
     public var supportsNegativePrompt: Bool
+    public var supportsGuidance: Bool
+    public var defaultGuidance: Double?
+    public var guidanceMin: Double?
+    public var guidanceMax: Double?
     public var stepsMin: Int?
     public var stepsMax: Int?
     public var defaultSteps: Int
@@ -78,6 +83,10 @@ public struct ModelCapabilities: Codable, Equatable, Sendable {
 
     public init(
         supportsNegativePrompt: Bool,
+        supportsGuidance: Bool = false,
+        defaultGuidance: Double? = nil,
+        guidanceMin: Double? = nil,
+        guidanceMax: Double? = nil,
         stepsMin: Int? = nil,
         stepsMax: Int? = nil,
         defaultSteps: Int,
@@ -90,6 +99,10 @@ public struct ModelCapabilities: Codable, Equatable, Sendable {
         minAreaMinimum: Int? = nil
     ) {
         self.supportsNegativePrompt = supportsNegativePrompt
+        self.supportsGuidance = supportsGuidance
+        self.defaultGuidance = defaultGuidance
+        self.guidanceMin = guidanceMin
+        self.guidanceMax = guidanceMax
         self.stepsMin = stepsMin
         self.stepsMax = stepsMax
         self.defaultSteps = defaultSteps
@@ -106,14 +119,27 @@ public struct ModelCapabilities: Codable, Equatable, Sendable {
 public struct ModelEntry: Codable, Equatable, Sendable, Identifiable {
     public var id: String
     public var label: String
+    public var subtitle: String
     public var family: ModelFamily
     public var status: ModelStatus
     public var hfRepoID: String?
     public var snapshotRevision: String?
-    /// Required file paths relative to the HF snapshot directory.
+    /// Required file paths relative to the HF snapshot directory (exact files read by `QISModelConverter`).
     public var requiredFiles: [String]
-    /// Required file paths relative to an external text-encoder directory (H3-Image).
+    /// Separate HF repository for external text encoder (H3-Image: `MiniMaxAI/MiniMax-H3`).
+    public var externalTextEncoderRepoID: String?
+    /// Revision for the external text-encoder repository.
+    public var externalTextEncoderRevision: String?
+    /// Subdirectory prefix within the external text-encoder repository (e.g. `"FL2VA/text_encoder"`).
+    public var externalTextEncoderPathPrefix: String?
+    /// Required file paths relative to the external text-encoder directory (H3-Image).
     public var externalTextEncoderFiles: [String]
+    /// Allowed quantization precisions (descending, e.g. `[8, 6, 4]`, or `[8, 6]` for Anima).
+    public var allowedPrecisions: [Int]
+    /// Approximate total download size of the official source weights in bytes.
+    public var downloadSizeBytes: Int64
+    public var licenceName: String
+    public var licenceURL: String?
     public var capabilities: ModelCapabilities
     /// QDS model keys that map onto this entry.
     public var qdsModelIDs: [String]
@@ -125,35 +151,50 @@ public struct ModelEntry: Codable, Equatable, Sendable, Identifiable {
     public init(
         id: String,
         label: String,
+        subtitle: String = "",
         family: ModelFamily,
         status: ModelStatus,
         hfRepoID: String?,
         snapshotRevision: String?,
         requiredFiles: [String],
+        externalTextEncoderRepoID: String? = nil,
+        externalTextEncoderRevision: String? = nil,
+        externalTextEncoderPathPrefix: String? = nil,
         externalTextEncoderFiles: [String] = [],
+        allowedPrecisions: [Int] = [8, 6, 4],
+        downloadSizeBytes: Int64 = 0,
+        licenceName: String = "",
+        licenceURL: String? = nil,
         capabilities: ModelCapabilities,
         qdsModelIDs: [String]
     ) {
         self.id = id
         self.label = label
+        self.subtitle = subtitle
         self.family = family
         self.status = status
         self.hfRepoID = hfRepoID
         self.snapshotRevision = snapshotRevision
         self.requiredFiles = requiredFiles
+        self.externalTextEncoderRepoID = externalTextEncoderRepoID
+        self.externalTextEncoderRevision = externalTextEncoderRevision
+        self.externalTextEncoderPathPrefix = externalTextEncoderPathPrefix
         self.externalTextEncoderFiles = externalTextEncoderFiles
+        self.allowedPrecisions = allowedPrecisions
+        self.downloadSizeBytes = downloadSizeBytes
+        self.licenceName = licenceName
+        self.licenceURL = licenceURL
         self.capabilities = capabilities
         self.qdsModelIDs = qdsModelIDs
     }
 }
 
+/// Converted model directory path sent to `qis-engine` for generation.
 public struct ResolvedWeightPaths: Codable, Equatable, Sendable {
-    public var root: URL
-    public var textEncoder: URL?
+    public var converted: URL
 
-    public init(root: URL, textEncoder: URL? = nil) {
-        self.root = root
-        self.textEncoder = textEncoder
+    public init(converted: URL) {
+        self.converted = converted
     }
 }
 
@@ -161,6 +202,7 @@ public struct GenerationParameters: Codable, Equatable, Sendable {
     public var requestID: String
     public var prompt: String
     public var negativePrompt: String?
+    public var guidance: Double?
     public var width: Int
     public var height: Int
     public var steps: Int?
@@ -172,6 +214,7 @@ public struct GenerationParameters: Codable, Equatable, Sendable {
         requestID: String,
         prompt: String,
         negativePrompt: String? = nil,
+        guidance: Double? = nil,
         width: Int,
         height: Int,
         steps: Int? = nil,
@@ -182,6 +225,7 @@ public struct GenerationParameters: Codable, Equatable, Sendable {
         self.requestID = requestID
         self.prompt = prompt
         self.negativePrompt = negativePrompt
+        self.guidance = guidance
         self.width = width
         self.height = height
         self.steps = steps
@@ -202,22 +246,22 @@ public struct EngineGenerateImageTarget: Codable, Equatable, Sendable {
 }
 
 public struct EngineGenerateWeights: Codable, Equatable, Sendable {
-    public var root: String
-    public var textEncoder: String?
+    public var converted: String
 
-    public init(root: String, textEncoder: String? = nil) {
-        self.root = root
-        self.textEncoder = textEncoder
+    public init(converted: String) {
+        self.converted = converted
     }
 }
 
-/// Wire payload for `PROTOCOL.md` `generate` request.
+/// Wire payload for `PROTOCOL.md` `generate` request (production: converted models only).
 public struct EngineGenerateRequest: Codable, Equatable, Sendable {
     public var cmd: String
     public var id: String
     public var family: String
     public var weights: EngineGenerateWeights
     public var prompt: String
+    public var negativePrompt: String?
+    public var guidance: Double?
     public var width: Int
     public var height: Int
     public var images: [EngineGenerateImageTarget]
@@ -250,12 +294,12 @@ public enum CatalogueRequestError: Error, LocalizedError, Equatable {
     case duplicateOutputPath(String)
     case invalidDimension(String)
     case negativePromptUnsupported(modelID: String)
+    case invalidGuidance(Double)
     case invalidSteps(Int, min: Int, max: Int)
     case invalidSampler(String, allowed: [String])
     case invalidPreset(String, allowed: [String])
     case invalidMinArea(Int, min: Int)
     case unsupportedParameter(parameter: String, family: ModelFamily)
-    case missingExternalTextEncoder(modelID: String)
     case serializationFailed
 
     public var errorDescription: String? {
@@ -276,6 +320,8 @@ public enum CatalogueRequestError: Error, LocalizedError, Equatable {
             return msg
         case .negativePromptUnsupported(let modelID):
             return "Model '\(modelID)' does not support negative prompts"
+        case .invalidGuidance(let value):
+            return "guidance (\(value)) must be a finite number >= 0"
         case .invalidSteps(let value, let minVal, let maxVal):
             return "steps (\(value)) must be in \(minVal)...\(maxVal)"
         case .invalidSampler(let value, let allowed):
@@ -286,8 +332,6 @@ public enum CatalogueRequestError: Error, LocalizedError, Equatable {
             return "minArea (\(value)) must be >= \(minVal)"
         case .unsupportedParameter(let param, let family):
             return "Parameter '\(param)' is not supported by family '\(family.rawValue)'"
-        case .missingExternalTextEncoder(let modelID):
-            return "Model '\(modelID)' requires an external textEncoder directory"
         case .serializationFailed:
             return "Failed to serialize engine request"
         }
@@ -303,23 +347,48 @@ public enum Catalogue {
         String(format: "model-%05d-of-00014.safetensors", $0)
     }
 
+    private static let qwen21TransformerShards: [String] = (1...2).map {
+        String(format: "transformer/diffusion_pytorch_model-%05d-of-00002.safetensors", $0)
+    }
+
+    private static let qwen21TextEncoderShards: [String] = (1...4).map {
+        String(format: "text_encoder/model-%05d-of-00004.safetensors", $0)
+    }
+
+    private static let flux3TransformerShards: [String] = (1...2).map {
+        String(format: "transformer/diffusion_pytorch_model-%05d-of-00002.safetensors", $0)
+    }
+
+    private static let flux3TextEncoderShards: [String] = (1...2).map {
+        String(format: "text_encoder/model-%05d-of-00002.safetensors", $0)
+    }
+
     /// Single source of truth for all known models (available, planned, retired).
     public static let models: [ModelEntry] = [
         // ── Available (runnable by qis-engine today) ─────────────────────
         ModelEntry(
             id: "krea-2-turbo",
             label: "Krea 2 Turbo",
+            subtitle: "Krea · fast distilled text to image · 12.9B image model + 4B text encoder",
             family: .krea2,
             status: .available,
             hfRepoID: "krea/Krea-2-Turbo",
             snapshotRevision: "98e0fe118d17c9e3547fbb2e25acdbae2cadf7c7",
             requiredFiles: [
                 "turbo.safetensors",
+                "transformer/config.json",
+                "text_encoder/config.json",
                 "text_encoder/model.safetensors",
+                "vae/config.json",
+                "vae/diffusion_pytorch_model.safetensors",
                 "tokenizer/tokenizer.json",
                 "tokenizer/tokenizer_config.json",
-                "vae/diffusion_pytorch_model.safetensors",
+                "tokenizer/chat_template.jinja",
             ],
+            allowedPrecisions: [8, 6, 4],
+            downloadSizeBytes: 35_678_071_180,
+            licenceName: "Krea",
+            licenceURL: "https://huggingface.co/krea/Krea-2-Turbo",
             capabilities: ModelCapabilities(
                 supportsNegativePrompt: false,
                 stepsMin: 1,
@@ -338,20 +407,123 @@ public enum Catalogue {
             qdsModelIDs: ["krea-2-turbo"]
         ),
         ModelEntry(
+            id: "qwen-image-2.1",
+            label: "Qwen-Image 2.1",
+            subtitle: "Qwen · text to image · 7B image model + 8B text encoder",
+            family: .qwen21,
+            status: .available,
+            hfRepoID: "Qwen/Qwen-Image-2.1",
+            snapshotRevision: "d26bb61231c349cf6b7896fa83353113880e1ba3",
+            requiredFiles: [
+                "transformer/config.json",
+                "transformer/diffusion_pytorch_model.safetensors.index.json",
+            ] + qwen21TransformerShards + [
+                "text_encoder/config.json",
+                "text_encoder/model.safetensors.index.json",
+            ] + qwen21TextEncoderShards + [
+                "vae/config.json",
+                "vae/diffusion_pytorch_model.safetensors",
+                "processor/tokenizer.json",
+                "processor/tokenizer_config.json",
+                "processor/vocab.json",
+                "processor/merges.txt",
+                "processor/added_tokens.json",
+                "processor/special_tokens_map.json",
+                "processor/chat_template.jinja",
+                "processor/preprocessor_config.json",
+            ],
+            allowedPrecisions: [8, 6, 4],
+            downloadSizeBytes: 33_131_599_631,
+            licenceName: "Qwen Research",
+            licenceURL: "https://huggingface.co/Qwen/Qwen-Image-2.1",
+            capabilities: ModelCapabilities(
+                supportsNegativePrompt: true,
+                supportsGuidance: true,
+                defaultGuidance: 1.0,
+                guidanceMin: 0.0,
+                guidanceMax: 10.0,
+                stepsMin: 1,
+                stepsMax: 100,
+                defaultSteps: 40,
+                sizeRules: SizeRules(
+                    minDimension: 32,
+                    maxDimension: nil,
+                    multiple: 32,
+                    defaultWidth: 1024,
+                    defaultHeight: 1024
+                )
+            ),
+            qdsModelIDs: ["qwen-image-2.1"]
+        ),
+        ModelEntry(
+            id: "flux-3-image-klein",
+            label: "FLUX 3 Image Klein",
+            subtitle: "Black Forest Labs · distilled text to image · 6B image model + 4B text encoder",
+            family: .flux3,
+            status: .available,
+            hfRepoID: "black-forest-labs/flux-3-image-klein",
+            snapshotRevision: "3b767ff9b5261d71645e2ec49d87d298d955238d",
+            requiredFiles: [
+                "transformer/config.json",
+                "transformer/diffusion_pytorch_model.safetensors.index.json",
+            ] + flux3TransformerShards + [
+                "text_encoder/config.json",
+                "text_encoder/model.safetensors.index.json",
+            ] + flux3TextEncoderShards + [
+                "text_encoder/tokenizer.json",
+                "text_encoder/tokenizer_config.json",
+                "text_encoder/vocab.json",
+                "text_encoder/merges.txt",
+                "text_encoder/chat_template.json",
+                "text_encoder/preprocessor_config.json",
+                "vae/config.json",
+                "vae/diffusion_pytorch_model.safetensors",
+            ],
+            allowedPrecisions: [8, 6, 4],
+            downloadSizeBytes: 20_320_941_745,
+            licenceName: "FLUX Kommunity",
+            licenceURL: "https://huggingface.co/black-forest-labs/flux-3-image-klein",
+            capabilities: ModelCapabilities(
+                supportsNegativePrompt: false,
+                supportsGuidance: false,
+                stepsMin: 1,
+                stepsMax: 50,
+                defaultSteps: 16,
+                sizeRules: SizeRules(
+                    minDimension: 16,
+                    maxDimension: nil,
+                    multiple: 16,
+                    defaultWidth: 1024,
+                    defaultHeight: 1024
+                )
+            ),
+            qdsModelIDs: ["flux-3-image-klein"]
+        ),
+        ModelEntry(
             id: "ideogram-4",
             label: "Ideogram 4",
+            subtitle: "Ideogram · typography & layout · dual 9B image model + 8B text encoder",
             family: .ideogram4,
             status: .available,
             hfRepoID: "ideogram-ai/ideogram-4-fp8",
             snapshotRevision: "ee79a7237b519f1402ceacf952f30c8a31ec5073",
             requiredFiles: [
+                "transformer/config.json",
                 "transformer/diffusion_pytorch_model.safetensors",
+                "unconditional_transformer/config.json",
                 "unconditional_transformer/diffusion_pytorch_model.safetensors",
+                "text_encoder/config.json",
                 "text_encoder/model.safetensors",
+                "vae/config.json",
+                "vae/diffusion_pytorch_model.safetensors",
                 "tokenizer/tokenizer.json",
                 "tokenizer/tokenizer_config.json",
-                "vae/diffusion_pytorch_model.safetensors",
+                "tokenizer/chat_template.jinja",
             ],
+            allowedPrecisions: [8, 6, 4],
+            downloadSizeBytes: 27_538_281_517,
+            licenceName: "Ideogram",
+            licenceURL: "https://huggingface.co/ideogram-ai/ideogram-4-fp8",
             capabilities: ModelCapabilities(
                 supportsNegativePrompt: false,
                 defaultSteps: 20,
@@ -370,6 +542,7 @@ public enum Catalogue {
         ModelEntry(
             id: "h3-image",
             label: "H3-Image",
+            subtitle: "MiniMax · text to image up to 16 MP · 33B image model + 32B text encoder",
             family: .h3image,
             status: .available,
             hfRepoID: "MiniMaxAI/MiniMax-H3-Image",
@@ -382,12 +555,20 @@ public enum Catalogue {
                 "vae_diffusers/diffusion_pytorch_model.safetensors",
                 "tokenizer/tokenizer.json",
                 "tokenizer/tokenizer_config.json",
-                "scheduler/scheduler_config.json",
+                "tokenizer/vocab.json",
+                "tokenizer/merges.txt",
             ],
+            externalTextEncoderRepoID: "MiniMaxAI/MiniMax-H3",
+            externalTextEncoderRevision: "main",
+            externalTextEncoderPathPrefix: "FL2VA/text_encoder",
             externalTextEncoderFiles: [
                 "config.json",
                 "model.safetensors.index.json",
             ] + h3TextEncoderShards,
+            allowedPrecisions: [8, 6, 4],
+            downloadSizeBytes: 135_357_504_685,
+            licenceName: "MiniMax Community",
+            licenceURL: "https://huggingface.co/MiniMaxAI/MiniMax-H3-Image",
             capabilities: ModelCapabilities(
                 supportsNegativePrompt: false,
                 stepsMin: 6,
@@ -408,36 +589,15 @@ public enum Catalogue {
 
         // ── Planned (Phase 4) ────────────────────────────────────────────
         ModelEntry(
-            id: "qwen-image-2.1",
-            label: "Qwen-Image 2.1",
-            family: .qwen21,
-            status: .planned,
-            hfRepoID: "Qwen/Qwen-Image-2.1",
-            snapshotRevision: "d26bb61231c349cf6b7896fa83353113880e1ba3",
-            requiredFiles: [],
-            capabilities: ModelCapabilities(
-                supportsNegativePrompt: true,
-                stepsMin: 1,
-                stepsMax: 100,
-                defaultSteps: 40,
-                sizeRules: SizeRules(
-                    minDimension: 32,
-                    maxDimension: nil,
-                    multiple: 32,
-                    defaultWidth: 2048,
-                    defaultHeight: 2048
-                )
-            ),
-            qdsModelIDs: ["qwen-image-2.1"]
-        ),
-        ModelEntry(
             id: "anima",
             label: "Anima",
+            subtitle: "Circlestone Labs · Cosmos-style DiT · 4-bit unsupported",
             family: .anima,
             status: .planned,
             hfRepoID: "circlestone-labs/Anima",
             snapshotRevision: nil,
             requiredFiles: [],
+            allowedPrecisions: [8, 6],
             capabilities: ModelCapabilities(
                 supportsNegativePrompt: true,
                 stepsMin: 1,
@@ -456,11 +616,13 @@ public enum Catalogue {
         ModelEntry(
             id: "anima-turbo",
             label: "Anima Turbo",
+            subtitle: "Circlestone Labs · distilled Cosmos-style DiT · 4-bit unsupported",
             family: .anima,
             status: .planned,
             hfRepoID: "circlestone-labs/Anima",
             snapshotRevision: nil,
             requiredFiles: [],
+            allowedPrecisions: [8, 6],
             capabilities: ModelCapabilities(
                 supportsNegativePrompt: true,
                 stepsMin: 1,
@@ -479,11 +641,13 @@ public enum Catalogue {
         ModelEntry(
             id: "realesrgan-x4plus",
             label: "Real-ESRGAN ×4",
+            subtitle: "Upscaler ×4",
             family: .realesrgan,
             status: .planned,
             hfRepoID: "mlx-community/Real-ESRGAN-x4plus",
             snapshotRevision: "16c284e716eeec6a5634154c813b9148d35e8ea8",
             requiredFiles: ["model.safetensors"],
+            allowedPrecisions: [8],
             capabilities: ModelCapabilities(
                 supportsNegativePrompt: false,
                 defaultSteps: 1,
@@ -500,11 +664,13 @@ public enum Catalogue {
         ModelEntry(
             id: "realesrgan-x4plus-anime",
             label: "Real-ESRGAN ×4 Anime",
+            subtitle: "Upscaler ×4 (anime)",
             family: .realesrgan,
             status: .planned,
             hfRepoID: "mlx-community/Real-ESRGAN-x4plus-anime-6B",
             snapshotRevision: nil,
             requiredFiles: ["model.safetensors"],
+            allowedPrecisions: [8],
             capabilities: ModelCapabilities(
                 supportsNegativePrompt: false,
                 defaultSteps: 1,
@@ -621,7 +787,8 @@ public enum Catalogue {
         )
     }
 
-    /// Pure function that validates parameters and builds a PROTOCOL.md `generate` request.
+    /// Pure function that validates parameters and builds a PROTOCOL.md `generate` request
+    /// targeting a converted model directory (`weights.converted`).
     public static func buildGenerateRequest(
         model: ModelEntry,
         parameters: GenerationParameters,
@@ -656,17 +823,22 @@ public enum Catalogue {
 
         try model.capabilities.sizeRules.validate(width: parameters.width, height: parameters.height)
 
-        if let neg = parameters.negativePrompt,
-           !neg.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-           !model.capabilities.supportsNegativePrompt {
+        let trimmedNegative = parameters.negativePrompt?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasNegative = !(trimmedNegative?.isEmpty ?? true)
+        if hasNegative && !model.capabilities.supportsNegativePrompt {
             throw CatalogueRequestError.negativePromptUnsupported(modelID: model.id)
         }
+        if parameters.guidance != nil && !model.capabilities.supportsGuidance {
+            throw CatalogueRequestError.unsupportedParameter(parameter: "guidance", family: model.family)
+        }
 
-        let wireWeights: EngineGenerateWeights
+        let wireWeights = EngineGenerateWeights(converted: weights.converted.path)
         var stepsOut: Int?
         var samplerOut: String?
         var presetOut: String?
         var minAreaOut: Int?
+        var negativeOut: String?
+        var guidanceOut: Double?
 
         switch model.family {
         case .krea2:
@@ -687,7 +859,6 @@ public enum Catalogue {
             }
             stepsOut = steps
             samplerOut = sampler
-            wireWeights = EngineGenerateWeights(root: weights.root.path)
 
         case .ideogram4:
             if parameters.steps != nil {
@@ -704,7 +875,6 @@ public enum Catalogue {
                 throw CatalogueRequestError.invalidPreset(preset, allowed: model.capabilities.presets)
             }
             presetOut = preset
-            wireWeights = EngineGenerateWeights(root: weights.root.path)
 
         case .h3image:
             if parameters.steps != nil {
@@ -716,9 +886,6 @@ public enum Catalogue {
             if parameters.preset != nil {
                 throw CatalogueRequestError.unsupportedParameter(parameter: "preset", family: .h3image)
             }
-            guard let teURL = weights.textEncoder else {
-                throw CatalogueRequestError.missingExternalTextEncoder(modelID: model.id)
-            }
             if let minArea = parameters.minArea {
                 let floor = model.capabilities.minAreaMinimum ?? 1024
                 guard minArea >= floor else {
@@ -726,7 +893,51 @@ public enum Catalogue {
                 }
                 minAreaOut = minArea
             }
-            wireWeights = EngineGenerateWeights(root: weights.root.path, textEncoder: teURL.path)
+
+        case .qwen21:
+            if parameters.sampler != nil {
+                throw CatalogueRequestError.unsupportedParameter(parameter: "sampler", family: .qwen21)
+            }
+            if parameters.preset != nil {
+                throw CatalogueRequestError.unsupportedParameter(parameter: "preset", family: .qwen21)
+            }
+            if parameters.minArea != nil {
+                throw CatalogueRequestError.unsupportedParameter(parameter: "minArea", family: .qwen21)
+            }
+            let steps = parameters.steps ?? model.capabilities.defaultSteps
+            if let minS = model.capabilities.stepsMin, let maxS = model.capabilities.stepsMax,
+               steps < minS || steps > maxS {
+                throw CatalogueRequestError.invalidSteps(steps, min: minS, max: maxS)
+            }
+            stepsOut = steps
+            if let g = parameters.guidance {
+                guard g.isFinite && g >= 0 else {
+                    throw CatalogueRequestError.invalidGuidance(g)
+                }
+                guidanceOut = g
+            } else if let defG = model.capabilities.defaultGuidance {
+                guidanceOut = defG
+            }
+            if hasNegative {
+                negativeOut = trimmedNegative
+            }
+
+        case .flux3:
+            if parameters.sampler != nil {
+                throw CatalogueRequestError.unsupportedParameter(parameter: "sampler", family: .flux3)
+            }
+            if parameters.preset != nil {
+                throw CatalogueRequestError.unsupportedParameter(parameter: "preset", family: .flux3)
+            }
+            if parameters.minArea != nil {
+                throw CatalogueRequestError.unsupportedParameter(parameter: "minArea", family: .flux3)
+            }
+            let steps = parameters.steps ?? model.capabilities.defaultSteps
+            if let minS = model.capabilities.stepsMin, let maxS = model.capabilities.stepsMax,
+               steps < minS || steps > maxS {
+                throw CatalogueRequestError.invalidSteps(steps, min: minS, max: maxS)
+            }
+            stepsOut = steps
 
         default:
             throw CatalogueRequestError.modelNotAvailable(id: model.id, status: model.status)
@@ -738,6 +949,8 @@ public enum Catalogue {
             family: model.family.rawValue,
             weights: wireWeights,
             prompt: parameters.prompt,
+            negativePrompt: negativeOut,
+            guidance: guidanceOut,
             width: parameters.width,
             height: parameters.height,
             images: images,

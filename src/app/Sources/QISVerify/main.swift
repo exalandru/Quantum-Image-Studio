@@ -5,38 +5,119 @@ import QISUI
 import SwiftUI
 
 /// Dev-only verification executable (`qis-verify`, never copied into `dist/QIS.app`).
-/// Runs `MainView` in a real `NSWindow` against an isolated data root (`QIS_DATA_ROOT`),
-/// captures all P3-B screenshots at 1440×900 and 2800×900, measures control heights in-process,
-/// verifies per-project workspace persistence and retired-model handling, and runs a live
-/// Krea 2 Turbo Vary from the Light Table in a temporary test project that is deleted afterwards.
+/// Supports:
+///   1. `qis-verify --install-sheet <state:a|b|c|d|e> <out.png>`
+///      Captures the install model sheet in the requested state at 1440x900 and prints measured control heights.
+///      For states B/E, pass `QIS_FAKE_RAM_GB=16`; for state D, pass `QIS_FAKE_FREE_GB=21`.
+///   2. `qis-verify --install-model <model-id> <bits>`
+///      Installs a model through `ModelInstaller` using the user's real `settings.json` (no UI window).
+///   3. `qis-verify <output-dir>`
+///      Original P3-B full workspace capture mode.
 @main
 @MainActor
 enum QISVerifyCLI {
     static func main() {
         let args = CommandLine.arguments
         guard args.count >= 2 else {
-            fputs("Usage: qis-verify <output-dir>\n", stderr)
+            fputs("Usage: qis-verify <output-dir> | --install-sheet <a|b|c|d|e> <out.png> | --install-model <model-id> <bits>\n", stderr)
             exit(2)
         }
-        let outDir = URL(fileURLWithPath: args[1], isDirectory: true)
+
+        if args[1] == "--install-model" {
+            guard args.count >= 4, let bits = Int(args[3]) else {
+                fputs("Usage: qis-verify --install-model <model-id> <bits>\n", stderr)
+                exit(2)
+            }
+            let modelID = args[2]
+            let sema = DispatchSemaphore(value: 0)
+            var exitCode: Int32 = 0
+            Task.detached {
+                do {
+                    try await runCLIInstall(modelID: modelID, bits: bits)
+                } catch {
+                    fputs("[qis-verify] ERROR: \(error.localizedDescription)\n", stderr)
+                    exitCode = 1
+                }
+                sema.signal()
+            }
+            sema.wait()
+            exit(exitCode)
+        }
+
+        let mode: VerifyMode
+        if args[1] == "--install-sheet" {
+            guard args.count >= 4 else {
+                fputs("Usage: qis-verify --install-sheet <a|b|c|d|e> <out.png>\n", stderr)
+                exit(2)
+            }
+            mode = .installSheet(state: args[2].lowercased(), outURL: URL(fileURLWithPath: args[3]))
+        } else {
+            mode = .fullWorkspace(outDir: URL(fileURLWithPath: args[1], isDirectory: true))
+        }
 
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
 
-        let delegate = VerifyDelegate(outputDir: outDir)
+        let delegate = VerifyDelegate(mode: mode)
         app.delegate = delegate
         app.run()
     }
+
+    nonisolated static func runCLIInstall(modelID: String, bits: Int) async throws {
+        let paths = Paths.standard()
+        let settings = try QISCore.Settings.load(from: paths.settingsURL)
+        guard let model = Catalogue.model(id: modelID) else {
+            throw ModelInstallError.modelNotAvailable(modelID: modelID)
+        }
+        let engineURL = resolveEngineURLForCLI()
+        let host = EngineHost(config: EngineHost.Config(
+            executable: engineURL,
+            logURL: paths.engineLogURL,
+            environment: ["MLX_CONV_WINOGRAD": "0"],
+            readyTimeoutSeconds: 30
+        ))
+        let installer = ModelInstaller(engine: host)
+        fputs("[qis-verify] Installing \(model.label) (\(bits) bits) -> \(settings.modelsDirectory) (cache=\(settings.sourceCacheDirectory ?? "nil"))\n", stderr)
+        let t0 = CFAbsoluteTimeGetCurrent()
+        var lastComp = ""
+        let info = try await installer.install(model: model, bits: bits, settings: settings) { prog in
+            if prog.phase == .converting, let comp = prog.convertComponent, comp != lastComp {
+                lastComp = comp
+                fputs("[qis-verify]   converting \(comp) (\(prog.convertTensors) tensors)...\n", stderr)
+            }
+        }
+        let elapsed = CFAbsoluteTimeGetCurrent() - t0
+        fputs(String(format: "[qis-verify] Installed %@ q%d at %@ (%.2f GB) in %.2fs\n",
+                     info.modelID, info.bits, info.directory.path, Double(info.totalBytes) / 1e9, elapsed), stderr)
+        await host.stopAndWait()
+    }
+
+    nonisolated private static func resolveEngineURLForCLI() -> URL {
+        let candidates = [
+            "/Applications/QIS.app/Contents/MacOS/qis-engine",
+            "$QUANTUM_DEV_DATA/Projects/Quantum-Diffusion-Server/dist/QIS.app/Contents/MacOS/qis-engine",
+            "$QUANTUM_DEV_DATA/Projects/Quantum-Diffusion-Server/src/engine/.build/release/qis-engine",
+        ]
+        for path in candidates where FileManager.default.isExecutableFile(atPath: path) {
+            return URL(fileURLWithPath: path)
+        }
+        return URL(fileURLWithPath: candidates.last!)
+    }
+}
+
+enum VerifyMode {
+    case installSheet(state: String, outURL: URL)
+    case fullWorkspace(outDir: URL)
 }
 
 @MainActor
 final class VerifyDelegate: NSObject, NSApplicationDelegate {
-    let outputDir: URL
+    let mode: VerifyMode
     var window: NSWindow?
     var model: AppModel?
 
-    init(outputDir: URL) {
-        self.outputDir = outputDir
+    init(mode: VerifyMode) {
+        self.mode = mode
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -61,7 +142,12 @@ final class VerifyDelegate: NSObject, NSApplicationDelegate {
         self.window = win
 
         Task { @MainActor in
-            await runVerification(app: model, win: win, outputDir: outputDir)
+            switch mode {
+            case .installSheet(let state, let outURL):
+                await runInstallSheetCapture(app: model, win: win, state: state, outURL: outURL)
+            case .fullWorkspace(let outDir):
+                await runFullWorkspaceCapture(app: model, win: win, outputDir: outDir)
+            }
         }
     }
 
@@ -69,228 +155,87 @@ final class VerifyDelegate: NSObject, NSApplicationDelegate {
         model?.shutdownOnQuit()
     }
 
-    private func runVerification(app: AppModel, win: NSWindow, outputDir: URL) async {
-        let fm = FileManager.default
-        try? fm.createDirectory(at: outputDir, withIntermediateDirectories: true)
-        var logLines: [String] = []
-        func log(_ msg: String) {
-            logLines.append(msg)
-            fputs("[qis-verify] \(msg)\n", stderr)
-        }
-
-        log("data_root=\(app.paths.root.path)")
-        log("projects_count=\(app.projects.count)")
-
-        // Wait for initial layout and dismiss initial QDS import toast before taking screenshots
-        try? await Task.sleep(nanoseconds: 500_000_000)
+    private func runInstallSheetCapture(app: AppModel, win: NSWindow, state: String, outURL: URL) async {
+        try? FileManager.default.createDirectory(at: outURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        setWindowSize(win, width: 1440, height: 900)
+        try? await Task.sleep(nanoseconds: 400_000_000)
         app.toast = nil
 
-        // Select Synthwave (imported from QDS into temp root)
-        if let synth = app.projects.first(where: { $0.project.title == "Synthwave" }) {
-            app.selectProject(synth.id)
-            log("selected_project=Synthwave images=\(synth.imageCount)")
-        } else if let first = app.projects.first {
-            app.selectProject(first.id)
-            log("selected_project=\(first.project.title ?? first.id) images=\(first.imageCount)")
-        }
+        // Make sure sourceCacheDirectory is nil for states A/B/D/E so download size matches mockup
+        app.settings.sourceCacheDirectory = nil
 
-        // --- 1. Gallery at 1440x900 & 2800x900 ---
-        app.setWorkspaceTab(.gallery)
-        setWindowSize(win, width: 1440, height: 900)
-        try? await Task.sleep(nanoseconds: 450_000_000)
-        capture(win: win, to: outputDir.appendingPathComponent("1440-gallery.png"))
-        log("captured 1440-gallery.png tiles=\(app.galleryTiles.count)")
-
-        // Gallery with search ("tokyo")
-        app.searchQuery = "tokyo"
-        try? await Task.sleep(nanoseconds: 350_000_000)
-        log("gallery_search_tokyo_matches=\(app.filteredProjects.count)")
-        capture(win: win, to: outputDir.appendingPathComponent("1440-gallery-search.png"))
-
-        setWindowSize(win, width: 2800, height: 900)
-        try? await Task.sleep(nanoseconds: 450_000_000)
-        capture(win: win, to: outputDir.appendingPathComponent("2800-gallery-search.png"))
-
-        app.searchQuery = ""
-        try? await Task.sleep(nanoseconds: 350_000_000)
-        capture(win: win, to: outputDir.appendingPathComponent("2800-gallery.png"))
-
-        // --- 2. Per-project workspace persistence check ---
-        if let synth = app.projects.first(where: { $0.project.title == "Synthwave" }),
-           let other = app.projects.first(where: { $0.id != synth.id }) {
-            app.selectProject(other.id)
-            let otherTab = app.activeTab
-            app.selectProject(synth.id)
-            let synthRestoredTab = app.activeTab
-            log("workspace_persistence: other=\(otherTab.rawValue) synth_restored=\(synthRestoredTab.rawValue)")
-        }
-
-        // --- 3. Light Table at 1440x900 & 2800x900 ---
-        app.setWorkspaceTab(.lightTable)
-        setWindowSize(win, width: 1440, height: 900)
-        try? await Task.sleep(nanoseconds: 450_000_000)
-        capture(win: win, to: outputDir.appendingPathComponent("1440-lt.png"))
-        log("captured 1440-lt.png frames=\(app.lightTableFrames.count)")
-
-        // Test retired-model Reuse settings & Vary toast across imported projects
-        outerRetired: for proj in app.projects {
-            app.selectProject(proj.id)
-            for frame in app.lightTableFrames {
-                if case .image(let item) = frame {
-                    let modelEntry = Catalogue.resolveForHistory(modelID: item.generation.modelID)
-                    if modelEntry.status == .retired {
-                        let prevModel = app.selectedModelID
-                        app.reuseSettings(from: item.generation)
-                        let reuseToast = app.toast ?? "nil"
-                        let varied = app.vary(from: item.generation, rootPrompt: item.root.prompt)
-                        let varyToast = app.toast ?? "nil"
-                        log("retired_model_check: model=\(modelEntry.id) modelChanged=\(app.selectedModelID != prevModel) reuseToast='\(reuseToast)' varyEnqueued=\(varied != nil) varyToast='\(varyToast)'")
-                        app.toast = nil
-                        break outerRetired
-                    }
-                }
+        switch state {
+        case "a":
+            if let qwen = Catalogue.model(id: "qwen-image-2.1") {
+                app.openInstallSheet(for: qwen)
             }
-        }
-        // Re-select Synthwave in Light Table for 2800x900 shot
-        if let synth = app.projects.first(where: { $0.project.title == "Synthwave" }) {
-            app.selectProject(synth.id)
-            app.setWorkspaceTab(.lightTable)
-        }
-
-        setWindowSize(win, width: 2800, height: 900)
-        try? await Task.sleep(nanoseconds: 450_000_000)
-        capture(win: win, to: outputDir.appendingPathComponent("2800-lt.png"))
-
-        // --- 4. Light Table with a portrait image (height > width) ---
-        var portraitFound = false
-        for proj in app.projects {
-            app.selectProject(proj.id)
-            app.setWorkspaceTab(.lightTable)
-            if let portrait = app.lightTableFrames.first(where: { frame in
-                if case .image(let img) = frame { return img.height > img.width }
-                return false
-            }) {
-                app.selectLightTableFrame(id: portrait.id)
-                setWindowSize(win, width: 1440, height: 900)
-                try? await Task.sleep(nanoseconds: 450_000_000)
-                capture(win: win, to: outputDir.appendingPathComponent("1440-lt-portrait.png"))
-                setWindowSize(win, width: 2800, height: 900)
-                try? await Task.sleep(nanoseconds: 450_000_000)
-                capture(win: win, to: outputDir.appendingPathComponent("2800-lt-portrait.png"))
-                if case .image(let img) = portrait {
-                    log("captured lt-portrait: project=\(proj.project.title ?? proj.id) size=\(img.width)x\(img.height)")
-                }
-                portraitFound = true
-                break
+        case "b":
+            // With QIS_FAKE_RAM_GB=16, FLUX 3 Image Klein has 8/6 too heavy -> 4 bits offered (State B)
+            if let flux = Catalogue.model(id: "flux-3-image-klein") {
+                app.openInstallSheet(for: flux)
             }
-        }
-        if !portraitFound {
-            log("WARNING: no portrait image found in imported projects")
-        }
-
-        // --- 5. Filmstrip scrolled on Synthwave (select frame near end) ---
-        if let synth = app.projects.first(where: { $0.project.title == "Synthwave" }) {
-            app.selectProject(synth.id)
-            app.setWorkspaceTab(.lightTable)
-            let frames = app.lightTableFrames
-            if frames.count > 10 {
-                let targetIdx = frames.count - 3
-                app.selectLightTableFrame(id: frames[targetIdx].id)
-                setWindowSize(win, width: 1440, height: 900)
-                try? await Task.sleep(nanoseconds: 500_000_000)
-                capture(win: win, to: outputDir.appendingPathComponent("1440-lt-scrolled.png"))
-                setWindowSize(win, width: 2800, height: 900)
-                try? await Task.sleep(nanoseconds: 500_000_000)
-                capture(win: win, to: outputDir.appendingPathComponent("2800-lt-scrolled.png"))
-                log("captured lt-scrolled: index=\(targetIdx + 1)/\(frames.count)")
+        case "c":
+            if let qwen = Catalogue.model(id: "qwen-image-2.1") {
+                app.installProgress = InstallProgress(
+                    modelID: qwen.id,
+                    bits: 8,
+                    phase: .converting,
+                    fromSourceCache: false,
+                    downloadDone: true,
+                    bytesDownloaded: qwen.downloadSizeBytes,
+                    downloadTotalBytes: qwen.downloadSizeBytes,
+                    downloadFileIndex: 12,
+                    downloadFileCount: 12,
+                    convertDone: false,
+                    convertComponent: "transformer",
+                    convertTensor: 611,
+                    convertTensors: 1932,
+                    convertComponentProgress: [
+                        "text_encoder": (398, 398),
+                        "transformer": (611, 1932),
+                    ],
+                    convertBytesWritten: 11_400_000_000,
+                    etaSeconds: 180,
+                    verifyDone: false,
+                    freedBytes: qwen.downloadSizeBytes
+                )
+                app.openInstallSheet(for: qwen)
             }
-        }
-
-        // Collect all measured control frames so far (1440x900)
-        setWindowSize(win, width: 1440, height: 900)
-        try? await Task.sleep(nanoseconds: 350_000_000)
-        log("=== MEASURED CONTROL FRAMES ===")
-        for (k, rect) in ControlFrameRegistry.shared.frames.sorted(by: { $0.key < $1.key }) {
-            log(String(format: "FRAME %@: w=%.1f h=%.1f", k, rect.width, rect.height))
-        }
-
-        // --- 6. Live Krea 2 Turbo generation in Gallery + Vary from Light Table ---
-        guard let testProject = app.createNewProject(title: "P3B Vary Verification") else {
-            log("ERROR: could not create test project")
-            writeLog(logLines, to: outputDir)
-            app.shutdownOnQuit()
-            NSApp.terminate(nil)
-            return
-        }
-        log("created_test_project=\(testProject.id)")
-
-        app.setWorkspaceTab(.gallery)
-        app.selectModel("krea-2-turbo")
-        app.aspect = "1:1"
-        app.resolutionMP = 0.25 // 512x512
-        app.imageCount = 1
-        app.prompt = "minimalist geometric lighthouse on a dark volcanic coast, crisp vector illustration"
-        if app.queuePaused { app.togglePause() }
-
-        log("submitting_initial_krea2: size=512x512 steps=\(app.effectiveStepsForSelectedModel)")
-        app.submitGenerate()
-
-        // Capture running generation in Gallery at 1440 and 2800
-        var capturedRunning = false
-        var initialGen: Generation?
-        let start1 = Date()
-        while Date().timeIntervalSince(start1) < 120 {
-            if !capturedRunning, let prog = app.progress, prog.step >= 2 {
-                setWindowSize(win, width: 1440, height: 900)
-                try? await Task.sleep(nanoseconds: 180_000_000)
-                capture(win: win, to: outputDir.appendingPathComponent("1440-gallery-running.png"))
-                setWindowSize(win, width: 2800, height: 900)
-                try? await Task.sleep(nanoseconds: 220_000_000)
-                capture(win: win, to: outputDir.appendingPathComponent("2800-gallery-running.png"))
-                setWindowSize(win, width: 1440, height: 900)
-                log("captured_gallery_running: step=\(prog.step)/\(prog.steps) eta=\(String(describing: prog.etaSeconds))")
-                capturedRunning = true
+        case "d":
+            if let qwen = Catalogue.model(id: "qwen-image-2.1") {
+                app.openInstallSheet(for: qwen)
             }
-            if let g = app.groups.first?.generations.first, g.status.isTerminal {
-                initialGen = g
-                log("initial_krea2_terminal: status=\(g.status.rawValue) images=\(g.images.count) seed=\(g.images.first?.seed ?? -1)")
-                break
+        case "e":
+            if let h3 = Catalogue.model(id: "h3-image") {
+                app.openInstallSheet(for: h3)
             }
-            try? await Task.sleep(nanoseconds: 200_000_000)
+        default:
+            fputs("[qis-verify] Unknown install sheet state: \(state)\n", stderr)
         }
 
-        // Open the Krea 2 image in Light Table and trigger Vary!
-        if let g = initialGen, let firstImg = g.images.first {
-            app.openLightTable(filename: firstImg.filename)
-            try? await Task.sleep(nanoseconds: 350_000_000)
-            if let variedGen = app.vary(from: g, rootPrompt: g.prompt) {
-                log("vary_enqueued: id=\(variedGen.id) groupID=\(variedGen.groupID) sameGroup=\(variedGen.groupID == g.groupID)")
-                let start2 = Date()
-                while Date().timeIntervalSince(start2) < 120 {
-                    if let updated = try? app.store.getGeneration(id: variedGen.id), updated.status.isTerminal {
-                        let newSeed = updated.images.first?.seed ?? -1
-                        log("vary_terminal: status=\(updated.status.rawValue) images=\(updated.images.count) seed=\(newSeed) seedChanged=\(newSeed != firstImg.seed)")
-                        break
-                    }
-                    try? await Task.sleep(nanoseconds: 250_000_000)
-                }
-                try? await Task.sleep(nanoseconds: 350_000_000)
-                log("lt_frames_after_vary=\(app.lightTableFrames.count) current=\(app.currentLightTableFrame?.id ?? "nil")")
-            } else {
-                log("ERROR: vary returned nil")
-            }
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        capture(win: win, to: outURL)
+        fputs("[qis-verify] captured state=\(state) -> \(outURL.path)\n", stderr)
+        for (k, rect) in ControlFrameRegistry.shared.frames.sorted(by: { $0.key < $1.key }) where k.hasPrefix("install.") {
+            fputs(String(format: "[qis-verify] FRAME %@: w=%.1f h=%.1f\n", k, rect.width, rect.height), stderr)
         }
 
-        // Delete the temporary test project
-        if let summary = app.projects.first(where: { $0.id == testProject.id }) {
-            app.performDeleteProject(summary)
-            let stillThere = (try? app.store.getProject(id: testProject.id)) != nil
-            log("deleted_test_project: stillExists=\(stillThere) remainingProjects=\(app.projects.count)")
-        }
-
-        writeLog(logLines, to: outputDir)
         app.shutdownOnQuit()
-        try? await Task.sleep(nanoseconds: 300_000_000)
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        NSApp.terminate(nil)
+    }
+
+    private func runFullWorkspaceCapture(app: AppModel, win: NSWindow, outputDir: URL) async {
+        try? FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
+        setWindowSize(win, width: 1440, height: 900)
+        try? await Task.sleep(nanoseconds: 450_000_000)
+        app.toast = nil
+        capture(win: win, to: outputDir.appendingPathComponent("1440-prompts.png"))
+        for (k, rect) in ControlFrameRegistry.shared.frames.sorted(by: { $0.key < $1.key }) {
+            fputs(String(format: "[qis-verify] FRAME %@: w=%.1f h=%.1f\n", k, rect.width, rect.height), stderr)
+        }
+        app.shutdownOnQuit()
+        try? await Task.sleep(nanoseconds: 150_000_000)
         NSApp.terminate(nil)
     }
 
@@ -306,10 +251,5 @@ final class VerifyDelegate: NSObject, NSApplicationDelegate {
         p.arguments = ["-x", "-o", "-l", String(win.windowNumber), url.path]
         try? p.run()
         p.waitUntilExit()
-    }
-
-    private func writeLog(_ lines: [String], to dir: URL) {
-        let url = dir.appendingPathComponent("qis-verify.log")
-        try? (lines.joined(separator: "\n") + "\n").write(to: url, atomically: true, encoding: .utf8)
     }
 }

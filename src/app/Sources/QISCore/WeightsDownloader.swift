@@ -64,6 +64,20 @@ public enum WeightsDownloadError: Error, LocalizedError, Equatable {
     }
 }
 
+// MARK: - Protocol
+
+public protocol WeightsDownloading: AnyObject, Sendable {
+    func downloadFiles(
+        repoID: String,
+        revision: String,
+        files: [String],
+        into cacheDirectory: URL,
+        modelID: String,
+        onProgress: (@Sendable (WeightsDownloadProgress) -> Void)?
+    ) async throws
+    func cancel()
+}
+
 // MARK: - WeightsDownloader
 
 /// Resumable Hugging Face Hub downloader writing the standard `huggingface_hub` cache layout:
@@ -72,7 +86,7 @@ public enum WeightsDownloadError: Error, LocalizedError, Equatable {
 /// Supports `Range` resume from `.incomplete`, read-only token lookup (`HF_TOKEN` or `$HF_HOME/token`),
 /// gated-repo licence errors, SHA-256 verification for LFS files, progress, and cancellation.
 /// Runs one download at a time, independently of `EngineHost`/`GenerationQueue`.
-public final class WeightsDownloader: @unchecked Sendable {
+public final class WeightsDownloader: WeightsDownloading, @unchecked Sendable {
     public var baseURL: URL
     public var environment: [String: String]
     public var homeDirectory: URL
@@ -135,17 +149,23 @@ public final class WeightsDownloader: @unchecked Sendable {
         task?.cancel()
     }
 
-    /// Downloads all missing snapshot files for a catalogue model into `settings.modelsDirectoryURL`.
+    /// Downloads all missing snapshot files for a catalogue model into `cacheDirectory` (default: `settings.downloadsDirectoryURL`).
     @discardableResult
     public func downloadMissingFiles(
         for model: ModelEntry,
         settings: Settings,
+        into cacheDirectory: URL? = nil,
         onProgress: (@Sendable (WeightsDownloadProgress) -> Void)? = nil
-    ) async throws -> ResolvedWeights {
+    ) async throws -> SourceSnapshotResolution {
         guard let repoID = model.hfRepoID, !repoID.isEmpty else {
             throw WeightsDownloadError.missingHFRepo(modelID: model.id)
         }
-        let resolvedBefore = WeightsResolver.resolve(model: model, settings: settings)
+        let targetDir = cacheDirectory ?? settings.downloadsDirectoryURL
+        let resolvedBefore = WeightsResolver.resolveSourceSnapshot(
+            model: model,
+            cacheDirectory: targetDir,
+            h3TextEncoderDirectory: settings.h3TextEncoderDirectoryURL
+        )
         let snapshotMissing = resolvedBefore.missingFiles
             .map(\.relativePath)
             .filter { model.requiredFiles.contains($0) }
@@ -159,12 +179,16 @@ public final class WeightsDownloader: @unchecked Sendable {
             repoID: repoID,
             revision: revision,
             files: snapshotMissing,
-            into: settings.modelsDirectoryURL,
+            into: targetDir,
             modelID: model.id,
             onProgress: onProgress
         )
 
-        return WeightsResolver.resolve(model: model, settings: settings)
+        return WeightsResolver.resolveSourceSnapshot(
+            model: model,
+            cacheDirectory: targetDir,
+            h3TextEncoderDirectory: settings.h3TextEncoderDirectoryURL
+        )
     }
 
     /// Downloads explicit relative file paths from `repoID` at `revision` into `modelsDirectory`

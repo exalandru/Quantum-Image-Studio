@@ -35,6 +35,7 @@ public struct GenerationParams: Codable, Equatable, Sendable {
     public var sampler: String?
     public var preset: String?
     public var minArea: Int?
+    public var guidance: Double?
     public var imageStrength: Double?
     public var stepsFromPreset: Bool?
 
@@ -42,6 +43,7 @@ public struct GenerationParams: Codable, Equatable, Sendable {
         case sampler
         case preset
         case minArea = "min_area"
+        case guidance
         case imageStrength = "image_strength"
         case stepsFromPreset = "steps_from_preset"
     }
@@ -50,12 +52,14 @@ public struct GenerationParams: Codable, Equatable, Sendable {
         sampler: String? = nil,
         preset: String? = nil,
         minArea: Int? = nil,
+        guidance: Double? = nil,
         imageStrength: Double? = nil,
         stepsFromPreset: Bool? = nil
     ) {
         self.sampler = sampler
         self.preset = preset
         self.minArea = minArea
+        self.guidance = guidance
         self.imageStrength = imageStrength
         self.stepsFromPreset = stepsFromPreset
     }

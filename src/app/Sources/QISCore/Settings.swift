@@ -64,12 +64,20 @@ private struct DynamicCodingKey: CodingKey {
 /// Application settings stored as JSON on disk.
 /// Unknown top-level keys are preserved on rewrite so future or external fields are never lost.
 public struct Settings: Codable, Equatable, Sendable {
-    public static let defaultModelsDirectory = "$QUANTUM_DEV_DATA/AI Models/Diffusion"
+    /// Default directory for QIS's own converted models (`~/Library/Application Support/com.exalandru.qis/models`).
+    public static var defaultModelsDirectory: String {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/com.exalandru.qis/models", isDirectory: true)
+            .path
+    }
     public static let defaultH3TextEncoderDirectory =
         "$QUANTUM_DEV_DATA/Projects/QuantumFilmMaker/.models/h3/release/FL2VA/text_encoder"
     public static let defaultEngineIdleSeconds = 300
 
+    /// Directory holding QIS's own converted models (`<modelsDirectory>/<model-id>/q<bits>/`).
     public var modelsDirectory: String
+    /// Optional read-only Hugging Face cache used as a download source when it already holds the files; never deleted from.
+    public var sourceCacheDirectory: String?
     public var h3TextEncoderDirectory: String
     public var engineIdleSeconds: Int
     public var queuePaused: Bool
@@ -81,12 +89,26 @@ public struct Settings: Codable, Equatable, Sendable {
         URL(fileURLWithPath: modelsDirectory, isDirectory: true)
     }
 
+    public var downloadsDirectoryURL: URL {
+        modelsDirectoryURL.appendingPathComponent(".downloads", isDirectory: true)
+    }
+
+    public var sourceCacheDirectoryURL: URL? {
+        guard let raw = sourceCacheDirectory?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty
+        else {
+            return nil
+        }
+        return URL(fileURLWithPath: raw, isDirectory: true)
+    }
+
     public var h3TextEncoderDirectoryURL: URL {
         URL(fileURLWithPath: h3TextEncoderDirectory, isDirectory: true)
     }
 
     public init(
         modelsDirectory: String = Settings.defaultModelsDirectory,
+        sourceCacheDirectory: String? = nil,
         h3TextEncoderDirectory: String = Settings.defaultH3TextEncoderDirectory,
         engineIdleSeconds: Int = Settings.defaultEngineIdleSeconds,
         queuePaused: Bool = false,
@@ -94,6 +116,7 @@ public struct Settings: Codable, Equatable, Sendable {
         unknownFields: [String: JSONValue] = [:]
     ) {
         self.modelsDirectory = modelsDirectory
+        self.sourceCacheDirectory = sourceCacheDirectory
         self.h3TextEncoderDirectory = h3TextEncoderDirectory
         self.engineIdleSeconds = engineIdleSeconds
         self.queuePaused = queuePaused
@@ -103,6 +126,7 @@ public struct Settings: Codable, Equatable, Sendable {
 
     private enum KnownKey: String, CaseIterable {
         case modelsDirectory
+        case sourceCacheDirectory
         case h3TextEncoderDirectory
         case engineIdleSeconds
         case queuePaused
@@ -117,6 +141,16 @@ public struct Settings: Codable, Equatable, Sendable {
             String.self,
             forKey: DynamicCodingKey(stringValue: KnownKey.modelsDirectory.rawValue)
         ) ?? Settings.defaultModelsDirectory
+
+        let decodedSourceCache = try container.decodeIfPresent(
+            String.self,
+            forKey: DynamicCodingKey(stringValue: KnownKey.sourceCacheDirectory.rawValue)
+        )
+        if let trimmed = decodedSourceCache?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+            self.sourceCacheDirectory = trimmed
+        } else {
+            self.sourceCacheDirectory = nil
+        }
 
         self.h3TextEncoderDirectory = try container.decodeIfPresent(
             String.self,
@@ -153,6 +187,9 @@ public struct Settings: Codable, Equatable, Sendable {
             try container.encode(v, forKey: DynamicCodingKey(stringValue: k))
         }
         try container.encode(modelsDirectory, forKey: DynamicCodingKey(stringValue: KnownKey.modelsDirectory.rawValue))
+        if let sourceCacheDirectory, !sourceCacheDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            try container.encode(sourceCacheDirectory, forKey: DynamicCodingKey(stringValue: KnownKey.sourceCacheDirectory.rawValue))
+        }
         try container.encode(h3TextEncoderDirectory, forKey: DynamicCodingKey(stringValue: KnownKey.h3TextEncoderDirectory.rawValue))
         try container.encode(engineIdleSeconds, forKey: DynamicCodingKey(stringValue: KnownKey.engineIdleSeconds.rawValue))
         try container.encode(queuePaused, forKey: DynamicCodingKey(stringValue: KnownKey.queuePaused.rawValue))

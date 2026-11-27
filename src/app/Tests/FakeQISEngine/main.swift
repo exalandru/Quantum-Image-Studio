@@ -1,4 +1,5 @@
 import CoreGraphics
+import CryptoKit
 import Darwin
 import Foundation
 import ImageIO
@@ -32,6 +33,9 @@ let errorCode = env["FAKE_ENGINE_ERROR_CODE"] ?? "internal"
 let errorMessage = env["FAKE_ENGINE_ERROR_MESSAGE"] ?? "scripted failure"
 let markerFile = env["FAKE_ENGINE_MARKER_FILE"]
 let requestLogFile = env["FAKE_ENGINE_LOG_FILE"]
+let convertMode = env["FAKE_ENGINE_CONVERT_MODE"] ?? "succeed"
+let convertTensorDelayMs = Int(env["FAKE_ENGINE_CONVERT_DELAY_MS"] ?? "10") ?? 10
+let convertTensorsPerComponent = Int(env["FAKE_ENGINE_CONVERT_TENSORS"] ?? "4") ?? 4
 
 if mode == "ignore_quit" {
     signal(SIGTERM, SIG_IGN)
@@ -114,7 +118,7 @@ emit([
     "event": "ready",
     "protocol": 1,
     "pid": Int(getpid()),
-    "families": ["krea2", "ideogram4", "h3image"],
+    "families": ["krea2", "ideogram4", "h3image", "qwen21", "flux3"],
 ])
 
 let cond = NSCondition()
@@ -123,6 +127,7 @@ var activeID: String?
 var cancelRequested = false
 var quitRequested = false
 var pendingGenerate: [String: Any]?
+var pendingConvert: [String: Any]?
 var pendingUnload = false
 var loadedFamily: String?
 
@@ -151,6 +156,24 @@ Thread.detachNewThread {
                 activeID = obj["id"] as? String
                 cancelRequested = false
                 pendingGenerate = obj
+                cond.broadcast()
+                cond.unlock()
+            }
+
+        case "convert":
+            appendRequestLog(line)
+            cond.lock()
+            if busy {
+                let reqID = obj["id"] as? String
+                cond.unlock()
+                var payload: [String: Any] = ["event": "error", "code": "busy", "message": "engine is busy"]
+                if let reqID { payload["id"] = reqID }
+                emit(payload)
+            } else {
+                busy = true
+                activeID = obj["id"] as? String
+                cancelRequested = false
+                pendingConvert = obj
                 cond.broadcast()
                 cond.unlock()
             }
@@ -204,15 +227,17 @@ Thread.detachNewThread {
 
 while true {
     cond.lock()
-    while pendingGenerate == nil && !pendingUnload && !quitRequested {
+    while pendingGenerate == nil && pendingConvert == nil && !pendingUnload && !quitRequested {
         cond.wait()
     }
-    if pendingGenerate == nil && !pendingUnload && quitRequested {
+    if pendingGenerate == nil && pendingConvert == nil && !pendingUnload && quitRequested {
         cond.unlock()
         break
     }
     let gen = pendingGenerate
     pendingGenerate = nil
+    let conv = pendingConvert
+    pendingConvert = nil
     let doUnload = pendingUnload
     pendingUnload = false
     cond.unlock()
@@ -220,6 +245,114 @@ while true {
     if doUnload {
         loadedFamily = nil
         emit(["event": "unloaded"])
+    } else if let obj = conv {
+        loadedFamily = nil
+        let id = (obj["id"] as? String) ?? "unknown"
+        let family = (obj["family"] as? String) ?? "krea2"
+        let bits = (obj["bits"] as? Int) ?? 8
+        let outPath = (obj["out"] as? String) ?? "/tmp/fake-converted"
+        let outURL = URL(fileURLWithPath: outPath, isDirectory: true)
+        let partialURL = URL(fileURLWithPath: outPath + ".partial", isDirectory: true)
+        let fm = FileManager.default
+
+        if convertMode == "fail" {
+            emit(["event": "error", "id": id, "code": errorCode, "message": errorMessage])
+        } else {
+            try? fm.removeItem(at: partialURL)
+            try? fm.createDirectory(at: partialURL, withIntermediateDirectories: true)
+
+            let components = ["text_encoder", "transformer", "vae", "tokenizer"]
+            var bytesWritten: Int64 = 0
+            var wasCancelled = false
+
+            outerConv: for comp in components {
+                let compDir = partialURL.appendingPathComponent(comp, isDirectory: true)
+                try? fm.createDirectory(at: compDir, withIntermediateDirectories: true)
+                let count = max(1, convertTensorsPerComponent)
+                for t in 1...count {
+                    cond.lock()
+                    let c = cancelRequested
+                    cond.unlock()
+                    if c {
+                        wasCancelled = true
+                        break outerConv
+                    }
+                    if convertTensorDelayMs > 0 {
+                        usleep(useconds_t(convertTensorDelayMs * 1000))
+                    }
+                    bytesWritten += 1024
+                    emit([
+                        "event": "convert_progress",
+                        "id": id,
+                        "component": comp,
+                        "tensor": t,
+                        "tensors": count,
+                        "bytesWritten": NSNumber(value: bytesWritten),
+                    ])
+                }
+            }
+
+            if wasCancelled {
+                try? fm.removeItem(at: partialURL)
+                emit(["event": "cancelled", "id": id])
+            } else {
+                // Write a valid qis-model.json + dummy files with real SHA-256 (or corrupted if convertMode == "corrupt_sha")
+                var compManifests: [String: Any] = [:]
+                var totalBytes: Int64 = 0
+                let fileSpecs: [(String, String, Bool)] = [
+                    ("text_encoder", "text_encoder/model.safetensors", true),
+                    ("transformer", "transformer/diffusion_pytorch_model.safetensors", true),
+                    ("vae", "vae/diffusion_pytorch_model.safetensors", false),
+                    ("tokenizer", "tokenizer/tokenizer.json", false),
+                ]
+                for (compName, relPath, isQuant) in fileSpecs {
+                    let payload = Data("fake-\(family)-q\(bits)-\(compName)".utf8)
+                    let fileURL = partialURL.appendingPathComponent(relPath, isDirectory: false)
+                    try? fm.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try? payload.write(to: fileURL)
+                    let digest = SHA256.hash(data: payload).map { String(format: "%02x", $0) }.joined()
+                    let sha = (convertMode == "corrupt_sha" && compName == "transformer")
+                        ? String(repeating: "0", count: 64)
+                        : digest
+                    let sz = Int64(payload.count)
+                    totalBytes += sz
+                    var cObj: [String: Any] = [
+                        "quantized": isQuant,
+                        "files": [["path": relPath, "bytes": sz, "sha256": sha]],
+                        "totalBytes": sz,
+                    ]
+                    if isQuant {
+                        cObj["bits"] = bits
+                        cObj["groupSize"] = 64
+                    }
+                    compManifests[compName] = cObj
+                }
+                let manifestObj: [String: Any] = [
+                    "formatVersion": 1,
+                    "family": family,
+                    "bits": bits,
+                    "groupSize": 64,
+                    "predicateVersion": 1,
+                    "components": compManifests,
+                ]
+                if let mData = try? JSONSerialization.data(withJSONObject: manifestObj, options: [.prettyPrinted, .sortedKeys]) {
+                    try? mData.write(to: partialURL.appendingPathComponent("qis-model.json"))
+                }
+                try? fm.createDirectory(at: outURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                if fm.fileExists(atPath: outURL.path) {
+                    try? fm.removeItem(at: outURL)
+                }
+                _ = rename(partialURL.path, outURL.path)
+                emit([
+                    "event": "converted",
+                    "id": id,
+                    "out": outURL.path,
+                    "bytes": NSNumber(value: totalBytes),
+                    "seconds": 0.1,
+                    "peakMemoryGB": 0.5,
+                ])
+            }
+        }
     } else if let obj = gen {
         let id = (obj["id"] as? String) ?? "unknown"
         let family = (obj["family"] as? String) ?? "krea2"
