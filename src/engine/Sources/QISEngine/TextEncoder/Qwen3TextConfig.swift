@@ -94,4 +94,22 @@ public struct Qwen3TextConfig: Sendable, Equatable {
         loadFinalNorm: false,
         ropeOutputFloat32: true
     )
+
+    /// FLUX 3 Image Klein conditioner: Qwen3-VL-4B language tower truncated to decoder layers 0..31
+    /// (32 layers, hidden_size 2560, intermediate_size 9728, bf16, bf16 RoPE matching mflux
+    /// `Qwen3TextRotaryEmbedding`). Layers 32..35, `norm`, `lm_head`, and `model.visual` are unused.
+    public static let flux3 = Qwen3TextConfig(
+        vocabSize: 151_936,
+        hiddenSize: 2560,
+        numHiddenLayers: 32,
+        numAttentionHeads: 32,
+        numKeyValueHeads: 8,
+        intermediateSize: 9728,
+        ropeTheta: 5_000_000.0,
+        rmsNormEps: 1e-6,
+        headDim: 128,
+        useFP8Linear: false,
+        loadFinalNorm: false,
+        ropeOutputFloat32: false
+    )
 }

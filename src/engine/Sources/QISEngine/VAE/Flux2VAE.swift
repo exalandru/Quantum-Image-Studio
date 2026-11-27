@@ -508,7 +508,6 @@ public final class Flux2VAE {
         if img.ndim == 5 {
             img = img[0..., 0..., 0, 0..., 0...]
         }
-        img = img.asType(.bfloat16)
         var enc = encoder(img)
         enc = quantConv(enc.transposed(0, 2, 3, 1)).transposed(0, 3, 1, 2)
         let parts = split(enc, parts: 2, axis: 1)

@@ -9,6 +9,7 @@ final class EngineRunner {
         case ideogram4(root: String, pipeline: Ideogram4Pipeline)
         case h3image(root: String, textEncoder: String?, pipeline: H3ImagePipeline)
         case qwen21(root: String, pipeline: Qwen21Pipeline)
+        case flux3(root: String, pipeline: Flux3Pipeline)
     }
 
     private var resident: Resident?
@@ -138,6 +139,22 @@ final class EngineRunner {
                         try writeQwen21PNG(decoded, to: partURL)
                     }
                 }
+
+            case .flux3:
+                let pipeline = acquireFlux3(root: req.weightsRoot)
+                try pipeline.generate(
+                    prompt: req.prompt,
+                    width: req.width,
+                    height: req.height,
+                    steps: req.steps,
+                    seeds: seeds,
+                    shouldCancel: shouldCancel,
+                    onEvent: onEvent
+                ) { index, seed, decoded, imageSeconds in
+                    try finishImage(index: index, seed: seed, seconds: imageSeconds) { partURL in
+                        try writeFlux3PNG(decoded, to: partURL)
+                    }
+                }
             }
 
             let wallSeconds = CFAbsoluteTimeGetCurrent() - reqStart
@@ -227,6 +244,20 @@ final class EngineRunner {
         let paths = Qwen21ModelPaths(snapshotRoot: URL(fileURLWithPath: root, isDirectory: true))
         let pipeline = Qwen21Pipeline(paths: paths, quantize8Bit: true)
         resident = .qwen21(root: root, pipeline: pipeline)
+        return pipeline
+    }
+
+    private func acquireFlux3(root: String) -> Flux3Pipeline {
+        if case .flux3(let existingRoot, let pipeline) = resident, existingRoot == root {
+            return pipeline
+        }
+        if resident != nil {
+            resident = nil
+            Memory.clearCache()
+        }
+        let paths = Flux3ModelPaths(snapshotRoot: URL(fileURLWithPath: root, isDirectory: true))
+        let pipeline = Flux3Pipeline(paths: paths, quantize8Bit: true)
+        resident = .flux3(root: root, pipeline: pipeline)
         return pipeline
     }
 

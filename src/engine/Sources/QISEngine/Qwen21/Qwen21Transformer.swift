@@ -49,60 +49,24 @@ public final class Qwen21Transformer {
         self.config = config
         self.quantize8Bit = quantize8Bit
 
-        let shardURLs = try Self.resolveShardURLs(directory: directory)
-        var dense: [String: MLXArray] = [:]
-        var quant: [String: (wq: MLXArray, scales: MLXArray, biases: MLXArray?)] = [:]
-        var totalKeys = 0
-
-        for shardURL in shardURLs {
-            let shardTensors = try loadArrays(url: shardURL)
-            for (key, tensor) in shardTensors {
-                totalKeys += 1
-                let bf16 = tensor.dtype == .bfloat16 ? tensor : tensor.asType(.bfloat16)
-                if quantize8Bit && Self.shouldQuantizeWeight(key: key, shape: bf16.shape) {
-                    let (wq, scales, qBiases) = quantized(
-                        bf16,
-                        groupSize: Self.quantGroupSize,
-                        bits: Self.quantBits,
-                        mode: .affine
-                    )
-                    eval(wq, scales)
-                    if let qBiases { eval(qBiases) }
-                    quant[key] = (wq, scales, qBiases)
-                } else {
-                    eval(bf16)
-                    dense[key] = bf16
-                }
+        let shardURLs = try QuantizedWeightStore.resolveShardURLs(directory: directory)
+        let weightStore = try QuantizedWeightStore.loadShards(
+            shardURLs: shardURLs,
+            quantize8Bit: quantize8Bit,
+            groupSize: Self.quantGroupSize,
+            bits: Self.quantBits,
+            shouldQuantize: { key, shape in
+                QuantizedWeightStore.defaultLinearPredicate(key: key, shape: shape, groupSize: Self.quantGroupSize)
             }
-            Memory.clearCache()
-        }
+        )
+        self.totalCheckpointKeyCount = weightStore.totalLoadedKeys
 
-        self.totalCheckpointKeyCount = totalKeys
-
-        var usedKeys = Set<String>()
         func takeDense(_ key: String, shape: [Int]) throws -> MLXArray {
-            guard let t = dense[key] else { throw WeightError.missing(key) }
-            if t.shape != shape {
-                throw WeightError.shape(key: key, expected: shape, got: t.shape)
-            }
-            usedKeys.insert(key)
-            return t
+            try weightStore.takeDense(key, shape: shape)
         }
 
         func takeLinear(_ prefix: String, inFeatures: Int, outFeatures: Int) throws -> Qwen21Linear {
-            let wKey = "\(prefix).weight"
-            if let q = quant[wKey] {
-                usedKeys.insert(wKey)
-                return Qwen21Linear(
-                    wq: q.wq,
-                    scales: q.scales,
-                    biases: q.biases,
-                    groupSize: Self.quantGroupSize,
-                    bits: Self.quantBits
-                )
-            }
-            let w = try takeDense(wKey, shape: [outFeatures, inFeatures])
-            return Qwen21Linear(weight: w)
+            try weightStore.takeLinear(prefix, inFeatures: inFeatures, outFeatures: outFeatures)
         }
 
         let innerDim = config.innerDim
@@ -180,12 +144,7 @@ public final class Qwen21Transformer {
             outFeatures: patchArea * config.outChannels
         )
 
-        let allLoadedKeys = Set(dense.keys).union(quant.keys)
-        let unused = allLoadedKeys.subtracting(usedKeys).sorted()
-        if !unused.isEmpty {
-            throw WeightError.unused(unused)
-        }
-        self.consumedKeyCount = usedKeys.count
+        self.consumedKeyCount = try weightStore.finish()
     }
 
     public func makeKVCache() -> Qwen21KVCache {
@@ -364,26 +323,5 @@ public final class Qwen21Transformer {
             normOut: normed,
             out: out
         )
-    }
-
-    /// Matches `Qwen21WeightDefinition.quantization_predicate`: linear weights (`ndim == 2`)
-    /// whose last dimension is divisible by 64.
-    private static func shouldQuantizeWeight(key: String, shape: [Int]) -> Bool {
-        guard key.hasSuffix(".weight"), shape.count == 2 else { return false }
-        return shape[1] % quantGroupSize == 0
-    }
-
-    private static func resolveShardURLs(directory: URL) throws -> [URL] {
-        let indexURL = directory.appendingPathComponent("diffusion_pytorch_model.safetensors.index.json")
-        if FileManager.default.fileExists(atPath: indexURL.path) {
-            struct ShardIndex: Decodable {
-                let weight_map: [String: String]
-            }
-            let data = try Data(contentsOf: indexURL)
-            let map = try JSONDecoder().decode(ShardIndex.self, from: data).weight_map
-            return Set(map.values).sorted().map { directory.appendingPathComponent($0) }
-        }
-        let singleURL = directory.appendingPathComponent("diffusion_pytorch_model.safetensors")
-        return [singleURL]
     }
 }

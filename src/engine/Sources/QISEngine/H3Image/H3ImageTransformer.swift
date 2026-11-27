@@ -66,67 +66,23 @@ public final class H3ImageTransformer {
         }
 
         // Load shard by shard, quantizing eligible linear weights immediately so peak stays ~35 GB.
-        var dense: [String: MLXArray] = [:]
-        var quant: [String: (wq: MLXArray, scales: MLXArray, qBiases: MLXArray?)] = [:]
-        var loadedKeyCount = 0
+        let shardURLs = neededShards.sorted().map { directory.appendingPathComponent($0) }
+        let weightStore = try QuantizedWeightStore.loadShards(
+            shardURLs: shardURLs,
+            quantize8Bit: quantize8Bit,
+            groupSize: Self.quantGroupSize,
+            bits: Self.quantBits,
+            isKeyNeeded: isPartial ? { Self.isKeyNeeded($0, blockRange: effectiveRange) } : nil,
+            shouldQuantize: Self.shouldQuantizeWeight,
+            denseDType: { Self.isFP32Key($0) ? .float32 : .bfloat16 }
+        )
 
-        for shardName in neededShards.sorted() {
-            let shardURL = directory.appendingPathComponent(shardName)
-            let shardTensors = try loadArrays(url: shardURL)
-            for (key, tensor) in shardTensors {
-                if isPartial && !Self.isKeyNeeded(key, blockRange: effectiveRange) {
-                    continue
-                }
-                loadedKeyCount += 1
-                if quantize8Bit && Self.shouldQuantizeWeight(key: key, shape: tensor.shape) {
-                    let bf16 = tensor.asType(.bfloat16)
-                    let (wq, scales, qBiases) = quantized(
-                        bf16,
-                        groupSize: Self.quantGroupSize,
-                        bits: Self.quantBits,
-                        mode: .affine
-                    )
-                    eval(wq, scales)
-                    if let qBiases { eval(qBiases) }
-                    quant[key] = (wq, scales, qBiases)
-                } else {
-                    let targetDType: DType = Self.isFP32Key(key) ? .float32 : .bfloat16
-                    let cast = tensor.dtype == targetDType ? tensor : tensor.asType(targetDType)
-                    eval(cast)
-                    dense[key] = cast
-                }
-            }
-            Memory.clearCache()
-        }
-
-        var usedKeys = Set<String>()
         func takeDense(_ key: String, shape: [Int]? = nil) throws -> MLXArray {
-            guard let t = dense[key] else { throw WeightError.missing(key) }
-            if let expected = shape, t.shape != expected {
-                throw WeightError.shape(key: key, expected: expected, got: t.shape)
-            }
-            usedKeys.insert(key)
-            return t
+            try weightStore.takeDense(key, shape: shape)
         }
 
         func takeLinear(_ prefix: String, inFeatures: Int, outFeatures: Int, hasBias: Bool) throws -> H3Linear {
-            let wKey = "\(prefix).weight"
-            let bias: MLXArray? = hasBias ? try takeDense("\(prefix).bias", shape: [outFeatures]) : nil
-            if let q = quant[wKey] {
-                usedKeys.insert(wKey)
-                return H3Linear(
-                    wq: q.wq,
-                    scales: q.scales,
-                    qBiases: q.qBiases,
-                    linearBias: bias,
-                    groupSize: Self.quantGroupSize,
-                    bits: Self.quantBits,
-                    dtype: .bfloat16
-                )
-            } else {
-                let w = try takeDense(wKey, shape: [outFeatures, inFeatures])
-                return H3Linear(weight: w, bias: bias)
-            }
+            try weightStore.takeLinear(prefix, inFeatures: inFeatures, outFeatures: outFeatures, hasBias: hasBias)
         }
 
         func takeAttention(_ prefix: String) throws -> H3ImageAttention {
@@ -215,13 +171,8 @@ public final class H3ImageTransformer {
         }
         self.pddProjOut = heads
 
-        let allLoadedKeys = Set(dense.keys).union(quant.keys)
-        let unused = allLoadedKeys.subtracting(usedKeys).sorted()
-        if !unused.isEmpty {
-            throw WeightError.unused(unused)
-        }
-        self.consumedKeyCount = usedKeys.count
-        precondition(usedKeys.count == loadedKeyCount)
+        self.consumedKeyCount = try weightStore.finish()
+        precondition(self.consumedKeyCount == weightStore.totalLoadedKeys)
     }
 
     /// Standard forward pass matching `MiniMaxH3ImageTransformer2DModel.forward`.

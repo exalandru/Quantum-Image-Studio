@@ -228,7 +228,7 @@ final class QISEngineServerTests: XCTestCase {
         XCTAssertEqual(ready["protocol"] as? Int, 1)
         XCTAssertNotNil(ready["pid"] as? Int)
         let families = try XCTUnwrap(ready["families"] as? [String])
-        XCTAssertEqual(Set(families), Set(["krea2", "ideogram4", "h3image", "qwen21"]))
+        XCTAssertEqual(Set(families), Set(["krea2", "ideogram4", "h3image", "qwen21", "flux3"]))
 
         try engine.sendRaw("this is not json\n")
         let err = try XCTUnwrap(try engine.nextEvent(timeout: 5.0))
@@ -995,6 +995,100 @@ final class QISEngineServerTests: XCTestCase {
         XCTAssertEqual(ev7["event"] as? String, "error")
         XCTAssertEqual(ev7["id"] as? String, "v7")
         XCTAssertEqual(ev7["code"] as? String, "weights")
+
+        try engine.sendJSON(["cmd": "quit"])
+        XCTAssertEqual(engine.waitForExit(timeout: 5.0), 0)
+    }
+
+    /// Protocol validation tests for `flux3`: multiple-of-16 size rules, steps, rejection of
+    /// `negativePrompt`/`guidance`, and missing-weights handling.
+    func testFlux3ProtocolValidation() throws {
+        let exe = try engineExecutableURL()
+        let engine = try EngineProcess(executableURL: exe)
+        defer { engine.terminateAndWait() }
+
+        let ready = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ready["event"] as? String, "ready")
+
+        let outPath = tempDir.appendingPathComponent("flux3.png").path
+        let missingRoot = tempDir.appendingPathComponent("no-such-flux3-weights").path
+
+        // 1. flux3 rejects negativePrompt and guidance
+        for (reqId, extraKey, extraVal) in [
+            ("f1a", "negativePrompt", "blurry" as Any),
+            ("f1b", "guidance", 3.5 as Any),
+        ] {
+            var payload: [String: Any] = [
+                "cmd": "generate",
+                "id": reqId,
+                "family": "flux3",
+                "weights": ["root": missingRoot],
+                "prompt": "test",
+                "width": 512,
+                "height": 512,
+                "images": [["seed": 1, "out": outPath]],
+            ]
+            payload[extraKey] = extraVal
+            try engine.sendJSON(payload)
+            let ev = try XCTUnwrap(try engine.nextEvent())
+            XCTAssertEqual(ev["event"] as? String, "error", "expected error for \(reqId)")
+            XCTAssertEqual(ev["id"] as? String, reqId)
+            XCTAssertEqual(ev["code"] as? String, "invalid", "expected invalid for \(reqId)")
+        }
+
+        // 2. flux3 dimensions must be multiples of 16 and >= 16
+        for (reqId, w, h) in [("f2a", 500, 512), ("f2b", 512, 500), ("f2c", 8, 512), ("f2d", 0, 512)] {
+            try engine.sendJSON([
+                "cmd": "generate",
+                "id": reqId,
+                "family": "flux3",
+                "weights": ["root": missingRoot],
+                "prompt": "test",
+                "width": w,
+                "height": h,
+                "images": [["seed": 1, "out": outPath]],
+            ])
+            let ev = try XCTUnwrap(try engine.nextEvent())
+            XCTAssertEqual(ev["event"] as? String, "error", "expected error for \(reqId)")
+            XCTAssertEqual(ev["id"] as? String, reqId)
+            XCTAssertEqual(ev["code"] as? String, "invalid", "expected invalid for \(reqId)")
+        }
+
+        // 3. flux3 rejects invalid steps (0, negative, boolean)
+        for (reqId, badSteps) in [("f3a", 0 as Any), ("f3b", -4 as Any), ("f3c", true as Any)] {
+            try engine.sendJSON([
+                "cmd": "generate",
+                "id": reqId,
+                "family": "flux3",
+                "weights": ["root": missingRoot],
+                "prompt": "test",
+                "steps": badSteps,
+                "width": 512,
+                "height": 512,
+                "images": [["seed": 1, "out": outPath]],
+            ])
+            let ev = try XCTUnwrap(try engine.nextEvent())
+            XCTAssertEqual(ev["event"] as? String, "error", "expected error for \(reqId)")
+            XCTAssertEqual(ev["id"] as? String, reqId)
+            XCTAssertEqual(ev["code"] as? String, "invalid", "expected invalid for \(reqId)")
+        }
+
+        // 4. Valid flux3 fields with missing weights directory -> code: "weights"
+        try engine.sendJSON([
+            "cmd": "generate",
+            "id": "f4",
+            "family": "flux3",
+            "weights": ["root": missingRoot],
+            "prompt": "a red fox",
+            "steps": 16,
+            "width": 512,
+            "height": 512,
+            "images": [["seed": 42, "out": outPath]],
+        ])
+        let ev4 = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ev4["event"] as? String, "error")
+        XCTAssertEqual(ev4["id"] as? String, "f4")
+        XCTAssertEqual(ev4["code"] as? String, "weights")
 
         try engine.sendJSON(["cmd": "quit"])
         XCTAssertEqual(engine.waitForExit(timeout: 5.0), 0)

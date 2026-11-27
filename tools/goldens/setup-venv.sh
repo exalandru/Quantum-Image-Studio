@@ -15,3 +15,12 @@ uv pip install -q --python "$V/bin/python" "mflux==0.19.0" "transformers>=5.17,<
     "pillow==12.3.0" "numpy==2.5.1" "safetensors==0.8.0"
 uv pip install -q --python "$V/bin/python" --no-deps "mlx==0.32.4" "mlx-metal==0.32.4"
 "$V/bin/python" -c "import importlib.metadata as m; print('mlx', m.version('mlx'), 'mflux', m.version('mflux'))"
+
+# Second goldens environment: mflux 0.24.0 (FLUX 3 Image Klein) on the same MLX 0.32.4 core.
+# Keep build/goldens-venv (mflux 0.19) untouched for Krea 2 / Ideogram 4 / Qwen 2.1 goldens.
+V24=build/goldens-venv-mflux024
+uv venv -q "$V24" --python 3.12
+uv pip install -q --python "$V24/bin/python" "mflux==0.24.0" "transformers>=5.17,<6" \
+    "pillow>=12.3.0" "numpy==2.5.1" "safetensors==0.8.0"
+uv pip install -q --python "$V24/bin/python" --no-deps "mlx==0.32.4" "mlx-metal==0.32.4"
+"$V24/bin/python" -c "import importlib.metadata as m; print('mlx', m.version('mlx'), 'mflux', m.version('mflux'))"

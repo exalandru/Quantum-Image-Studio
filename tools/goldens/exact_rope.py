@@ -57,6 +57,28 @@ def install() -> None:
 
     qwen3_text_rope.Qwen3TextRotaryEmbedding.__init__ = text_init_exact
 
+    # FLUX 3 Image Klein (mflux 0.24+): Flux3PosEmbed already evaluates 1 / theta^(2k/dim)
+    # on host float64; patch __call__ with the same host float64 definition so it stays locked
+    # to Core/RoPE.swift even if upstream changes.
+    try:
+        from mflux.models.flux3.model.flux3_transformer import flux3_pos_embed as flux3_rope
+
+        def flux3_pos_call_exact(self, ids: mx.array) -> tuple[mx.array, mx.array]:
+            pos = np.array(ids.astype(mx.float32), dtype=np.float64)
+            cos_out, sin_out = [], []
+            for i, dim in enumerate(self.axes_dim):
+                omega = 1.0 / np.power(np.float64(self.theta), np.arange(0, dim, 2, dtype=np.float64) / float(dim))
+                angles = pos[..., i : i + 1] * omega
+                cos_out.append(np.cos(angles))
+                sin_out.append(np.sin(angles))
+            cos = np.concatenate(cos_out, axis=-1).astype(np.float32)
+            sin = np.concatenate(sin_out, axis=-1).astype(np.float32)
+            return mx.array(cos), mx.array(sin)
+
+        flux3_rope.Flux3PosEmbed.__call__ = flux3_pos_call_exact
+    except ImportError:
+        pass
+
     # QDS's Qwen-Image 2.1 RoPE classes (only present when PYTHONPATH includes src/server).
     try:
         from qds.qwen21 import conditioner as qwen21_cond

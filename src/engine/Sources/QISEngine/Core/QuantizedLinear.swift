@@ -1,0 +1,240 @@
+import Foundation
+import MLX
+
+/// Linear layer supporting dense (`bfloat16`/`float32`) and MLX affine quantized (8-bit, group 64)
+/// storage, with an optional additive bias.
+///
+/// Shared by `H3ImageTransformer`, `Qwen21Transformer`, and `Flux3Transformer`.
+public final class QuantizedLinear {
+    private enum Storage {
+        case dense(weight: MLXArray, bias: MLXArray?)
+        case quantized(
+            wq: MLXArray,
+            scales: MLXArray,
+            qBiases: MLXArray?,
+            linearBias: MLXArray?,
+            groupSize: Int,
+            bits: Int
+        )
+    }
+
+    private let storage: Storage
+    public let dtype: DType
+
+    public init(weight: MLXArray, bias: MLXArray? = nil) {
+        self.storage = .dense(weight: weight, bias: bias)
+        self.dtype = weight.dtype
+    }
+
+    public init(
+        wq: MLXArray,
+        scales: MLXArray,
+        qBiases: MLXArray?,
+        linearBias: MLXArray? = nil,
+        groupSize: Int = 64,
+        bits: Int = 8,
+        dtype: DType = .bfloat16
+    ) {
+        self.storage = .quantized(
+            wq: wq,
+            scales: scales,
+            qBiases: qBiases,
+            linearBias: linearBias,
+            groupSize: groupSize,
+            bits: bits
+        )
+        self.dtype = dtype
+    }
+
+    public func callAsFunction(_ x: MLXArray) -> MLXArray {
+        switch storage {
+        case .dense(let weight, let bias):
+            let out = matmul(x, weight.transposed())
+            if let bias {
+                return out + bias
+            }
+            return out
+        case .quantized(let wq, let scales, let qBiases, let linearBias, let groupSize, let bits):
+            let xIn = x.dtype == scales.dtype ? x : x.asType(scales.dtype)
+            let out = quantizedMM(
+                xIn,
+                wq,
+                scales: scales,
+                biases: qBiases,
+                transpose: true,
+                groupSize: groupSize,
+                bits: bits,
+                mode: .affine
+            )
+            if let linearBias {
+                return out + linearBias
+            }
+            return out
+        }
+    }
+}
+
+/// Shard-by-shard weight store that quantizes eligible 2D linear weights to MLX affine 8-bit
+/// (group 64) as each shard is loaded, keeping peak memory low while still verifying that every
+/// loaded key is consumed.
+public final class QuantizedWeightStore {
+    public struct QuantizedWeight {
+        public let wq: MLXArray
+        public let scales: MLXArray
+        public let biases: MLXArray?
+        public let originalShape: [Int]
+    }
+
+    public static let defaultGroupSize = 64
+    public static let defaultBits = 8
+
+    private let dense: [String: MLXArray]
+    private let quant: [String: QuantizedWeight]
+    private let groupSize: Int
+    private let bits: Int
+    private var usedKeys: Set<String> = []
+
+    public let totalLoadedKeys: Int
+
+    public init(
+        dense: [String: MLXArray],
+        quant: [String: QuantizedWeight],
+        groupSize: Int = QuantizedWeightStore.defaultGroupSize,
+        bits: Int = QuantizedWeightStore.defaultBits
+    ) {
+        self.dense = dense
+        self.quant = quant
+        self.groupSize = groupSize
+        self.bits = bits
+        self.totalLoadedKeys = dense.count + quant.count
+    }
+
+    public static func resolveShardURLs(
+        directory: URL,
+        indexFilename: String = "diffusion_pytorch_model.safetensors.index.json",
+        singleFilename: String = "diffusion_pytorch_model.safetensors"
+    ) throws -> [URL] {
+        let indexURL = directory.appendingPathComponent(indexFilename)
+        if FileManager.default.fileExists(atPath: indexURL.path) {
+            struct ShardIndex: Decodable {
+                let weight_map: [String: String]
+            }
+            let data = try Data(contentsOf: indexURL)
+            let map = try JSONDecoder().decode(ShardIndex.self, from: data).weight_map
+            return Set(map.values).sorted().map { directory.appendingPathComponent($0) }
+        }
+        return [directory.appendingPathComponent(singleFilename)]
+    }
+
+    /// Loads one or more safetensors shards sequentially, quantizing any weight selected by
+    /// `shouldQuantize` to MLX affine `bits`-bit (`groupSize`) immediately per shard.
+    public static func loadShards(
+        shardURLs: [URL],
+        quantize8Bit: Bool,
+        groupSize: Int = QuantizedWeightStore.defaultGroupSize,
+        bits: Int = QuantizedWeightStore.defaultBits,
+        isKeyNeeded: ((String) -> Bool)? = nil,
+        shouldQuantize: (String, [Int]) -> Bool,
+        denseDType: (String) -> DType = { _ in .bfloat16 }
+    ) throws -> QuantizedWeightStore {
+        var dense: [String: MLXArray] = [:]
+        var quant: [String: QuantizedWeight] = [:]
+
+        for shardURL in shardURLs {
+            let shardTensors = try loadArrays(url: shardURL)
+            for (key, tensor) in shardTensors {
+                if let isKeyNeeded, !isKeyNeeded(key) {
+                    continue
+                }
+                if quantize8Bit && shouldQuantize(key, tensor.shape) {
+                    let bf16 = tensor.dtype == .bfloat16 ? tensor : tensor.asType(.bfloat16)
+                    let (wq, scales, qBiases) = quantized(
+                        bf16,
+                        groupSize: groupSize,
+                        bits: bits,
+                        mode: .affine
+                    )
+                    eval(wq, scales)
+                    if let qBiases { eval(qBiases) }
+                    quant[key] = QuantizedWeight(
+                        wq: wq,
+                        scales: scales,
+                        biases: qBiases,
+                        originalShape: bf16.shape
+                    )
+                } else {
+                    let targetDType = denseDType(key)
+                    let cast = tensor.dtype == targetDType ? tensor : tensor.asType(targetDType)
+                    eval(cast)
+                    dense[key] = cast
+                }
+            }
+            Memory.clearCache()
+        }
+
+        return QuantizedWeightStore(
+            dense: dense,
+            quant: quant,
+            groupSize: groupSize,
+            bits: bits
+        )
+    }
+
+    /// Default predicate matching mflux / QDS 8-bit transformer quantization:
+    /// every 2D `.weight` tensor whose input dimension (`shape[1]`) is divisible by `groupSize`.
+    public static func defaultLinearPredicate(
+        key: String,
+        shape: [Int],
+        groupSize: Int = QuantizedWeightStore.defaultGroupSize
+    ) -> Bool {
+        guard key.hasSuffix(".weight"), shape.count == 2 else { return false }
+        return shape[1] % groupSize == 0
+    }
+
+    public func takeDense(_ key: String, shape: [Int]? = nil) throws -> MLXArray {
+        guard let t = dense[key] else { throw WeightError.missing(key) }
+        if let expected = shape, t.shape != expected {
+            throw WeightError.shape(key: key, expected: expected, got: t.shape)
+        }
+        usedKeys.insert(key)
+        return t
+    }
+
+    public func takeLinear(
+        _ prefix: String,
+        inFeatures: Int,
+        outFeatures: Int,
+        hasBias: Bool = false
+    ) throws -> QuantizedLinear {
+        let wKey = "\(prefix).weight"
+        let expectedShape = [outFeatures, inFeatures]
+        let bias: MLXArray? = hasBias ? try takeDense("\(prefix).bias", shape: [outFeatures]) : nil
+        if let q = quant[wKey] {
+            if q.originalShape != expectedShape {
+                throw WeightError.shape(key: wKey, expected: expectedShape, got: q.originalShape)
+            }
+            usedKeys.insert(wKey)
+            return QuantizedLinear(
+                wq: q.wq,
+                scales: q.scales,
+                qBiases: q.biases,
+                linearBias: bias,
+                groupSize: groupSize,
+                bits: bits,
+                dtype: .bfloat16
+            )
+        }
+        let w = try takeDense(wKey, shape: expectedShape)
+        return QuantizedLinear(weight: w, bias: bias)
+    }
+
+    @discardableResult
+    public func finish() throws -> Int {
+        let allKeys = Set(dense.keys).union(quant.keys)
+        let unused = allKeys.subtracting(usedKeys)
+        if !unused.isEmpty {
+            throw WeightError.unused(unused.sorted())
+        }
+        return usedKeys.count
+    }
+}

@@ -15,6 +15,7 @@ enum EngineFamily: String, CaseIterable {
     case ideogram4 = "ideogram4"
     case h3image = "h3image"
     case qwen21 = "qwen21"
+    case flux3 = "flux3"
 
     static let allNames: [String] = allCases.map(\.rawValue)
 }
@@ -318,7 +319,11 @@ enum RequestValidator {
         }
 
         // Family-specific parameter & dimension validation (derived from each pipeline/latent creator).
-        var steps = family == .qwen21 ? Qwen21Constants.defaultSteps : 8
+        var steps: Int = switch family {
+        case .qwen21: Qwen21Constants.defaultSteps
+        case .flux3: Flux3Constants.defaultSteps
+        default: 8
+        }
         var sampler: Krea2SchedulerKind = .erSDE
         var preset = "V4_DEFAULT_20"
         var minArea = H3ImageConstants.defaultMinGenerationArea
@@ -423,6 +428,19 @@ enum RequestValidator {
                     throw RequestValidationError(id: id, code: .invalid, message: "qwen21 guidance must be a finite number >= 0")
                 }
                 guidance = Float(parsedGuidance)
+            }
+
+        case .flux3:
+            do {
+                try Flux3LatentCreator.validateDimensions(width: width, height: height)
+            } catch {
+                throw RequestValidationError(id: id, code: .invalid, message: "\(error)")
+            }
+            if let rawSteps = obj["steps"] {
+                guard let parsedSteps = parseStrictInt(rawSteps), parsedSteps >= 1 else {
+                    throw RequestValidationError(id: id, code: .invalid, message: "flux3 steps must be an integer >= 1")
+                }
+                steps = parsedSteps
             }
         }
 
@@ -560,6 +578,37 @@ enum RequestValidator {
             }
             guard fileExists(paths.vaeURL.path) else {
                 throw RequestValidationError(id: id, code: .weights, message: "missing qwen21 vae weights: \(paths.vaeURL.path)")
+            }
+
+        case .flux3:
+            let paths = Flux3ModelPaths(snapshotRoot: rootURL)
+            guard isDirectory(paths.transformerDirectory.path) else {
+                throw RequestValidationError(id: id, code: .weights, message: "missing flux3 transformer directory: \(paths.transformerDirectory.path)")
+            }
+            let trIndex = paths.transformerDirectory.appendingPathComponent("diffusion_pytorch_model.safetensors.index.json").path
+            let trSingle = paths.transformerDirectory.appendingPathComponent("diffusion_pytorch_model.safetensors").path
+            if let missing = missingShards(indexPath: trIndex) {
+                throw RequestValidationError(id: id, code: .weights, message: "missing flux3 transformer shards: \(missing.joined(separator: ", "))")
+            }
+            guard fileExists(trIndex) || fileExists(trSingle) else {
+                throw RequestValidationError(id: id, code: .weights, message: "missing flux3 transformer weights in: \(paths.transformerDirectory.path)")
+            }
+            guard isDirectory(paths.textEncoderDirectory.path) else {
+                throw RequestValidationError(id: id, code: .weights, message: "missing flux3 text_encoder directory: \(paths.textEncoderDirectory.path)")
+            }
+            let teIndex = paths.textEncoderDirectory.appendingPathComponent("model.safetensors.index.json").path
+            let teSingle = paths.textEncoderDirectory.appendingPathComponent("model.safetensors").path
+            if let missing = missingShards(indexPath: teIndex) {
+                throw RequestValidationError(id: id, code: .weights, message: "missing flux3 text_encoder shards: \(missing.joined(separator: ", "))")
+            }
+            guard fileExists(teIndex) || fileExists(teSingle) else {
+                throw RequestValidationError(id: id, code: .weights, message: "missing flux3 text_encoder weights in: \(paths.textEncoderDirectory.path)")
+            }
+            guard fileExists(paths.textEncoderDirectory.appendingPathComponent("tokenizer.json").path) else {
+                throw RequestValidationError(id: id, code: .weights, message: "missing flux3 tokenizer.json in: \(paths.textEncoderDirectory.path)")
+            }
+            guard fileExists(paths.vaeURL.path) else {
+                throw RequestValidationError(id: id, code: .weights, message: "missing flux3 vae weights: \(paths.vaeURL.path)")
             }
         }
     }

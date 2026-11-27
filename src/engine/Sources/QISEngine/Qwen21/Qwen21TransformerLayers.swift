@@ -2,44 +2,9 @@ import Foundation
 import MLX
 import MLXNN
 
-// MARK: - Linear (dense bf16 or MLX affine 8-bit group 64)
+// MARK: - Linear (shared QuantizedLinear)
 
-/// Bias-free linear layer supporting dense bf16 and MLX affine 8-bit (group 64) quantized storage.
-final class Qwen21Linear {
-    private enum Storage {
-        case dense(MLXArray)
-        case quantized(wq: MLXArray, scales: MLXArray, biases: MLXArray?, groupSize: Int, bits: Int)
-    }
-
-    private let storage: Storage
-
-    init(weight: MLXArray) {
-        self.storage = .dense(weight)
-    }
-
-    init(wq: MLXArray, scales: MLXArray, biases: MLXArray?, groupSize: Int = 64, bits: Int = 8) {
-        self.storage = .quantized(wq: wq, scales: scales, biases: biases, groupSize: groupSize, bits: bits)
-    }
-
-    func callAsFunction(_ x: MLXArray) -> MLXArray {
-        switch storage {
-        case .dense(let weight):
-            return matmul(x, weight.transposed())
-        case .quantized(let wq, let scales, let biases, let groupSize, let bits):
-            let xIn = x.dtype == scales.dtype ? x : x.asType(scales.dtype)
-            return quantizedMM(
-                xIn,
-                wq,
-                scales: scales,
-                biases: biases,
-                transpose: true,
-                groupSize: groupSize,
-                bits: bits,
-                mode: .affine
-            )
-        }
-    }
-}
+typealias Qwen21Linear = QuantizedLinear
 
 // MARK: - Norms & Projections
 

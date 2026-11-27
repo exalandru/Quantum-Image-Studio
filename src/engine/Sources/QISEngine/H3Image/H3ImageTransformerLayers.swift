@@ -2,76 +2,9 @@ import Foundation
 import MLX
 import MLXNN
 
-// MARK: - Linear (dense bf16/fp32 or MLX affine 8-bit group 64)
+// MARK: - Linear (shared QuantizedLinear)
 
-/// Linear layer supporting dense (bf16/fp32) and MLX affine quantized (8-bit, group 64) storage.
-final class H3Linear {
-    private enum Storage {
-        case dense(weight: MLXArray, bias: MLXArray?)
-        case quantized(
-            wq: MLXArray,
-            scales: MLXArray,
-            qBiases: MLXArray?,
-            linearBias: MLXArray?,
-            groupSize: Int,
-            bits: Int
-        )
-    }
-
-    private let storage: Storage
-    let dtype: DType
-
-    init(weight: MLXArray, bias: MLXArray? = nil) {
-        self.storage = .dense(weight: weight, bias: bias)
-        self.dtype = weight.dtype
-    }
-
-    init(
-        wq: MLXArray,
-        scales: MLXArray,
-        qBiases: MLXArray?,
-        linearBias: MLXArray? = nil,
-        groupSize: Int = 64,
-        bits: Int = 8,
-        dtype: DType = .bfloat16
-    ) {
-        self.storage = .quantized(
-            wq: wq,
-            scales: scales,
-            qBiases: qBiases,
-            linearBias: linearBias,
-            groupSize: groupSize,
-            bits: bits
-        )
-        self.dtype = dtype
-    }
-
-    func callAsFunction(_ x: MLXArray) -> MLXArray {
-        switch storage {
-        case .dense(let weight, let bias):
-            let out = matmul(x, weight.transposed())
-            if let bias {
-                return out + bias
-            }
-            return out
-        case .quantized(let wq, let scales, let qBiases, let linearBias, let groupSize, let bits):
-            let out = quantizedMM(
-                x,
-                wq,
-                scales: scales,
-                biases: qBiases,
-                transpose: true,
-                groupSize: groupSize,
-                bits: bits,
-                mode: .affine
-            )
-            if let linearBias {
-                return out + linearBias
-            }
-            return out
-        }
-    }
-}
+typealias H3Linear = QuantizedLinear
 
 // MARK: - RMSNorm
 

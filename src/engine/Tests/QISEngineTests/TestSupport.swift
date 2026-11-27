@@ -177,6 +177,37 @@ enum TestPaths {
         return p
     }
 
+    static let flux3SnapshotRoot = URL(
+        fileURLWithPath: ProcessInfo.processInfo.environment["QIS_FLUX3_SNAPSHOT"]
+            ?? "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--black-forest-labs--flux-3-image-klein/snapshots/3b767ff9b5261d71645e2ec49d87d298d955238d",
+        isDirectory: true
+    )
+
+    static var flux3Paths: Flux3ModelPaths {
+        Flux3ModelPaths(snapshotRoot: flux3SnapshotRoot)
+    }
+
+    static func requireFlux3Paths() throws -> Flux3ModelPaths {
+        let p = flux3Paths
+        try XCTSkipUnless(
+            FileManager.default.fileExists(atPath: p.transformerDirectory.appendingPathComponent("diffusion_pytorch_model.safetensors.index.json").path),
+            "FLUX 3 transformer weights missing: \(p.transformerDirectory.path)"
+        )
+        try XCTSkipUnless(
+            FileManager.default.fileExists(atPath: p.textEncoderDirectory.appendingPathComponent("model.safetensors.index.json").path),
+            "FLUX 3 text encoder weights missing: \(p.textEncoderDirectory.path)"
+        )
+        try XCTSkipUnless(
+            FileManager.default.fileExists(atPath: p.textEncoderDirectory.appendingPathComponent("tokenizer.json").path),
+            "FLUX 3 tokenizer missing: \(p.textEncoderDirectory.path)"
+        )
+        try XCTSkipUnless(
+            FileManager.default.fileExists(atPath: p.vaeURL.path),
+            "FLUX 3 VAE weights missing: \(p.vaeURL.path)"
+        )
+        return p
+    }
+
     static func loadGolden(_ relativePath: String) throws -> [String: MLXArray] {
         do {
             return try Goldens.load(relativePath)
