@@ -17,6 +17,9 @@ private let defaultQwen21SnapshotPath =
 private let defaultFlux3SnapshotPath =
     "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--black-forest-labs--flux-3-image-klein/snapshots/3b767ff9b5261d71645e2ec49d87d298d955238d"
 
+private let defaultAnimaSnapshotPath =
+    "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--circlestone-labs--Anima/snapshots/6e0b2da2112573380abfb6a1435a60a994b254f2"
+
 private let defaultH3TextEncoderPath =
     "$QUANTUM_DEV_DATA/Projects/QuantumFilmMaker/.models/h3/release/FL2VA/text_encoder"
 
@@ -24,12 +27,13 @@ private func printUsage() {
     print(
         """
         Usage:
-          qis-bench convert <krea2|ideogram4|h3image|qwen21|flux3> --bits 8|6|4 --out /path/dir [--snapshot /path] [--text-encoder /path]
+          qis-bench convert <krea2|ideogram4|h3image|qwen21|flux3|anima> --bits 8|6|4 --out /path/dir [--snapshot /path] [--text-encoder /path] [--companion /path]
           qis-bench krea2 --prompt "..." --width 1024 --height 1024 --steps 8 --seed 42 --scheduler er_sde --out /path/x.png [--converted /path | --original --snapshot /path] [--save-latent /path.safetensors]
           qis-bench ideogram4 --prompt-file caption.json --width 1024 --height 1024 --preset V4_DEFAULT_20 --seed 42 --out /path/x.png [--converted /path | --original --snapshot /path] [--save-latent /path.safetensors]
           qis-bench h3image --prompt "..." --width 2048 --height 2048 --seed 42 --min-area 1024 --out /path/x.png [--converted /path | --original --snapshot /path --text-encoder /path] [--save-latent /path.safetensors]
           qis-bench qwen21 --prompt "..." [--negative-prompt "..."] --width 1024 --height 1024 --steps 40 --guidance 1.0 --seed 42 --out /path/x.png [--converted /path | --original --snapshot /path] [--save-latent /path.safetensors]
           qis-bench flux3 --prompt "..." --width 1024 --height 1024 --steps 16 --seed 42 --out /path/x.png [--converted /path | --original --snapshot /path] [--save-latent /path.safetensors]
+          qis-bench anima --variant aesthetic|turbo --prompt "..." [--negative-prompt "..."] --width 1024 --height 1024 [--steps N] [--guidance G] --seed 42 --out /path/x.png [--converted /path | --original --snapshot /path [--companion /path]] [--save-latent /path.safetensors]
         """
     )
 }
@@ -54,6 +58,7 @@ private func runConvert(_ args: [String]) throws {
     var outPath: String?
     var snapshotPath: String?
     var textEncoderPath: String?
+    var companionPath: String?
 
     var i = 2
     while i < args.count {
@@ -65,8 +70,9 @@ private func runConvert(_ args: [String]) throws {
         let val = args[i + 1]
         switch flag {
         case "--bits":
-            guard let b = Int(val), QISQuantizationPredicate.supportedBits.contains(b) else {
-                fputs("Invalid --bits: \(val) (expected 8, 6, or 4)\n", stderr)
+            guard let b = Int(val), QISQuantizationPredicate.supportedBits(for: family).contains(b) else {
+                let allowed = QISQuantizationPredicate.supportedBits(for: family).sorted(by: >).map(String.init).joined(separator: ", ")
+                fputs("Invalid --bits for \(family.rawValue): \(val) (allowed: \(allowed))\n", stderr)
                 exit(2)
             }
             bits = b
@@ -76,6 +82,8 @@ private func runConvert(_ args: [String]) throws {
             snapshotPath = val
         case "--text-encoder":
             textEncoderPath = val
+        case "--companion":
+            companionPath = val
         default:
             fputs("Unknown option: \(flag)\n", stderr)
             exit(2)
@@ -95,6 +103,7 @@ private func runConvert(_ args: [String]) throws {
         case .h3image: return ProcessInfo.processInfo.environment["QIS_H3IMAGE_SNAPSHOT"] ?? defaultH3ImageSnapshotPath
         case .qwen21: return ProcessInfo.processInfo.environment["QIS_QWEN21_SNAPSHOT"] ?? defaultQwen21SnapshotPath
         case .flux3: return ProcessInfo.processInfo.environment["QIS_FLUX3_SNAPSHOT"] ?? defaultFlux3SnapshotPath
+        case .anima: return ProcessInfo.processInfo.environment["QIS_ANIMA_SNAPSHOT"] ?? defaultAnimaSnapshotPath
         }
     }()
 
@@ -102,9 +111,14 @@ private func runConvert(_ args: [String]) throws {
         ? (ProcessInfo.processInfo.environment["QIS_H3IMAGE_TEXT_ENCODER"] ?? defaultH3TextEncoderPath)
         : nil)
 
+    let resolvedCompanion: String? = companionPath ?? (family == .anima
+        ? ProcessInfo.processInfo.environment["QIS_ANIMA_COMPANION_SNAPSHOT"]
+        : nil)
+
     let source = QISConvertSource(
         root: URL(fileURLWithPath: resolvedSnapshot, isDirectory: true),
-        textEncoder: resolvedTE.map { URL(fileURLWithPath: $0, isDirectory: true) }
+        textEncoder: resolvedTE.map { URL(fileURLWithPath: $0, isDirectory: true) },
+        companion: resolvedCompanion.map { URL(fileURLWithPath: $0, isDirectory: true) }
     )
     let outURL = URL(fileURLWithPath: outPath, isDirectory: true)
     let result = try QISModelConverter.convert(
@@ -682,6 +696,131 @@ private func runFlux3(_ args: [String]) throws {
     print("  out:        \(outURL.path)")
 }
 
+private func runAnima(_ args: [String]) throws {
+    var variant: AnimaVariant?
+    var prompt: String?
+    var negativePrompt: String?
+    var width = AnimaConstants.defaultWidth
+    var height = AnimaConstants.defaultHeight
+    var steps: Int?
+    var guidance: Float?
+    var seed: UInt64 = 42
+    var outPath: String?
+    var convertedPath: String?
+    var saveLatentPath: String?
+    var snapshotPath = ProcessInfo.processInfo.environment["QIS_ANIMA_SNAPSHOT"] ?? defaultAnimaSnapshotPath
+    var companionPath: String? = ProcessInfo.processInfo.environment["QIS_ANIMA_COMPANION_SNAPSHOT"]
+
+    var i = 1
+    while i < args.count {
+        let flag = args[i]
+        if flag == "--original" || flag == "--bf16" {
+            convertedPath = nil
+            i += 1
+            continue
+        }
+        guard i + 1 < args.count else {
+            fputs("Missing value for \(flag)\n", stderr)
+            printUsage()
+            exit(2)
+        }
+        let val = args[i + 1]
+        switch flag {
+        case "--variant":
+            guard let v = AnimaVariant(rawValue: val) else {
+                fputs("Invalid --variant: \(val) (expected 'aesthetic' or 'turbo')\n", stderr)
+                exit(2)
+            }
+            variant = v
+        case "--prompt": prompt = val
+        case "--negative-prompt": negativePrompt = val
+        case "--width":
+            guard let v = Int(val), v > 0 else { fputs("Invalid --width: \(val)\n", stderr); exit(2) }
+            width = v
+        case "--height":
+            guard let v = Int(val), v > 0 else { fputs("Invalid --height: \(val)\n", stderr); exit(2) }
+            height = v
+        case "--steps":
+            guard let v = Int(val), v > 0 else { fputs("Invalid --steps: \(val)\n", stderr); exit(2) }
+            steps = v
+        case "--guidance":
+            guard let v = Float(val), v.isFinite, v >= 0 else { fputs("Invalid --guidance: \(val)\n", stderr); exit(2) }
+            guidance = v
+        case "--seed":
+            guard let v = UInt64(val) else { fputs("Invalid --seed: \(val)\n", stderr); exit(2) }
+            seed = v
+        case "--out": outPath = val
+        case "--converted": convertedPath = val
+        case "--snapshot": snapshotPath = val
+        case "--companion": companionPath = val
+        case "--save-latent": saveLatentPath = val
+        default:
+            fputs("Unknown option: \(flag)\n", stderr)
+            printUsage()
+            exit(2)
+        }
+        i += 2
+    }
+
+    guard let variant, let prompt, let outPath else {
+        fputs("--variant, --prompt, and --out are required.\n", stderr)
+        printUsage()
+        exit(2)
+    }
+
+    let resolvedSteps = steps ?? variant.defaultSteps
+    let resolvedGuidance = guidance ?? variant.defaultGuidance
+
+    Memory.peakMemory = 0
+    let pipeline: AnimaPipeline
+    let mode: String
+    if let convertedPath {
+        let model = try QISConvertedModel(directory: URL(fileURLWithPath: convertedPath, isDirectory: true), expectedFamily: .anima)
+        pipeline = AnimaPipeline(converted: model)
+        mode = "q\(model.bits)"
+    } else {
+        let compURL = companionPath.map { URL(fileURLWithPath: $0, isDirectory: true) }
+        let paths = AnimaModelPaths(snapshotRoot: URL(fileURLWithPath: snapshotPath, isDirectory: true), companionRoot: compURL)
+        pipeline = AnimaPipeline(paths: paths, quantizeBits: nil)
+        mode = "bf16"
+    }
+
+    var finalLatent: MLXArray?
+    let outURL = URL(fileURLWithPath: outPath)
+    let metrics = try pipeline.generate(
+        variant: variant,
+        prompt: prompt,
+        negativePrompt: negativePrompt,
+        width: width,
+        height: height,
+        steps: resolvedSteps,
+        guidance: resolvedGuidance,
+        seeds: [seed],
+        progress: { _, stepIdx, latents in
+            if saveLatentPath != nil && stepIdx == resolvedSteps - 1 {
+                finalLatent = latents
+            }
+        }
+    ) { _, _, decoded, _ in
+        try writeKrea2PNG(decoded, to: outURL)
+    }
+    try saveLatentIfRequested(finalLatent, path: saveLatentPath)
+
+    let meanStep = metrics.stepSeconds.isEmpty
+        ? 0.0
+        : metrics.stepSeconds.reduce(0, +) / Double(metrics.stepSeconds.count)
+    let peakGB = Double(metrics.peakMemoryBytes) / 1e9
+
+    print("qis-bench anima (\(variant.rawValue), \(width)x\(height), steps=\(resolvedSteps), guidance=\(resolvedGuidance), seed=\(seed), mode=\(mode))")
+    print(String(format: "  load:       %.3f s", metrics.loadSeconds))
+    print(String(format: "  encode:     %.3f s", metrics.encodeSeconds))
+    print(String(format: "  steps:      mean %.3f s (total %.3f s across %d steps)", meanStep, metrics.stepSeconds.reduce(0, +), metrics.stepSeconds.count))
+    print(String(format: "  decode:     %.3f s", metrics.decodeSeconds))
+    print(String(format: "  total:      %.3f s", metrics.totalSeconds))
+    print(String(format: "  peakMemory: %.2f GB (%lld bytes)", peakGB, Int64(metrics.peakMemoryBytes)))
+    print("  out:        \(outURL.path)")
+}
+
 private func run() throws {
     let args = Array(CommandLine.arguments.dropFirst())
     guard let command = args.first else {
@@ -695,6 +834,7 @@ private func run() throws {
     case "h3image": try runH3Image(args)
     case "qwen21": try runQwen21(args)
     case "flux3": try runFlux3(args)
+    case "anima": try runAnima(args)
     default:
         printUsage()
         exit(2)

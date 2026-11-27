@@ -16,6 +16,7 @@ enum EngineFamily: String, CaseIterable {
     case h3image = "h3image"
     case qwen21 = "qwen21"
     case flux3 = "flux3"
+    case anima = "anima"
 
     static let allNames: [String] = allCases.map(\.rawValue)
 }
@@ -29,7 +30,7 @@ struct ImageTarget {
 /// Weights specification for `generate`: production converted directory or original snapshot (parity tests).
 enum WeightsSpec: Equatable {
     case converted(String)
-    case original(root: String, textEncoder: String?)
+    case original(root: String, textEncoder: String?, companion: String?)
 }
 
 /// Validated `generate` request parameters.
@@ -45,6 +46,7 @@ struct GenerateRequest {
     let steps: Int
     let sampler: Krea2SchedulerKind
     let preset: String
+    let variant: AnimaVariant?
     let minArea: Int
     let guidance: Float
 }
@@ -53,8 +55,10 @@ struct GenerateRequest {
 struct ConvertRequest {
     let id: String
     let family: EngineFamily
+    let variant: AnimaVariant?
     let weightsRoot: String
     let textEncoderPath: String?
+    let companionPath: String?
     let bits: Int
     let outPath: String
 }
@@ -304,11 +308,11 @@ enum RequestValidator {
         }
         let weightsSpec: WeightsSpec
         if let rawConverted = weights["converted"] {
-            if weights["root"] != nil || weights["textEncoder"] != nil {
+            if weights["root"] != nil || weights["textEncoder"] != nil || weights["companion"] != nil {
                 throw RequestValidationError(
                     id: id,
                     code: .invalid,
-                    message: "weights cannot specify both 'converted' and 'root'/'textEncoder'"
+                    message: "weights cannot specify both 'converted' and 'root'/'textEncoder'/'companion'"
                 )
             }
             guard let convertedPath = rawConverted as? String, !convertedPath.isEmpty, convertedPath.hasPrefix("/") else {
@@ -326,7 +330,14 @@ enum RequestValidator {
                 }
                 textEncoderPath = te
             }
-            weightsSpec = .original(root: root, textEncoder: textEncoderPath)
+            var companionPath: String?
+            if let rawComp = weights["companion"] {
+                guard let comp = rawComp as? String, !comp.isEmpty, comp.hasPrefix("/") else {
+                    throw RequestValidationError(id: id, code: .invalid, message: "weights.companion must be an absolute path string")
+                }
+                companionPath = comp
+            }
+            weightsSpec = .original(root: root, textEncoder: textEncoderPath, companion: companionPath)
         } else {
             throw RequestValidationError(
                 id: id,
@@ -392,29 +403,38 @@ enum RequestValidator {
         var steps: Int = switch family {
         case .qwen21: Qwen21Constants.defaultSteps
         case .flux3: Flux3Constants.defaultSteps
+        case .anima: AnimaVariant.aesthetic.defaultSteps
         default: 8
         }
         var sampler: Krea2SchedulerKind = .erSDE
         var preset = "V4_DEFAULT_20"
+        var variant: AnimaVariant? = nil
         var minArea = H3ImageConstants.defaultMinGenerationArea
         var negativePrompt: String? = nil
         var guidance: Float = Qwen21Constants.defaultGuidance
 
-        if family != .qwen21 {
+        if family != .qwen21 && family != .anima {
             if obj["negativePrompt"] != nil {
                 throw RequestValidationError(
                     id: id,
                     code: .invalid,
-                    message: "'negativePrompt' is only supported for family 'qwen21'"
+                    message: "'negativePrompt' is only supported for families 'qwen21' and 'anima'"
                 )
             }
             if obj["guidance"] != nil {
                 throw RequestValidationError(
                     id: id,
                     code: .invalid,
-                    message: "'guidance' is only supported for family 'qwen21'"
+                    message: "'guidance' is only supported for families 'qwen21' and 'anima'"
                 )
             }
+        }
+        if family != .anima && obj["variant"] != nil {
+            throw RequestValidationError(
+                id: id,
+                code: .invalid,
+                message: "'variant' is only supported for family 'anima'"
+            )
         }
 
         switch family {
@@ -512,14 +532,51 @@ enum RequestValidator {
                 }
                 steps = parsedSteps
             }
+
+        case .anima:
+            guard let rawVariant = obj["variant"] as? String,
+                  let parsedVariant = AnimaVariant(rawValue: rawVariant)
+            else {
+                throw RequestValidationError(
+                    id: id,
+                    code: .invalid,
+                    message: "anima requires 'variant' ('aesthetic' or 'turbo')"
+                )
+            }
+            variant = parsedVariant
+            steps = parsedVariant.defaultSteps
+            guidance = parsedVariant.defaultGuidance
+            do {
+                try AnimaLatentCreator.validateDimensions(width: width, height: height)
+            } catch {
+                throw RequestValidationError(id: id, code: .invalid, message: "\(error)")
+            }
+            if let rawSteps = obj["steps"] {
+                guard let parsedSteps = parseStrictInt(rawSteps), parsedSteps >= 1 else {
+                    throw RequestValidationError(id: id, code: .invalid, message: "anima steps must be an integer >= 1")
+                }
+                steps = parsedSteps
+            }
+            if let rawNeg = obj["negativePrompt"] {
+                guard let neg = rawNeg as? String else {
+                    throw RequestValidationError(id: id, code: .invalid, message: "anima negativePrompt must be a string")
+                }
+                negativePrompt = neg
+            }
+            if let rawGuidance = obj["guidance"] {
+                guard let parsedGuidance = parseStrictDouble(rawGuidance), parsedGuidance >= 0.0 else {
+                    throw RequestValidationError(id: id, code: .invalid, message: "anima guidance must be a finite number >= 0")
+                }
+                guidance = Float(parsedGuidance)
+            }
         }
 
         // Validate weights directory and required files before loading anything.
         switch weightsSpec {
         case .converted(let convertedDir):
             try validateConvertedWeights(id: id, family: family, directory: convertedDir)
-        case .original(let root, let textEncoderPath):
-            try validateWeights(id: id, family: family, root: root, textEncoderPath: textEncoderPath)
+        case .original(let root, let textEncoderPath, let companionPath):
+            try validateWeights(id: id, family: family, root: root, textEncoderPath: textEncoderPath, companionPath: companionPath)
         }
 
         return GenerateRequest(
@@ -534,6 +591,7 @@ enum RequestValidator {
             steps: steps,
             sampler: sampler,
             preset: preset,
+            variant: variant,
             minArea: minArea,
             guidance: guidance
         )
@@ -559,6 +617,26 @@ enum RequestValidator {
             )
         }
 
+        var variant: AnimaVariant? = nil
+        if family == .anima {
+            guard let rawVariant = obj["variant"] as? String,
+                  let parsedVariant = AnimaVariant(rawValue: rawVariant)
+            else {
+                throw RequestValidationError(
+                    id: id,
+                    code: .invalid,
+                    message: "convert for 'anima' requires 'variant' ('aesthetic' or 'turbo')"
+                )
+            }
+            variant = parsedVariant
+        } else if obj["variant"] != nil {
+            throw RequestValidationError(
+                id: id,
+                code: .invalid,
+                message: "'variant' is only supported for family 'anima'"
+            )
+        }
+
         guard let weights = obj["weights"] as? [String: Any],
               let root = weights["root"] as? String,
               !root.isEmpty
@@ -577,23 +655,42 @@ enum RequestValidator {
             textEncoderPath = te
         }
 
+        var companionPath: String?
+        if let rawComp = weights["companion"] {
+            guard let comp = rawComp as? String, !comp.isEmpty, comp.hasPrefix("/") else {
+                throw RequestValidationError(id: id, code: .invalid, message: "weights.companion must be an absolute path string")
+            }
+            companionPath = comp
+        }
+
+        guard let qisFamily = QISModelFamily(rawValue: family.rawValue) else {
+            throw RequestValidationError(id: id, code: .invalid, message: "unknown family '\(family.rawValue)'")
+        }
+        let allowedBits = QISQuantizationPredicate.supportedBits(for: qisFamily)
         guard let bits = parseStrictInt(obj["bits"]),
-              QISQuantizationPredicate.supportedBits.contains(bits)
+              allowedBits.contains(bits)
         else {
-            throw RequestValidationError(id: id, code: .invalid, message: "convert 'bits' must be one of: 8, 6, 4")
+            let list = allowedBits.sorted(by: >).map(String.init).joined(separator: ", ")
+            throw RequestValidationError(
+                id: id,
+                code: .invalid,
+                message: "convert 'bits' for family '\(family.rawValue)' must be one of: \(list)"
+            )
         }
 
         guard let outPath = obj["out"] as? String, !outPath.isEmpty, outPath.hasPrefix("/") else {
             throw RequestValidationError(id: id, code: .invalid, message: "convert 'out' must be an absolute directory path")
         }
 
-        try validateWeights(id: id, family: family, root: root, textEncoderPath: textEncoderPath)
+        try validateWeights(id: id, family: family, root: root, textEncoderPath: textEncoderPath, companionPath: companionPath)
 
         return ConvertRequest(
             id: id,
             family: family,
+            variant: variant,
             weightsRoot: root,
             textEncoderPath: textEncoderPath,
+            companionPath: companionPath,
             bits: bits,
             outPath: outPath
         )
@@ -634,7 +731,8 @@ enum RequestValidator {
         id: String,
         family: EngineFamily,
         root: String,
-        textEncoderPath: String?
+        textEncoderPath: String?,
+        companionPath: String?
     ) throws {
         guard isDirectory(root) else {
             throw RequestValidationError(id: id, code: .weights, message: "weights root directory not found: \(root)")
@@ -765,6 +863,24 @@ enum RequestValidator {
             }
             guard fileExists(paths.vaeURL.path) else {
                 throw RequestValidationError(id: id, code: .weights, message: "missing flux3 vae weights: \(paths.vaeURL.path)")
+            }
+
+        case .anima:
+            if let comp = companionPath, !isDirectory(comp) {
+                throw RequestValidationError(id: id, code: .weights, message: "anima companion directory not found: \(comp)")
+            }
+            let compURL = companionPath.map { URL(fileURLWithPath: $0, isDirectory: true) }
+            let paths = AnimaModelPaths(snapshotRoot: rootURL, companionRoot: compURL)
+            let required: [(String, String)] = [
+                ("aesthetic_transformer", paths.aestheticTransformerURL.path),
+                ("turbo_transformer", paths.turboTransformerURL.path),
+                ("text_encoder", paths.textEncoderURL.path),
+                ("tokenizer", paths.qwenTokenizerDirectory.appendingPathComponent("tokenizer.json").path),
+                ("t5_tokenizer", paths.t5TokenizerDirectory.appendingPathComponent("tokenizer.json").path),
+                ("vae", paths.vaeURL.path),
+            ]
+            for (label, path) in required where !fileExists(path) {
+                throw RequestValidationError(id: id, code: .weights, message: "missing anima \(label) weights: \(path)")
             }
         }
     }

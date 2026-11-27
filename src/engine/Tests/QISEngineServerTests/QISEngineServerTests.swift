@@ -228,7 +228,7 @@ final class QISEngineServerTests: XCTestCase {
         XCTAssertEqual(ready["protocol"] as? Int, 1)
         XCTAssertNotNil(ready["pid"] as? Int)
         let families = try XCTUnwrap(ready["families"] as? [String])
-        XCTAssertEqual(Set(families), Set(["krea2", "ideogram4", "h3image", "qwen21", "flux3"]))
+        XCTAssertEqual(Set(families), Set(["krea2", "ideogram4", "h3image", "qwen21", "flux3", "anima"]))
 
         try engine.sendRaw("this is not json\n")
         let err = try XCTUnwrap(try engine.nextEvent(timeout: 5.0))
@@ -1328,6 +1328,162 @@ final class QISEngineServerTests: XCTestCase {
         if !sawBusy {
             // Drain any trailing event from gen-busy if convert finished fast.
             _ = try? engine.nextEvent(timeout: 1.0)
+        }
+
+        try engine.sendJSON(["cmd": "quit"])
+        XCTAssertEqual(engine.waitForExit(timeout: 5.0), 0)
+    }
+
+    /// Protocol validation tests for `anima` (`variant` required on generate & convert, 4-bit refused,
+    /// dimensions 512..1536 multiples of 16, negativePrompt & guidance accepted).
+    func testAnimaProtocolValidation() throws {
+        let exe = try engineExecutableURL()
+        let engine = try EngineProcess(executableURL: exe)
+        defer { engine.terminateAndWait() }
+
+        let ready = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ready["event"] as? String, "ready")
+        let families = try XCTUnwrap(ready["families"] as? [String])
+        XCTAssertTrue(families.contains("anima"))
+
+        let missingRoot = tempDir.appendingPathComponent("no-such-anima").path
+        let outPath = tempDir.appendingPathComponent("anima.png").path
+        let convOut = tempDir.appendingPathComponent("anima-conv").path
+
+        // 1. generate without variant -> invalid
+        try engine.sendJSON([
+            "cmd": "generate",
+            "id": "a1",
+            "family": "anima",
+            "weights": ["root": missingRoot],
+            "prompt": "test",
+            "width": 1024,
+            "height": 1024,
+            "images": [["seed": 1, "out": outPath]],
+        ])
+        let ev1 = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ev1["event"] as? String, "error")
+        XCTAssertEqual(ev1["id"] as? String, "a1")
+        XCTAssertEqual(ev1["code"] as? String, "invalid")
+
+        // 2. generate with unknown variant -> invalid
+        try engine.sendJSON([
+            "cmd": "generate",
+            "id": "a2",
+            "family": "anima",
+            "variant": "base",
+            "weights": ["root": missingRoot],
+            "prompt": "test",
+            "width": 1024,
+            "height": 1024,
+            "images": [["seed": 1, "out": outPath]],
+        ])
+        let ev2 = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ev2["event"] as? String, "error")
+        XCTAssertEqual(ev2["id"] as? String, "a2")
+        XCTAssertEqual(ev2["code"] as? String, "invalid")
+
+        // 3. generate with variant on non-anima family -> invalid
+        try engine.sendJSON([
+            "cmd": "generate",
+            "id": "a3",
+            "family": "krea2",
+            "variant": "turbo",
+            "weights": ["root": missingRoot],
+            "prompt": "test",
+            "width": 512,
+            "height": 512,
+            "images": [["seed": 1, "out": outPath]],
+        ])
+        let ev3 = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ev3["event"] as? String, "error")
+        XCTAssertEqual(ev3["id"] as? String, "a3")
+        XCTAssertEqual(ev3["code"] as? String, "invalid")
+
+        // 4. anima dimensions must be 512..1536 and multiples of 16
+        for (reqId, w, h) in [("a4a", 500, 512), ("a4b", 496, 512), ("a4c", 1552, 512), ("a4d", 512, 1600)] {
+            try engine.sendJSON([
+                "cmd": "generate",
+                "id": reqId,
+                "family": "anima",
+                "variant": "turbo",
+                "weights": ["root": missingRoot],
+                "prompt": "test",
+                "width": w,
+                "height": h,
+                "images": [["seed": 1, "out": outPath]],
+            ])
+            let ev = try XCTUnwrap(try engine.nextEvent())
+            XCTAssertEqual(ev["event"] as? String, "error", "expected error for \(reqId)")
+            XCTAssertEqual(ev["id"] as? String, reqId)
+            XCTAssertEqual(ev["code"] as? String, "invalid", "expected invalid for \(reqId)")
+        }
+
+        // 5. valid generate (both variants, negativePrompt, guidance) with missing weights -> weights
+        for (reqId, variant, guidance) in [("a5a", "aesthetic", 4.5), ("a5b", "turbo", 1.0)] {
+            try engine.sendJSON([
+                "cmd": "generate",
+                "id": reqId,
+                "family": "anima",
+                "variant": variant,
+                "weights": ["root": missingRoot],
+                "prompt": "a red fox",
+                "negativePrompt": "blurry",
+                "guidance": guidance,
+                "width": 1024,
+                "height": 1024,
+                "images": [["seed": 42, "out": outPath]],
+            ])
+            let ev = try XCTUnwrap(try engine.nextEvent())
+            XCTAssertEqual(ev["event"] as? String, "error")
+            XCTAssertEqual(ev["id"] as? String, reqId)
+            XCTAssertEqual(ev["code"] as? String, "weights")
+        }
+
+        // 6. convert for anima without variant -> invalid
+        try engine.sendJSON([
+            "cmd": "convert",
+            "id": "a6",
+            "family": "anima",
+            "weights": ["root": missingRoot],
+            "bits": 8,
+            "out": convOut,
+        ])
+        let ev6 = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ev6["event"] as? String, "error")
+        XCTAssertEqual(ev6["id"] as? String, "a6")
+        XCTAssertEqual(ev6["code"] as? String, "invalid")
+
+        // 7. convert for anima with bits=4 -> invalid (only 8 and 6 allowed)
+        try engine.sendJSON([
+            "cmd": "convert",
+            "id": "a7",
+            "family": "anima",
+            "variant": "aesthetic",
+            "weights": ["root": missingRoot],
+            "bits": 4,
+            "out": convOut,
+        ])
+        let ev7 = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ev7["event"] as? String, "error")
+        XCTAssertEqual(ev7["id"] as? String, "a7")
+        XCTAssertEqual(ev7["code"] as? String, "invalid")
+
+        // 8. convert for anima with bits=8 and bits=6 + missing weights -> weights
+        for (reqId, bits) in [("a8a", 8), ("a8b", 6)] {
+            try engine.sendJSON([
+                "cmd": "convert",
+                "id": reqId,
+                "family": "anima",
+                "variant": "turbo",
+                "weights": ["root": missingRoot],
+                "bits": bits,
+                "out": convOut,
+            ])
+            let ev = try XCTUnwrap(try engine.nextEvent())
+            XCTAssertEqual(ev["event"] as? String, "error")
+            XCTAssertEqual(ev["id"] as? String, reqId)
+            XCTAssertEqual(ev["code"] as? String, "weights")
         }
 
         try engine.sendJSON(["cmd": "quit"])

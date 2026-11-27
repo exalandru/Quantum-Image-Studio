@@ -20,13 +20,17 @@ One directory per model and precision, e.g. `<modelsDir>/krea-2-turbo/q8/`:
 │   ├── diffusion_pytorch_model.safetensors.index.json      # Present when > 1 shard
 │   └── config.json
 ├── unconditional_transformer/              # Ideogram 4 only (same layout as transformer/)
+├── transformer_aesthetic/                  # Anima only (Aesthetic v1.1 DiT, canonical keys)
+├── transformer_turbo/                      # Anima only (Turbo v1.0 DiT, canonical keys)
+├── text_conditioner/                       # Anima only (bf16 unquantized llm_adapter, 118 tensors)
 ├── vae/
 │   ├── diffusion_pytorch_model.safetensors # Original dtype, byte-for-byte copy
 │   └── config.json
-└── tokenizer/
-    ├── tokenizer.json
-    ├── tokenizer_config.json
-    └── ...                                 # chat_template.*, vocab.json, merges.txt, etc.
+├── tokenizer/
+│   ├── tokenizer.json
+│   ├── tokenizer_config.json
+│   └── ...                                 # chat_template.*, vocab.json, merges.txt, etc.
+└── t5_tokenizer/                           # Anima only (T5 vocabulary indexing llm_adapter)
 ```
 
 Conversion writes to `<out>.partial/` and atomically renames to `<out>` only after every shard,
@@ -100,9 +104,10 @@ conversion.
 
 | Family | Component | Quantized | Kept Unquantized (and why) | Divergence vs mflux 0.24 |
 |---|---|---|---|---|
-| All 5 | `text_encoder` (Qwen3) | All 7 decoder-layer linears (`q/k/v/o_proj`, `gate/up/down_proj`) | `embed_tokens.weight` (bf16), all RMSNorms (1D) | mflux's generic `hasattr(module, "to_quantized")` also quantizes `nn.Embedding`; we keep `embed_tokens.weight` in bf16 per Brief Q1 ("exceptions: embeddings, norms, ..."). |
+| All 6 | `text_encoder` (Qwen3) | All 7 decoder-layer linears (`q/k/v/o_proj`, `gate/up/down_proj`) | `embed_tokens.weight` (bf16), all RMSNorms (1D) | mflux's generic `hasattr(module, "to_quantized")` also quantizes `nn.Embedding`; we keep `embed_tokens.weight` in bf16 per Brief Q1 ("exceptions: embeddings, norms, ..."). |
 | `krea2` | `transformer` | `blocks.*`, `txtfusion.{layerwise,refiner}_blocks.*`, `txtmlp.*` | `first.*`, `tmlp.*`, `tproj.*`, `last.*`, `txtfusion.projector.weight` (`in=12`), all norms/mod vectors | mflux 0.24 (`krea2_weight_definition.py`) quantizes every linear with `shape[-1] % 64 == 0`. We additionally exclude `first`, `tmlp`, `tproj`, `last` (~0.5 GB total) to preserve timestep/modulation/output accuracy at 6-bit and 4-bit. |
 | `qwen21` | `transformer` | Every 2D `.weight` with `shape[1] % 64 == 0` | All norms and biases | Matches `Qwen21WeightDefinition.quantization_predicate` (`src/server/qds/qwen21/weights.py`) and existing `Qwen21Transformer` bit-for-bit. |
 | `flux3` | `transformer` | Every 2D `.weight` with `shape[1] % 64 == 0` | All norms | Matches `Flux3KleinWeightDefinition.quantization_predicate` (`mflux 0.24`) and existing `Flux3Transformer` bit-for-bit. |
+| `anima` | `transformer_aesthetic` + `transformer_turbo` (8 and 6 bits only; 4 bits refused) | Every 2D `.weight` with `shape[1] % 64 == 0` (canonical Cosmos keys translated from `model.diffusion_model.*`) | `patch_embed.proj.weight` (`in=68`), all RMSNorms (1D), and `text_conditioner/` (`llm_adapter`, 118 tensors kept bf16 unquantized) | Matches `AnimaWeightDefinition.quantization_predicate` (`src/server/qds/anima/weights.py`) bit-for-bit. One directory holds shared `text_encoder/`, `text_conditioner/`, `vae/`, `tokenizer/`, `t5_tokenizer/` once plus both DiTs (`transformer_aesthetic/` and `transformer_turbo/`), so switching Aesthetic/Turbo never reconverts. |
 | `h3image` | `transformer` | `transformer_blocks.*`, `token_refiner.refiner_blocks.*` 2D `.weight` with `shape[1] % 64 == 0` | `proj_in.*`, `time_embedder.*`, `pdd_proj_out.*` (`F32`); `context_embedder.*`, `norm_out.*` (`BF16`); all norms | Matches existing `H3ImageTransformer.shouldQuantizeWeight` bit-for-bit (mflux has no H3-Image). |
 | `ideogram4` | `transformer` + `unconditional_transformer` | FP8 dequantized to bf16, then requantized: `llm_cond_proj`, `layers.*.attention.{qkv,o}`, `layers.*.feed_forward.{w1,w2,w3}`, `layers.*.adaln_modulation` | `embed_image_indicator.weight` (embedding table, bf16), `input_proj.*`, `t_embedding.*`, `adaln_proj.*`, `final_layer.*` (bf16), all norms | mflux 0.24 leaves Ideogram 4 in FP8 (`Fp8Linear` lacks `to_quantized`). Per Brief Q1, we dequantize FP8 to bf16 and requantize to MLX affine 8/6/4-bit, excluding embeddings and input/timestep/output heads. |

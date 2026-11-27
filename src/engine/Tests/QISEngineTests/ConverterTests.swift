@@ -322,7 +322,11 @@ final class ConverterTests: XCTestCase {
     /// Verifies that Krea 2 loaded from a converted q8 directory is bit-identical to at-load q8
     /// quantization using `QISQuantizationPredicate.quantizeWeight` at 512x512.
     func testBitIdenticalConvertedVsAtLoadKrea2At512() throws {
-        let convertedDir = URL(fileURLWithPath: "$QUANTUM_DEV_DATA/QIS/converted/krea2/q8", isDirectory: true)
+        // The dev scratch conversion, or the one the installed app made in the user's models folder.
+        let convertedDir = ["$QUANTUM_DEV_DATA/QIS/converted/krea2/q8", "$QUANTUM_DEV_DATA/QIS/models/krea-2-turbo/q8"]
+            .map { URL(fileURLWithPath: $0, isDirectory: true) }
+            .first { FileManager.default.fileExists(atPath: $0.appendingPathComponent("qis-model.json").path) }
+            ?? URL(fileURLWithPath: "$QUANTUM_DEV_DATA/QIS/converted/krea2/q8", isDirectory: true)
         try XCTSkipUnless(
             FileManager.default.fileExists(atPath: convertedDir.appendingPathComponent(QISModelManifest.filename).path),
             "Converted Krea 2 q8 not present at \(convertedDir.path)"
@@ -393,7 +397,10 @@ final class ConverterTests: XCTestCase {
     /// Verifies that Qwen-Image 2.1 loaded from a converted q8 directory is bit-identical to at-load q8
     /// quantization using `QISQuantizationPredicate.quantizeWeight` at 512x512.
     func testBitIdenticalConvertedVsAtLoadQwen21At512() throws {
-        let convertedDir = URL(fileURLWithPath: "$QUANTUM_DEV_DATA/QIS/converted/qwen21/q8", isDirectory: true)
+        let convertedDir = ["$QUANTUM_DEV_DATA/QIS/converted/qwen21/q8", "$QUANTUM_DEV_DATA/QIS/models/qwen-image-2.1/q8"]
+            .map { URL(fileURLWithPath: $0, isDirectory: true) }
+            .first { FileManager.default.fileExists(atPath: $0.appendingPathComponent("qis-model.json").path) }
+            ?? URL(fileURLWithPath: "$QUANTUM_DEV_DATA/QIS/converted/qwen21/q8", isDirectory: true)
         try XCTSkipUnless(
             FileManager.default.fileExists(atPath: convertedDir.appendingPathComponent(QISModelManifest.filename).path),
             "Converted Qwen 2.1 q8 not present at \(convertedDir.path)"

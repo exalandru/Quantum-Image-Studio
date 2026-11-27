@@ -5,6 +5,7 @@ import MLX
 public struct QISConvertSource: Sendable {
     public let root: URL
     public let textEncoder: URL?
+    public let companion: URL?
     public let modelId: String?
     public let sourceRepo: String?
     public let sourceRevision: String?
@@ -12,12 +13,14 @@ public struct QISConvertSource: Sendable {
     public init(
         root: URL,
         textEncoder: URL? = nil,
+        companion: URL? = nil,
         modelId: String? = nil,
         sourceRepo: String? = nil,
         sourceRevision: String? = nil
     ) {
         self.root = root
         self.textEncoder = textEncoder
+        self.companion = companion
         self.modelId = modelId
         self.sourceRepo = sourceRepo
         self.sourceRevision = sourceRevision
@@ -50,6 +53,7 @@ public struct QISConvertResult: Sendable {
 
 public enum QISConvertError: Error, CustomStringConvertible {
     case invalidBits(Int)
+    case invalidBitsForFamily(family: QISModelFamily, bits: Int, allowed: [Int])
     case invalidGroupSize(Int)
     case missingSource(String)
     case missingWeightScale(String)
@@ -59,6 +63,9 @@ public enum QISConvertError: Error, CustomStringConvertible {
         switch self {
         case .invalidBits(let b):
             return "unsupported quantization bits \(b) (expected 8, 6, or 4)"
+        case .invalidBitsForFamily(let family, let b, let allowed):
+            let list = allowed.map(String.init).joined(separator: ", ")
+            return "unsupported quantization bits \(b) for family '\(family.rawValue)' (allowed: \(list))"
         case .invalidGroupSize(let g):
             return "unsupported quantization groupSize \(g) (expected 64)"
         case .missingSource(let msg):
@@ -94,6 +101,14 @@ public enum QISModelConverter {
     ) throws -> QISConvertResult {
         guard QISQuantizationPredicate.supportedBits.contains(bits) else {
             throw QISConvertError.invalidBits(bits)
+        }
+        let familyBits = QISQuantizationPredicate.supportedBits(for: family)
+        guard familyBits.contains(bits) else {
+            throw QISConvertError.invalidBitsForFamily(
+                family: family,
+                bits: bits,
+                allowed: familyBits.sorted(by: >)
+            )
         }
         guard groupSize == QISQuantizationPredicate.defaultGroupSize else {
             throw QISConvertError.invalidGroupSize(groupSize)
@@ -166,59 +181,122 @@ public enum QISModelConverter {
             )
             componentManifests[QISComponentName.textEncoder.rawValue] = teManifest
 
-            // 3. Convert transformer.
-            let trManifest = try convertSafetensorsComponent(
-                componentName: QISComponentName.transformer.rawValue,
-                inputShardURLs: plan.transformerShards,
-                outputDirectory: partialURL.appendingPathComponent("transformer", isDirectory: true),
-                relativeDirectoryPrefix: "transformer",
-                baseFilename: "diffusion_pytorch_model",
-                bits: bits,
-                groupSize: groupSize,
-                maxShardBytes: maxShardBytes,
-                isFP8Source: family == .ideogram4,
-                isKeyNeeded: nil,
-                shouldQuantize: { key, shape in
-                    QISQuantizationPredicate.shouldQuantize(
-                        family: family,
-                        component: .transformer,
-                        key: key,
-                        shape: shape,
-                        groupSize: groupSize
-                    )
-                },
-                denseTargetDType: { key, orig in
-                    QISQuantizationPredicate.denseTargetDType(
-                        family: family,
-                        component: .transformer,
-                        key: key,
-                        originalDType: orig
-                    )
-                },
-                configFilesToCopy: plan.transformerConfigFiles,
-                bytesWrittenSoFar: &totalBytesWritten,
-                shouldCancel: shouldCancel,
-                onProgress: onProgress
-            )
-            componentManifests[QISComponentName.transformer.rawValue] = trManifest
-
-            // 4. Convert unconditional_transformer (Ideogram 4 only).
-            if let uncondShards = plan.unconditionalTransformerShards {
-                let uncondManifest = try convertSafetensorsComponent(
-                    componentName: QISComponentName.unconditionalTransformer.rawValue,
-                    inputShardURLs: uncondShards,
-                    outputDirectory: partialURL.appendingPathComponent("unconditional_transformer", isDirectory: true),
-                    relativeDirectoryPrefix: "unconditional_transformer",
+            // 3. Convert transformer(s).
+            if family == .anima {
+                // Anima: shared text_conditioner (llm_adapter, bf16 unquantized) + both DiTs
+                // (`transformer_aesthetic` and `transformer_turbo`), so switching variants never reconverts.
+                let adapterSource = plan.transformerShards
+                let tcManifest = try convertSafetensorsComponent(
+                    componentName: QISComponentName.textConditioner.rawValue,
+                    inputShardURLs: adapterSource,
+                    outputDirectory: partialURL.appendingPathComponent("text_conditioner", isDirectory: true),
+                    relativeDirectoryPrefix: "text_conditioner",
                     baseFilename: "diffusion_pytorch_model",
                     bits: bits,
                     groupSize: groupSize,
                     maxShardBytes: maxShardBytes,
-                    isFP8Source: true,
+                    isFP8Source: false,
+                    isKeyNeeded: nil,
+                    keyTransform: AnimaTextAdapter.conditionerKey,
+                    quantizeComponent: false,
+                    shouldQuantize: { _, _ in false },
+                    denseTargetDType: { _, _ in .bf16 },
+                    configFilesToCopy: [],
+                    bytesWrittenSoFar: &totalBytesWritten,
+                    shouldCancel: shouldCancel,
+                    onProgress: onProgress
+                )
+                componentManifests[QISComponentName.textConditioner.rawValue] = tcManifest
+
+                let aesManifest = try convertSafetensorsComponent(
+                    componentName: QISComponentName.transformerAesthetic.rawValue,
+                    inputShardURLs: plan.transformerShards,
+                    outputDirectory: partialURL.appendingPathComponent("transformer_aesthetic", isDirectory: true),
+                    relativeDirectoryPrefix: "transformer_aesthetic",
+                    baseFilename: "diffusion_pytorch_model",
+                    bits: bits,
+                    groupSize: groupSize,
+                    maxShardBytes: maxShardBytes,
+                    isFP8Source: false,
+                    isKeyNeeded: nil,
+                    keyTransform: AnimaTransformer.translateComfyUIKey,
+                    shouldQuantize: { key, shape in
+                        QISQuantizationPredicate.shouldQuantize(
+                            family: .anima,
+                            component: .transformerAesthetic,
+                            key: key,
+                            shape: shape,
+                            groupSize: groupSize
+                        )
+                    },
+                    denseTargetDType: { key, orig in
+                        QISQuantizationPredicate.denseTargetDType(
+                            family: .anima,
+                            component: .transformerAesthetic,
+                            key: key,
+                            originalDType: orig
+                        )
+                    },
+                    configFilesToCopy: [],
+                    bytesWrittenSoFar: &totalBytesWritten,
+                    shouldCancel: shouldCancel,
+                    onProgress: onProgress
+                )
+                componentManifests[QISComponentName.transformerAesthetic.rawValue] = aesManifest
+
+                if let turboShards = plan.unconditionalTransformerShards {
+                    let turboManifest = try convertSafetensorsComponent(
+                        componentName: QISComponentName.transformerTurbo.rawValue,
+                        inputShardURLs: turboShards,
+                        outputDirectory: partialURL.appendingPathComponent("transformer_turbo", isDirectory: true),
+                        relativeDirectoryPrefix: "transformer_turbo",
+                        baseFilename: "diffusion_pytorch_model",
+                        bits: bits,
+                        groupSize: groupSize,
+                        maxShardBytes: maxShardBytes,
+                        isFP8Source: false,
+                        isKeyNeeded: nil,
+                        keyTransform: AnimaTransformer.translateComfyUIKey,
+                        shouldQuantize: { key, shape in
+                            QISQuantizationPredicate.shouldQuantize(
+                                family: .anima,
+                                component: .transformerTurbo,
+                                key: key,
+                                shape: shape,
+                                groupSize: groupSize
+                            )
+                        },
+                        denseTargetDType: { key, orig in
+                            QISQuantizationPredicate.denseTargetDType(
+                                family: .anima,
+                                component: .transformerTurbo,
+                                key: key,
+                                originalDType: orig
+                            )
+                        },
+                        configFilesToCopy: [],
+                        bytesWrittenSoFar: &totalBytesWritten,
+                        shouldCancel: shouldCancel,
+                        onProgress: onProgress
+                    )
+                    componentManifests[QISComponentName.transformerTurbo.rawValue] = turboManifest
+                }
+            } else {
+                let trManifest = try convertSafetensorsComponent(
+                    componentName: QISComponentName.transformer.rawValue,
+                    inputShardURLs: plan.transformerShards,
+                    outputDirectory: partialURL.appendingPathComponent("transformer", isDirectory: true),
+                    relativeDirectoryPrefix: "transformer",
+                    baseFilename: "diffusion_pytorch_model",
+                    bits: bits,
+                    groupSize: groupSize,
+                    maxShardBytes: maxShardBytes,
+                    isFP8Source: family == .ideogram4,
                     isKeyNeeded: nil,
                     shouldQuantize: { key, shape in
                         QISQuantizationPredicate.shouldQuantize(
                             family: family,
-                            component: .unconditionalTransformer,
+                            component: .transformer,
                             key: key,
                             shape: shape,
                             groupSize: groupSize
@@ -227,17 +305,55 @@ public enum QISModelConverter {
                     denseTargetDType: { key, orig in
                         QISQuantizationPredicate.denseTargetDType(
                             family: family,
-                            component: .unconditionalTransformer,
+                            component: .transformer,
                             key: key,
                             originalDType: orig
                         )
                     },
-                    configFilesToCopy: plan.unconditionalTransformerConfigFiles,
+                    configFilesToCopy: plan.transformerConfigFiles,
                     bytesWrittenSoFar: &totalBytesWritten,
                     shouldCancel: shouldCancel,
                     onProgress: onProgress
                 )
-                componentManifests[QISComponentName.unconditionalTransformer.rawValue] = uncondManifest
+                componentManifests[QISComponentName.transformer.rawValue] = trManifest
+
+                // 4. Convert unconditional_transformer (Ideogram 4 only).
+                if let uncondShards = plan.unconditionalTransformerShards {
+                    let uncondManifest = try convertSafetensorsComponent(
+                        componentName: QISComponentName.unconditionalTransformer.rawValue,
+                        inputShardURLs: uncondShards,
+                        outputDirectory: partialURL.appendingPathComponent("unconditional_transformer", isDirectory: true),
+                        relativeDirectoryPrefix: "unconditional_transformer",
+                        baseFilename: "diffusion_pytorch_model",
+                        bits: bits,
+                        groupSize: groupSize,
+                        maxShardBytes: maxShardBytes,
+                        isFP8Source: true,
+                        isKeyNeeded: nil,
+                        shouldQuantize: { key, shape in
+                            QISQuantizationPredicate.shouldQuantize(
+                                family: family,
+                                component: .unconditionalTransformer,
+                                key: key,
+                                shape: shape,
+                                groupSize: groupSize
+                            )
+                        },
+                        denseTargetDType: { key, orig in
+                            QISQuantizationPredicate.denseTargetDType(
+                                family: family,
+                                component: .unconditionalTransformer,
+                                key: key,
+                                originalDType: orig
+                            )
+                        },
+                        configFilesToCopy: plan.unconditionalTransformerConfigFiles,
+                        bytesWrittenSoFar: &totalBytesWritten,
+                        shouldCancel: shouldCancel,
+                        onProgress: onProgress
+                    )
+                    componentManifests[QISComponentName.unconditionalTransformer.rawValue] = uncondManifest
+                }
             }
 
             // 5. Copy VAE untouched (original dtype) + SHA-256.
@@ -285,6 +401,29 @@ public enum QISModelConverter {
                 files: tokFiles,
                 totalBytes: tokTotalBytes
             )
+
+            // 6b. Copy T5 tokenizer files into `t5_tokenizer/` (Anima only) + SHA-256.
+            if let t5TokFiles = plan.t5TokenizerFiles {
+                if shouldCancel?() == true { throw QISCancelled() }
+                let t5OutDir = partialURL.appendingPathComponent("t5_tokenizer", isDirectory: true)
+                var t5ManifestFiles: [QISManifestFile] = []
+                var t5TotalBytes: Int64 = 0
+                let t5Count = max(1, t5TokFiles.count)
+                for (idx, srcFile) in t5TokFiles.enumerated() {
+                    if shouldCancel?() == true { throw QISCancelled() }
+                    let dst = t5OutDir.appendingPathComponent(srcFile.lastPathComponent)
+                    let (b, sha) = try copyFileWithSHA256(from: srcFile, to: dst, shouldCancel: shouldCancel)
+                    t5ManifestFiles.append(QISManifestFile(path: "t5_tokenizer/\(srcFile.lastPathComponent)", bytes: b, sha256: sha))
+                    t5TotalBytes += b
+                    totalBytesWritten += b
+                    onProgress?(QISConvertProgress(component: "t5_tokenizer", tensor: idx + 1, tensors: t5Count, bytesWritten: totalBytesWritten))
+                }
+                componentManifests[QISComponentName.t5Tokenizer.rawValue] = QISComponentManifest(
+                    quantized: false,
+                    files: t5ManifestFiles,
+                    totalBytes: t5TotalBytes
+                )
+            }
 
             // 7. Write `qis-model.json` manifest.
             let manifest = QISModelManifest(
@@ -342,6 +481,8 @@ public enum QISModelConverter {
         maxShardBytes: Int64 = defaultMaxShardBytes,
         isFP8Source: Bool = false,
         isKeyNeeded: ((String) -> Bool)? = nil,
+        keyTransform: ((String) -> String?)? = nil,
+        quantizeComponent: Bool = true,
         shouldQuantize: (String, [Int]) -> Bool,
         denseTargetDType: (String, SafetensorsDType) -> SafetensorsDType = { _, orig in orig.isFP8 ? .bf16 : orig },
         configFilesToCopy: [URL] = [],
@@ -356,12 +497,19 @@ public enum QISModelConverter {
         // Open readers (headers only — zero tensor data in RAM).
         let readers = try inputShardURLs.map { try SafetensorsReader(url: $0) }
         var keyToReader: [String: Int] = [:]
-        var orderedKeys: [String] = []
+        var orderedKeys: [(sourceKey: String, outputKey: String)] = []
         for (rIdx, reader) in readers.enumerated() {
             for name in reader.orderedTensorNames {
                 if let isKeyNeeded, !isKeyNeeded(name) { continue }
+                let outName: String
+                if let keyTransform {
+                    guard let mapped = keyTransform(name) else { continue }
+                    outName = mapped
+                } else {
+                    outName = name
+                }
                 keyToReader[name] = rIdx
-                orderedKeys.append(name)
+                orderedKeys.append((sourceKey: name, outputKey: outName))
             }
         }
 
@@ -377,7 +525,9 @@ public enum QISModelConverter {
         var logicalItems: [PlannedLogicalItem] = []
         logicalItems.reserveCapacity(orderedKeys.count)
 
-        for key in orderedKeys {
+        for entry in orderedKeys {
+            let key = entry.sourceKey
+            let outKey = entry.outputKey
             if isFP8Source && key.hasSuffix(".weight_scale") {
                 // Consumed alongside its paired `.weight`.
                 continue
@@ -395,9 +545,9 @@ public enum QISModelConverter {
                 }
             }
 
-            let quant = shouldQuantize(key, info.shape)
+            let quant = quantizeComponent && shouldQuantize(outKey, info.shape)
             if quant {
-                let prefix = String(key.dropLast(".weight".count))
+                let prefix = String(outKey.dropLast(".weight".count))
                 let shapes = QISQuantizationPredicate.quantizedShapes(
                     originalShape: info.shape,
                     bits: bits,
@@ -417,7 +567,7 @@ public enum QISModelConverter {
                     )
                 )
             } else {
-                let targetDT = denseTargetDType(key, info.dtype)
+                let targetDT = denseTargetDType(outKey, info.dtype)
                 logicalItems.append(
                     PlannedLogicalItem(
                         sourceKey: key,
@@ -425,7 +575,7 @@ public enum QISModelConverter {
                         quantize: false,
                         targetDenseDType: targetDT,
                         outputTensors: [
-                            PlannedOutputTensor(name: key, dtype: targetDT, shape: info.shape),
+                            PlannedOutputTensor(name: outKey, dtype: targetDT, shape: info.shape),
                         ]
                     )
                 )
@@ -581,9 +731,9 @@ public enum QISModelConverter {
         }
 
         return QISComponentManifest(
-            quantized: true,
-            bits: bits,
-            groupSize: groupSize,
+            quantized: quantizeComponent,
+            bits: quantizeComponent ? bits : nil,
+            groupSize: quantizeComponent ? groupSize : nil,
             files: manifestFiles,
             totalBytes: componentBytes
         )
@@ -601,6 +751,7 @@ public enum QISModelConverter {
         let vaeURL: URL
         let vaeConfigFiles: [URL]
         let tokenizerFiles: [URL]
+        let t5TokenizerFiles: [URL]?
     }
 
     private static func textEncoderConfig(for family: QISModelFamily) -> Qwen3TextConfig {
@@ -610,11 +761,12 @@ public enum QISModelConverter {
         case .h3image: return .h3Image
         case .qwen21: return .qwen21
         case .flux3: return .flux3
+        case .anima: return .anima
         }
     }
 
     private static func detectTextEncoderPrefix(shardURLs: [URL]) throws -> String {
-        let candidates = ["model.language_model.", "language_model."]
+        let candidates = ["model.language_model.", "language_model.", "model."]
         for url in shardURLs {
             let reader = try SafetensorsReader(url: url)
             for candidate in candidates {
@@ -686,7 +838,8 @@ public enum QISModelConverter {
                 unconditionalTransformerConfigFiles: [],
                 vaeURL: paths.vaeURL,
                 vaeConfigFiles: existingConfigJSONs(in: paths.vaeURL.deletingLastPathComponent()),
-                tokenizerFiles: try tokenizerFiles(in: paths.tokenizerDirectory)
+                tokenizerFiles: try tokenizerFiles(in: paths.tokenizerDirectory),
+                t5TokenizerFiles: nil
             )
 
         case .ideogram4:
@@ -712,7 +865,8 @@ public enum QISModelConverter {
                 unconditionalTransformerConfigFiles: existingConfigJSONs(in: paths.unconditionalTransformerURL.deletingLastPathComponent()),
                 vaeURL: paths.vaeURL,
                 vaeConfigFiles: existingConfigJSONs(in: paths.vaeURL.deletingLastPathComponent()),
-                tokenizerFiles: try tokenizerFiles(in: paths.tokenizerDirectory)
+                tokenizerFiles: try tokenizerFiles(in: paths.tokenizerDirectory),
+                t5TokenizerFiles: nil
             )
 
         case .h3image:
@@ -735,7 +889,8 @@ public enum QISModelConverter {
                 unconditionalTransformerConfigFiles: [],
                 vaeURL: paths.vaeURL,
                 vaeConfigFiles: existingConfigJSONs(in: paths.vaeURL.deletingLastPathComponent()),
-                tokenizerFiles: try tokenizerFiles(in: paths.tokenizerDirectory)
+                tokenizerFiles: try tokenizerFiles(in: paths.tokenizerDirectory),
+                t5TokenizerFiles: nil
             )
 
         case .qwen21:
@@ -758,7 +913,8 @@ public enum QISModelConverter {
                 unconditionalTransformerConfigFiles: [],
                 vaeURL: paths.vaeURL,
                 vaeConfigFiles: existingConfigJSONs(in: paths.vaeURL.deletingLastPathComponent()),
-                tokenizerFiles: try tokenizerFiles(in: paths.processorDirectory)
+                tokenizerFiles: try tokenizerFiles(in: paths.processorDirectory),
+                t5TokenizerFiles: nil
             )
 
         case .flux3:
@@ -781,7 +937,35 @@ public enum QISModelConverter {
                 unconditionalTransformerConfigFiles: [],
                 vaeURL: paths.vaeURL,
                 vaeConfigFiles: existingConfigJSONs(in: paths.vaeURL.deletingLastPathComponent()),
-                tokenizerFiles: try tokenizerFiles(in: paths.textEncoderDirectory)
+                tokenizerFiles: try tokenizerFiles(in: paths.textEncoderDirectory),
+                t5TokenizerFiles: nil
+            )
+
+        case .anima:
+            let paths = AnimaModelPaths(snapshotRoot: root, companionRoot: source.companion)
+            guard fm.fileExists(atPath: paths.aestheticTransformerURL.path) else {
+                throw QISConvertError.missingSource("anima aesthetic transformer: \(paths.aestheticTransformerURL.path)")
+            }
+            guard fm.fileExists(atPath: paths.turboTransformerURL.path) else {
+                throw QISConvertError.missingSource("anima turbo transformer: \(paths.turboTransformerURL.path)")
+            }
+            guard fm.fileExists(atPath: paths.textEncoderURL.path) else {
+                throw QISConvertError.missingSource("anima text_encoder: \(paths.textEncoderURL.path)")
+            }
+            guard fm.fileExists(atPath: paths.vaeURL.path) else {
+                throw QISConvertError.missingSource("anima vae: \(paths.vaeURL.path)")
+            }
+            return FamilySourcePlan(
+                textEncoderShards: [paths.textEncoderURL],
+                textEncoderConfigFiles: [],
+                transformerShards: [paths.aestheticTransformerURL],
+                transformerConfigFiles: [],
+                unconditionalTransformerShards: [paths.turboTransformerURL],
+                unconditionalTransformerConfigFiles: [],
+                vaeURL: paths.vaeURL,
+                vaeConfigFiles: existingConfigJSONs(in: paths.vaeURL.deletingLastPathComponent()),
+                tokenizerFiles: try tokenizerFiles(in: paths.qwenTokenizerDirectory),
+                t5TokenizerFiles: try tokenizerFiles(in: paths.t5TokenizerDirectory)
             )
         }
     }

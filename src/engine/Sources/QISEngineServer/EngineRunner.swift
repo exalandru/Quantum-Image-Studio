@@ -10,6 +10,7 @@ final class EngineRunner {
         case h3image(weights: WeightsSpec, pipeline: H3ImagePipeline)
         case qwen21(weights: WeightsSpec, pipeline: Qwen21Pipeline)
         case flux3(weights: WeightsSpec, pipeline: Flux3Pipeline)
+        case anima(weights: WeightsSpec, pipeline: AnimaPipeline)
     }
 
     private var resident: Resident?
@@ -35,7 +36,8 @@ final class EngineRunner {
 
         let source = QISConvertSource(
             root: URL(fileURLWithPath: req.weightsRoot, isDirectory: true),
-            textEncoder: req.textEncoderPath.map { URL(fileURLWithPath: $0, isDirectory: true) }
+            textEncoder: req.textEncoderPath.map { URL(fileURLWithPath: $0, isDirectory: true) },
+            companion: req.companionPath.map { URL(fileURLWithPath: $0, isDirectory: true) }
         )
         let outURL = URL(fileURLWithPath: req.outPath, isDirectory: true)
 
@@ -204,6 +206,28 @@ final class EngineRunner {
                         try writeFlux3PNG(decoded, to: partURL)
                     }
                 }
+
+            case .anima:
+                guard let variant = req.variant else {
+                    throw RequestValidationError(id: req.id, code: .invalid, message: "anima requires 'variant'")
+                }
+                let pipeline = try acquireAnima(weights: req.weights)
+                try pipeline.generate(
+                    variant: variant,
+                    prompt: req.prompt,
+                    negativePrompt: req.negativePrompt,
+                    width: req.width,
+                    height: req.height,
+                    steps: req.steps,
+                    guidance: req.guidance,
+                    seeds: seeds,
+                    shouldCancel: shouldCancel,
+                    onEvent: onEvent
+                ) { index, seed, decoded, imageSeconds in
+                    try finishImage(index: index, seed: seed, seconds: imageSeconds) { partURL in
+                        try writeKrea2PNG(decoded, to: partURL)
+                    }
+                }
             }
 
             let wallSeconds = CFAbsoluteTimeGetCurrent() - reqStart
@@ -247,7 +271,7 @@ final class EngineRunner {
         case .converted(let dir):
             let model = try QISConvertedModel(directory: URL(fileURLWithPath: dir, isDirectory: true), expectedFamily: .krea2)
             pipeline = Krea2Pipeline(converted: model)
-        case .original(let root, _):
+        case .original(let root, _, _):
             let paths = Krea2ModelPaths(snapshotRoot: URL(fileURLWithPath: root, isDirectory: true))
             pipeline = Krea2Pipeline(paths: paths)
         }
@@ -268,7 +292,7 @@ final class EngineRunner {
         case .converted(let dir):
             let model = try QISConvertedModel(directory: URL(fileURLWithPath: dir, isDirectory: true), expectedFamily: .ideogram4)
             pipeline = Ideogram4Pipeline(converted: model)
-        case .original(let root, _):
+        case .original(let root, _, _):
             let paths = Ideogram4ModelPaths(snapshotRoot: URL(fileURLWithPath: root, isDirectory: true))
             pipeline = Ideogram4Pipeline(paths: paths)
         }
@@ -289,7 +313,7 @@ final class EngineRunner {
         case .converted(let dir):
             let model = try QISConvertedModel(directory: URL(fileURLWithPath: dir, isDirectory: true), expectedFamily: .h3image)
             pipeline = H3ImagePipeline(converted: model)
-        case .original(let root, let textEncoder):
+        case .original(let root, let textEncoder, _):
             let teURL = textEncoder.map { URL(fileURLWithPath: $0, isDirectory: true) }
             let paths = H3ImageModelPaths(
                 snapshotRoot: URL(fileURLWithPath: root, isDirectory: true),
@@ -314,7 +338,7 @@ final class EngineRunner {
         case .converted(let dir):
             let model = try QISConvertedModel(directory: URL(fileURLWithPath: dir, isDirectory: true), expectedFamily: .qwen21)
             pipeline = Qwen21Pipeline(converted: model)
-        case .original(let root, _):
+        case .original(let root, _, _):
             let paths = Qwen21ModelPaths(snapshotRoot: URL(fileURLWithPath: root, isDirectory: true))
             pipeline = Qwen21Pipeline(paths: paths, quantize8Bit: false)
         }
@@ -335,11 +359,33 @@ final class EngineRunner {
         case .converted(let dir):
             let model = try QISConvertedModel(directory: URL(fileURLWithPath: dir, isDirectory: true), expectedFamily: .flux3)
             pipeline = Flux3Pipeline(converted: model)
-        case .original(let root, _):
+        case .original(let root, _, _):
             let paths = Flux3ModelPaths(snapshotRoot: URL(fileURLWithPath: root, isDirectory: true))
             pipeline = Flux3Pipeline(paths: paths, quantize8Bit: false)
         }
         resident = .flux3(weights: weights, pipeline: pipeline)
+        return pipeline
+    }
+
+    private func acquireAnima(weights: WeightsSpec) throws -> AnimaPipeline {
+        if case .anima(let existing, let pipeline) = resident, existing == weights {
+            return pipeline
+        }
+        if resident != nil {
+            resident = nil
+            Memory.clearCache()
+        }
+        let pipeline: AnimaPipeline
+        switch weights {
+        case .converted(let dir):
+            let model = try QISConvertedModel(directory: URL(fileURLWithPath: dir, isDirectory: true), expectedFamily: .anima)
+            pipeline = AnimaPipeline(converted: model)
+        case .original(let root, _, let companion):
+            let compURL = companion.map { URL(fileURLWithPath: $0, isDirectory: true) }
+            let paths = AnimaModelPaths(snapshotRoot: URL(fileURLWithPath: root, isDirectory: true), companionRoot: compURL)
+            pipeline = AnimaPipeline(paths: paths, quantizeBits: nil)
+        }
+        resident = .anima(weights: weights, pipeline: pipeline)
         return pipeline
     }
 

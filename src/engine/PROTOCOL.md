@@ -28,26 +28,28 @@ line goes to stderr (the host redirects it to `logs/engine.log`).
 | Field | Type | Required | Notes |
 |---|---|---|---|
 | `id` | string | yes | Echoed on every event of this request. |
-| `family` | `"krea2"` \| `"ideogram4"` \| `"h3image"` \| `"qwen21"` \| `"flux3"` | yes | |
-| `weights` | object | yes | Production: `{"converted": <dir>}` pointing to a directory with `qis-model.json` (`MODEL-FORMAT.md`). Original unquantized snapshots (`{"root": <snapshot dir>}`, H3 also `"textEncoder": <dir>`) remain supported only for parity tests. Paths are absolute; the engine never downloads. |
+| `family` | `"krea2"` \| `"ideogram4"` \| `"h3image"` \| `"qwen21"` \| `"flux3"` \| `"anima"` | yes | |
+| `weights` | object | yes | Production: `{"converted": <dir>}` pointing to a directory with `qis-model.json` (`MODEL-FORMAT.md`). Original unquantized snapshots (`{"root": <snapshot dir>}`, H3 also `"textEncoder": <dir>`, Anima also optional `"companion": <dir>`) remain supported only for parity tests. Paths are absolute; the engine never downloads. |
 | `prompt` | string | yes | Ideogram 4: a JSON caption or plain text, as its pipeline accepts. |
-| `width`, `height` | int | yes | Validated per family (multiples, bounds; `qwen21` requires >= 32 and multiples of 32; `flux3` requires >= 16 and multiples of 16); invalid → `error` `code: "invalid"`. |
+| `width`, `height` | int | yes | Validated per family (multiples, bounds; `qwen21` requires >= 32 and multiples of 32; `flux3` requires >= 16 and multiples of 16; `anima` requires 512..1536 and multiples of 16); invalid → `error` `code: "invalid"`. |
 | `images` | array of `{"seed": uint64, "out": string}` | yes | 1..16 entries. Seeds are always concrete (the app draws them). `out` is an absolute `.png` path, written atomically (`<out>.part` then rename). The prompt is encoded **once** for all entries. |
-| `steps` | int | no | Krea 2 (default 8), Qwen-Image 2.1 (default 40), or FLUX 3 Image Klein (default 16). |
+| `steps` | int | no | Krea 2 (default 8), Qwen-Image 2.1 (default 40), FLUX 3 Image Klein (default 16), or Anima (default 30 for `aesthetic`, 10 for `turbo`). |
 | `sampler` | `"er_sde"` \| `"euler"` | no | Krea 2 only (default `er_sde`). |
 | `preset` | string | no | Ideogram 4 only (`V4_TURBO_12`, `V4_DEFAULT_20`, `V4_QUALITY_48`; default `V4_DEFAULT_20`). |
+| `variant` | `"aesthetic"` \| `"turbo"` | Anima only (required) | Anima only (required for `anima`, rejected for other families). Selects which DiT (`transformer_aesthetic` or `transformer_turbo`) and default steps/guidance. |
 | `minArea` | int | no | H3-Image only (default as the pipeline). |
-| `negativePrompt` | string | no | Qwen-Image 2.1 only (rejected for other families). Used for true CFG when `guidance > 1.0` and non-empty. |
-| `guidance` | float | no | Qwen-Image 2.1 only (rejected for other families; finite float >= 0, default 1.0). |
+| `negativePrompt` | string | no | Qwen-Image 2.1 and Anima only (rejected for other families). For `qwen21`, used for true CFG when `guidance > 1.0` and non-empty. For `anima`, honoured only when `guidance > 1.0` (when `guidance > 1.0` and empty/omitted, `" "` is encoded for the unconditional branch; at `guidance <= 1.0` it is inert). |
+| `guidance` | float | no | Qwen-Image 2.1 and Anima only (rejected for other families; finite float >= 0; defaults: `1.0` for `qwen21` and `anima` `turbo`, `4.5` for `anima` `aesthetic`). |
 
 `convert` fields:
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
 | `id` | string | yes | Echoed on every event of this request. |
-| `family` | `"krea2"` \| `"ideogram4"` \| `"h3image"` \| `"qwen21"` \| `"flux3"` | yes | |
-| `weights` | object | yes | Official source snapshot: `{"root": <snapshot dir>}` (H3 also optional `"textEncoder": <dir>`). |
-| `bits` | `8` \| `6` \| `4` | yes | Target MLX affine bit width (group size 64). |
+| `family` | `"krea2"` \| `"ideogram4"` \| `"h3image"` \| `"qwen21"` \| `"flux3"` \| `"anima"` | yes | |
+| `variant` | `"aesthetic"` \| `"turbo"` | Anima only (required) | Anima only (required for `anima`, rejected for other families). Both DiTs are converted into the single output directory when present in `weights.root`. |
+| `weights` | object | yes | Official source snapshot: `{"root": <snapshot dir>}` (H3 also optional `"textEncoder": <dir>`, Anima also optional `"companion": <dir>`). |
+| `bits` | `8` \| `6` \| `4` | yes | Target MLX affine bit width (group size 64). `anima` allows **8 and 6 only** (4 is refused with `code: "invalid"`). |
 | `out` | string | yes | Absolute output directory path. Written to `<out>.partial/` and renamed atomically on completion; removed on cancel or error. |
 
 ## Events (stdout)
@@ -94,4 +96,5 @@ What stays resident between requests of the same family (emits no `loading` on t
 | `ideogram4` | `transformer` (cond + uncond) + `vae` |
 | `qwen21` | `transformer` + `vae` |
 | `flux3` | `transformer` + `vae` |
+| `anima` | active variant's `transformer` + `vae` (switching `variant` swaps the DiT while keeping `vae` resident) |
 | `h3image` | `vae` only (`transformer` is released after each request so it never coexists with the conditioner on the next request) |

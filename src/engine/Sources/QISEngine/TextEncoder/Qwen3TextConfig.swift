@@ -112,4 +112,21 @@ public struct Qwen3TextConfig: Sendable, Equatable {
         loadFinalNorm: false,
         ropeOutputFloat32: false
     )
+
+    /// Anima conditioner: Qwen3-0.6B base (28 layers, hidden_size 1024, intermediate_size 3072,
+    /// 16 Q heads, 8 KV heads, head_dim 128, rope_theta 1_000_000, final RMSNorm applied).
+    public static let anima = Qwen3TextConfig(
+        vocabSize: 151_936,
+        hiddenSize: 1024,
+        numHiddenLayers: 28,
+        numAttentionHeads: 16,
+        numKeyValueHeads: 8,
+        intermediateSize: 3072,
+        ropeTheta: 1_000_000.0,
+        rmsNormEps: 1e-6,
+        headDim: 128,
+        useFP8Linear: false,
+        loadFinalNorm: true,
+        ropeOutputFloat32: false
+    )
 }

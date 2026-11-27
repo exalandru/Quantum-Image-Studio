@@ -208,6 +208,47 @@ enum TestPaths {
         return p
     }
 
+    static let animaSnapshotRoot = URL(
+        fileURLWithPath: ProcessInfo.processInfo.environment["QIS_ANIMA_SNAPSHOT"]
+            ?? "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--circlestone-labs--Anima/snapshots/6e0b2da2112573380abfb6a1435a60a994b254f2",
+        isDirectory: true
+    )
+
+    static var animaPaths: AnimaModelPaths {
+        let comp = ProcessInfo.processInfo.environment["QIS_ANIMA_COMPANION_SNAPSHOT"]
+            .map { URL(fileURLWithPath: $0, isDirectory: true) }
+        return AnimaModelPaths(snapshotRoot: animaSnapshotRoot, companionRoot: comp)
+    }
+
+    static func requireAnimaPaths() throws -> AnimaModelPaths {
+        let p = animaPaths
+        try XCTSkipUnless(
+            FileManager.default.fileExists(atPath: p.aestheticTransformerURL.path),
+            "Anima aesthetic weights missing: \(p.aestheticTransformerURL.path)"
+        )
+        try XCTSkipUnless(
+            FileManager.default.fileExists(atPath: p.turboTransformerURL.path),
+            "Anima turbo weights missing: \(p.turboTransformerURL.path)"
+        )
+        try XCTSkipUnless(
+            FileManager.default.fileExists(atPath: p.textEncoderURL.path),
+            "Anima text encoder weights missing: \(p.textEncoderURL.path)"
+        )
+        try XCTSkipUnless(
+            FileManager.default.fileExists(atPath: p.qwenTokenizerDirectory.appendingPathComponent("tokenizer.json").path),
+            "Anima Qwen tokenizer missing: \(p.qwenTokenizerDirectory.path)"
+        )
+        try XCTSkipUnless(
+            FileManager.default.fileExists(atPath: p.t5TokenizerDirectory.appendingPathComponent("tokenizer.json").path),
+            "Anima T5 tokenizer missing: \(p.t5TokenizerDirectory.path)"
+        )
+        try XCTSkipUnless(
+            FileManager.default.fileExists(atPath: p.vaeURL.path),
+            "Anima VAE weights missing: \(p.vaeURL.path)"
+        )
+        return p
+    }
+
     static func loadGolden(_ relativePath: String) throws -> [String: MLXArray] {
         do {
             return try Goldens.load(relativePath)

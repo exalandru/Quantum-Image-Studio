@@ -23,7 +23,7 @@ public final class Qwen3TextEncoder {
         ("lm_head.", "Language-model output projection; unused because conditioning taps intermediate decoder hidden states."),
     ]
 
-    private static let candidatePrefixes = ["model.language_model.", "language_model."]
+    private static let candidatePrefixes = ["model.language_model.", "language_model.", "model."]
 
     public let config: Qwen3TextConfig
     private let embedTokensWeight: MLXArray  // [vocabSize, hiddenSize], bf16
@@ -227,6 +227,28 @@ public final class Qwen3TextEncoder {
             results.append(h)
         }
         return results
+    }
+
+    /// Runs all decoder layers and applies the final RMSNorm (when loaded), matching
+    /// mflux's `Qwen3TextEncoder.__call__` primary output.
+    public func finalHiddenState(
+        inputIds: MLXArray,
+        attentionMask: MLXArray? = nil,
+        positionIds: MLXArray? = nil
+    ) -> MLXArray {
+        let (embeddings, attentionMask4D, positionEmbeddings) = prepareForward(
+            inputIds: inputIds,
+            attentionMask: attentionMask,
+            positionIds: positionIds
+        )
+        var h = embeddings
+        for layer in layers {
+            h = layer(h, attentionMask: attentionMask4D, positionEmbeddings: positionEmbeddings)
+        }
+        if let norm {
+            h = norm(h)
+        }
+        return h
     }
 
     /// Runs the decoder stack up to `tapLayers.max()` and returns only the requested 0-based layer

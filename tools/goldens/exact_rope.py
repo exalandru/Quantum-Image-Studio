@@ -117,3 +117,44 @@ def install() -> None:
             self.sin_tables.append(mx.sin(angles))
 
     qwen21_tr.Qwen21Rope.__init__ = q21_rope_init_exact
+
+    # QDS's Anima RoPE helpers (only present when PYTHONPATH includes src/server).
+    try:
+        from qds.anima import conditioner as anima_cond
+        from qds.anima import transformer as anima_tr
+    except ImportError:
+        return
+
+    def anima_cond_rope_tables_exact(
+        seq_len: int, head_dim: int, theta: float = 10000.0, dtype: mx.Dtype = mx.float32
+    ) -> tuple[mx.array, mx.array]:
+        inv_freq = inverse_frequencies(theta, head_dim)
+        freqs = mx.outer(mx.arange(seq_len, dtype=mx.float32), inv_freq)
+        emb = mx.concatenate([freqs, freqs], axis=-1)
+        return mx.cos(emb).astype(dtype), mx.sin(emb).astype(dtype)
+
+    anima_cond._rope_tables = anima_cond_rope_tables_exact
+
+    def anima_cosmos_rope_call_exact(
+        self, num_frames: int, height: int, width: int
+    ) -> tuple[mx.array, mx.array]:
+        p_t, p_h, p_w = self.patch_size
+        pe_t, pe_h, pe_w = num_frames // p_t, height // p_h, width // p_w
+        seq = mx.arange(max(self.max_size), dtype=mx.float32)
+
+        def axis(dim: int, theta: float, extent: int) -> mx.array:
+            inv_freq = inverse_frequencies(theta, dim)
+            return mx.outer(seq[:extent], inv_freq)
+
+        emb_t = axis(self.dim_t, 10000.0 * self.t_ntk, pe_t)
+        emb_h = axis(self.dim_h, 10000.0 * self.h_ntk, pe_h)
+        emb_w = axis(self.dim_w, 10000.0 * self.w_ntk, pe_w)
+
+        emb_t = mx.broadcast_to(emb_t[:, None, None, :], (pe_t, pe_h, pe_w, emb_t.shape[-1]))
+        emb_h = mx.broadcast_to(emb_h[None, :, None, :], (pe_t, pe_h, pe_w, emb_h.shape[-1]))
+        emb_w = mx.broadcast_to(emb_w[None, None, :, :], (pe_t, pe_h, pe_w, emb_w.shape[-1]))
+
+        freqs = mx.concatenate([emb_t, emb_h, emb_w] * 2, axis=-1).reshape(pe_t * pe_h * pe_w, -1)
+        return mx.cos(freqs), mx.sin(freqs)
+
+    anima_tr.CosmosRotaryPosEmbed.__call__ = anima_cosmos_rope_call_exact

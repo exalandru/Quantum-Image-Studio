@@ -8,6 +8,7 @@ public enum QISModelFamily: String, Codable, CaseIterable, Sendable {
     case h3image = "h3image"
     case qwen21 = "qwen21"
     case flux3 = "flux3"
+    case anima = "anima"
 
     public static let allNames: [String] = allCases.map(\.rawValue)
 }
@@ -15,10 +16,14 @@ public enum QISModelFamily: String, Codable, CaseIterable, Sendable {
 /// Logical component names in a converted QIS model directory (`qis-model.json`).
 public enum QISComponentName: String, Codable, CaseIterable, Sendable {
     case textEncoder = "text_encoder"
+    case textConditioner = "text_conditioner"
     case transformer = "transformer"
+    case transformerAesthetic = "transformer_aesthetic"
+    case transformerTurbo = "transformer_turbo"
     case unconditionalTransformer = "unconditional_transformer"
     case vae = "vae"
     case tokenizer = "tokenizer"
+    case t5Tokenizer = "t5_tokenizer"
 }
 
 /// Single source of truth for per-family quantization predicates, target dtypes, and the shared
@@ -27,6 +32,17 @@ public enum QISQuantizationPredicate {
     public static let predicateVersion = 1
     public static let defaultGroupSize = 64
     public static let supportedBits: Set<Int> = [8, 6, 4]
+
+    /// Allowed quantization bit widths for a specific model family.
+    /// Anima allows 8 and 6 bits only (4-bit degrades Anima severely).
+    public static func supportedBits(for family: QISModelFamily) -> Set<Int> {
+        switch family {
+        case .anima:
+            return AnimaConstants.allowedQuantizationBits
+        case .krea2, .ideogram4, .h3image, .qwen21, .flux3:
+            return supportedBits
+        }
+    }
 
     /// Quantizes a 2D weight tensor (cast to `bfloat16` if needed) to MLX affine `bits`-bit
     /// with `groupSize`, returning `(weight, scales, biases)`.
@@ -70,18 +86,18 @@ public enum QISQuantizationPredicate {
         }
 
         switch component {
-        case .vae, .tokenizer:
+        case .vae, .tokenizer, .t5Tokenizer, .textConditioner:
             return false
 
         case .textEncoder:
-            // All 5 families share Qwen3TextEncoder. Quantize all 7 decoder-layer linears;
+            // All 6 families share Qwen3TextEncoder. Quantize all 7 decoder-layer linears;
             // keep token embeddings (`embed_tokens.weight`) in bfloat16.
             if key.hasSuffix("embed_tokens.weight") {
                 return false
             }
             return true
 
-        case .transformer, .unconditionalTransformer:
+        case .transformer, .unconditionalTransformer, .transformerAesthetic, .transformerTurbo:
             switch family {
             case .krea2:
                 // Keep patch input proj (`first.`), timestep MLP/proj (`tmlp.`, `tproj.`),
@@ -99,6 +115,11 @@ public enum QISQuantizationPredicate {
 
             case .flux3:
                 // Matches `Flux3KleinWeightDefinition.quantization_predicate` and `Flux3Transformer`.
+                return true
+
+            case .anima:
+                // Matches `AnimaWeightDefinition.quantization_predicate`: every 2D `.weight`
+                // with `shape[1] % 64 == 0` (`patch_embed.proj.weight` has in=68 so excluded above).
                 return true
 
             case .h3image:
@@ -254,6 +275,11 @@ public struct QISModelManifest: Codable, Sendable, Equatable {
         guard QISQuantizationPredicate.supportedBits.contains(manifest.bits) else {
             throw QISModelFormatError.invalidBits(manifest.bits)
         }
+        if let fam = QISModelFamily(rawValue: manifest.family),
+           !QISQuantizationPredicate.supportedBits(for: fam).contains(manifest.bits)
+        {
+            throw QISModelFormatError.invalidBits(manifest.bits)
+        }
         return manifest
     }
 
@@ -315,6 +341,10 @@ public struct QISConvertedModel: Sendable {
 
     public var tokenizerDirectory: URL {
         directory.appendingPathComponent("tokenizer", isDirectory: true)
+    }
+
+    public var t5TokenizerDirectory: URL {
+        directory.appendingPathComponent("t5_tokenizer", isDirectory: true)
     }
 
     /// Returns all `.safetensors` shard URLs listed for a component in `qis-model.json`,

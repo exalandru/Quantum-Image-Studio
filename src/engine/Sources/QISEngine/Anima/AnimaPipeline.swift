@@ -1,0 +1,266 @@
+import Foundation
+import MLX
+
+/// Timing and peak-memory telemetry from an Anima generation run.
+public struct AnimaGenerationMetrics: Sendable {
+    public let loadSeconds: Double
+    public let encodeSeconds: Double
+    public let stepSeconds: [Double]
+    public let decodeSeconds: Double
+    public let totalSeconds: Double
+    public let peakMemoryBytes: Int
+}
+
+/// End-to-end Anima (Aesthetic v1.1 + Turbo v1.0) text-to-image pipeline.
+///
+/// Shares the Qwen3-0.6B text encoder, `llm_adapter` text conditioner, and `QwenImageVAE` across both
+/// variants; only the 2B Cosmos DiT swaps when `variant` changes. Releases the text conditioner
+/// (`Memory.clearCache()`) immediately after prompt encoding, before denoising, and clears transient
+/// denoise buffers before VAE decode.
+public final class AnimaPipeline {
+    private enum Source {
+        case original(AnimaModelPaths, quantizeBits: Int?)
+        case converted(QISConvertedModel)
+    }
+
+    private let source: Source
+    private var conditioner: AnimaConditioner?
+    private var transformer: AnimaTransformer?
+    private var loadedVariant: AnimaVariant?
+    private var vae: QwenImageVAE?
+
+    public init(
+        paths: AnimaModelPaths,
+        quantizeBits: Int? = nil,
+        conditioner: AnimaConditioner? = nil,
+        transformer: AnimaTransformer? = nil,
+        loadedVariant: AnimaVariant? = nil,
+        vae: QwenImageVAE? = nil
+    ) {
+        self.source = .original(paths, quantizeBits: quantizeBits)
+        self.conditioner = conditioner
+        self.transformer = transformer
+        self.loadedVariant = loadedVariant
+        self.vae = vae
+    }
+
+    public init(
+        converted: QISConvertedModel,
+        conditioner: AnimaConditioner? = nil,
+        transformer: AnimaTransformer? = nil,
+        loadedVariant: AnimaVariant? = nil,
+        vae: QwenImageVAE? = nil
+    ) {
+        self.source = .converted(converted)
+        self.conditioner = conditioner
+        self.transformer = transformer
+        self.loadedVariant = loadedVariant
+        self.vae = vae
+    }
+
+    /// Encodes `prompt` (and `negativePrompt` when `guidance > 1.0`) once and runs denoise + decode
+    /// for each seed in `seeds`, invoking `onImage` with decoded RGB `(1, 3, 1, H, W)` in `[-1, 1]`.
+    @discardableResult
+    public func generate(
+        variant: AnimaVariant,
+        prompt: String,
+        negativePrompt: String? = nil,
+        width: Int = AnimaConstants.defaultWidth,
+        height: Int = AnimaConstants.defaultHeight,
+        steps: Int? = nil,
+        guidance: Float? = nil,
+        seeds: [UInt64],
+        progress: ((Int, Int, MLXArray) -> Void)? = nil,
+        shouldCancel: (() -> Bool)? = nil,
+        onEvent: ((QISPipelineEvent) -> Void)? = nil,
+        onImage: (_ imageIndex: Int, _ seed: UInt64, _ decoded: MLXArray, _ seconds: Double) throws -> Void
+    ) throws -> AnimaGenerationMetrics {
+        let totalStart = CFAbsoluteTimeGetCurrent()
+        var loadSeconds = 0.0
+        var stepSeconds: [Double] = []
+        var totalDecodeSeconds = 0.0
+
+        let resolvedSteps = steps ?? variant.defaultSteps
+        let resolvedGuidance = guidance ?? variant.defaultGuidance
+        try AnimaLatentCreator.validateDimensions(width: width, height: height)
+
+        guard !seeds.isEmpty else {
+            return AnimaGenerationMetrics(
+                loadSeconds: 0,
+                encodeSeconds: 0,
+                stepSeconds: [],
+                decodeSeconds: 0,
+                totalSeconds: 0,
+                peakMemoryBytes: Memory.peakMemory
+            )
+        }
+
+        // 1. Load text conditioner (Qwen3-0.6B + llm_adapter), encode prompt(s) once, then release.
+        if shouldCancel?() == true { throw QISCancelled() }
+        let embeds: MLXArray
+        let negativeEmbeds: MLXArray?
+        let encodeSeconds: Double
+        do {
+            defer {
+                conditioner = nil
+                Memory.clearCache()
+            }
+            let activeConditioner: AnimaConditioner
+            if let existing = conditioner {
+                activeConditioner = existing
+            } else {
+                onEvent?(.loading(component: .textEncoder))
+                let teStart = CFAbsoluteTimeGetCurrent()
+                let loaded: AnimaConditioner
+                switch source {
+                case .original(let paths, _):
+                    loaded = try AnimaConditioner(paths: paths, variant: variant)
+                case .converted(let model):
+                    loaded = try AnimaConditioner(converted: model)
+                }
+                let dt = CFAbsoluteTimeGetCurrent() - teStart
+                loadSeconds += dt
+                activeConditioner = loaded
+                onEvent?(.loaded(component: .textEncoder, seconds: dt))
+            }
+
+            if shouldCancel?() == true { throw QISCancelled() }
+            onEvent?(.stage(.encode))
+            let encStart = CFAbsoluteTimeGetCurrent()
+            let encoded = activeConditioner.encodePrompts(
+                prompt: prompt,
+                negativePrompt: negativePrompt,
+                guidance: resolvedGuidance
+            )
+            eval(encoded.embeds)
+            if let neg = encoded.negativeEmbeds {
+                eval(neg)
+            }
+            embeds = encoded.embeds
+            negativeEmbeds = encoded.negativeEmbeds
+            encodeSeconds = CFAbsoluteTimeGetCurrent() - encStart
+        }
+
+        // 2. Ensure the requested variant's DiT is loaded (swap if switching Aesthetic <-> Turbo).
+        if shouldCancel?() == true { throw QISCancelled() }
+        let activeTransformer: AnimaTransformer
+        if let existing = transformer, loadedVariant == variant {
+            activeTransformer = existing
+        } else {
+            if transformer != nil {
+                transformer = nil
+                loadedVariant = nil
+                Memory.clearCache()
+            }
+            onEvent?(.loading(component: .transformer))
+            let trStart = CFAbsoluteTimeGetCurrent()
+            let loaded: AnimaTransformer
+            switch source {
+            case .original(let paths, let quantizeBits):
+                loaded = try AnimaTransformer(
+                    checkpointSafetensors: paths.transformerURL(for: variant),
+                    quantizeBits: quantizeBits
+                )
+            case .converted(let model):
+                loaded = try AnimaTransformer(
+                    prequantizedShards: try model.safetensorsURLs(for: variant.convertedComponent),
+                    bits: model.bits,
+                    groupSize: model.groupSize
+                )
+            }
+            let dt = CFAbsoluteTimeGetCurrent() - trStart
+            loadSeconds += dt
+            transformer = loaded
+            loadedVariant = variant
+            activeTransformer = loaded
+            onEvent?(.loaded(component: .transformer, seconds: dt))
+        }
+
+        let scheduler = AnimaFlowMatchScheduler(numInferenceSteps: resolvedSteps)
+        stepSeconds.reserveCapacity(resolvedSteps * seeds.count)
+
+        // 3. Denoise + decode per seed.
+        for (imageIndex, seed) in seeds.enumerated() {
+            if shouldCancel?() == true { throw QISCancelled() }
+            let denoiseStart = CFAbsoluteTimeGetCurrent()
+            onEvent?(.stage(.denoise))
+
+            var latents = AnimaLatentCreator.createNoise(seed: seed, height: height, width: width)
+            eval(latents)
+
+            for i in 0 ..< resolvedSteps {
+                if shouldCancel?() == true { throw QISCancelled() }
+                let stepStart = CFAbsoluteTimeGetCurrent()
+                let sigma = scheduler.sigmas[i]
+
+                var noise = activeTransformer.predict(
+                    latents: latents,
+                    sigma: sigma,
+                    encoderHiddenStates: embeds
+                )
+                if let negativeEmbeds {
+                    let uncond = activeTransformer.predict(
+                        latents: latents,
+                        sigma: sigma,
+                        encoderHiddenStates: negativeEmbeds
+                    )
+                    noise = uncond + resolvedGuidance * (noise - uncond)
+                }
+
+                latents = scheduler.step(noise: noise, timestepIndex: i, latents: latents)
+                eval(latents)
+
+                let stepDt = CFAbsoluteTimeGetCurrent() - stepStart
+                stepSeconds.append(stepDt)
+                onEvent?(.step(image: imageIndex, step: i + 1, steps: resolvedSteps, seconds: stepDt))
+                progress?(imageIndex, i, latents)
+            }
+
+            let denoiseSeconds = CFAbsoluteTimeGetCurrent() - denoiseStart
+            Memory.clearCache()
+
+            // 4. Ensure QwenImageVAE is loaded and decode.
+            if shouldCancel?() == true { throw QISCancelled() }
+            let activeVAE: QwenImageVAE
+            if let existing = vae {
+                activeVAE = existing
+            } else {
+                onEvent?(.loading(component: .vae))
+                let vaeStart = CFAbsoluteTimeGetCurrent()
+                let vaeURL: URL
+                switch source {
+                case .original(let paths, _):
+                    vaeURL = paths.vaeURL
+                case .converted(let model):
+                    vaeURL = try model.safetensorsURLs(for: .vae)[0]
+                }
+                let loaded = try QwenImageVAE(safetensors: vaeURL)
+                let dt = CFAbsoluteTimeGetCurrent() - vaeStart
+                loadSeconds += dt
+                vae = loaded
+                activeVAE = loaded
+                onEvent?(.loaded(component: .vae, seconds: dt))
+            }
+
+            if shouldCancel?() == true { throw QISCancelled() }
+            onEvent?(.stage(.decode))
+            let decodeStart = CFAbsoluteTimeGetCurrent()
+            let decoded = activeVAE.decode(latents)
+            eval(decoded)
+            let decodeSeconds = CFAbsoluteTimeGetCurrent() - decodeStart
+            totalDecodeSeconds += decodeSeconds
+
+            try onImage(imageIndex, seed, decoded, denoiseSeconds + decodeSeconds)
+        }
+
+        let totalSeconds = CFAbsoluteTimeGetCurrent() - totalStart
+        return AnimaGenerationMetrics(
+            loadSeconds: loadSeconds,
+            encodeSeconds: encodeSeconds,
+            stepSeconds: stepSeconds,
+            decodeSeconds: totalDecodeSeconds,
+            totalSeconds: totalSeconds,
+            peakMemoryBytes: Memory.peakMemory
+        )
+    }
+}
