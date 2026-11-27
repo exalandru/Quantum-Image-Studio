@@ -8,12 +8,16 @@ private let defaultKrea2SnapshotPath =
 private let defaultIdeogram4SnapshotPath =
     "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--ideogram-ai--ideogram-4-fp8/snapshots/ee79a7237b519f1402ceacf952f30c8a31ec5073"
 
+private let defaultH3ImageSnapshotPath =
+    "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--MiniMaxAI--MiniMax-H3-Image/snapshots/8ced60068623def5b74b4d10558117cb61d6482d"
+
 private func printUsage() {
     print(
         """
         Usage:
           qis-bench krea2 --prompt "..." --width 1024 --height 1024 --steps 8 --seed 42 --scheduler er_sde --out /path/x.png [--snapshot /path/to/snapshot]
           qis-bench ideogram4 --prompt-file caption.json --width 1024 --height 1024 --preset V4_DEFAULT_20 --seed 42 --out /path/x.png [--snapshot /path/to/snapshot]
+          qis-bench h3image --prompt "..." --width 1024 --height 1024 --seed 42 --min-area 1024 --out /path/x.png [--bf16] [--snapshot /path/to/snapshot] [--text-encoder /path/to/text_encoder]
         """
     )
 }
@@ -226,6 +230,117 @@ private func runIdeogram4(_ args: [String]) throws {
     print("  out:        \(outURL.path)")
 }
 
+private func runH3Image(_ args: [String]) throws {
+    var prompt: String?
+    var width = 1024
+    var height = 1024
+    var seed: UInt64 = 42
+    var minArea = H3ImageConstants.defaultMinGenerationArea
+    var outPath: String?
+    var useBF16 = false
+    var snapshotPath = ProcessInfo.processInfo.environment["QIS_H3IMAGE_SNAPSHOT"] ?? defaultH3ImageSnapshotPath
+    var textEncoderPath: String? = ProcessInfo.processInfo.environment["QIS_H3IMAGE_TEXT_ENCODER"]
+
+    var i = 1
+    while i < args.count {
+        let flag = args[i]
+        if flag == "--bf16" {
+            useBF16 = true
+            i += 1
+            continue
+        }
+        guard i + 1 < args.count else {
+            fputs("Missing value for \(flag)\n", stderr)
+            printUsage()
+            exit(2)
+        }
+        let val = args[i + 1]
+        switch flag {
+        case "--prompt":
+            prompt = val
+        case "--width":
+            guard let v = Int(val), v > 0 else {
+                fputs("Invalid --width: \(val)\n", stderr)
+                exit(2)
+            }
+            width = v
+        case "--height":
+            guard let v = Int(val), v > 0 else {
+                fputs("Invalid --height: \(val)\n", stderr)
+                exit(2)
+            }
+            height = v
+        case "--seed":
+            guard let v = UInt64(val) else {
+                fputs("Invalid --seed: \(val)\n", stderr)
+                exit(2)
+            }
+            seed = v
+        case "--min-area":
+            guard let v = Int(val), v >= 1024 else {
+                fputs("Invalid --min-area: \(val)\n", stderr)
+                exit(2)
+            }
+            minArea = v
+        case "--out":
+            outPath = val
+        case "--snapshot":
+            snapshotPath = val
+        case "--text-encoder":
+            textEncoderPath = val
+        default:
+            fputs("Unknown option: \(flag)\n", stderr)
+            printUsage()
+            exit(2)
+        }
+        i += 2
+    }
+
+    guard let prompt, let outPath else {
+        fputs("Both --prompt and --out are required.\n", stderr)
+        printUsage()
+        exit(2)
+    }
+
+    Memory.peakMemory = 0
+    let teURL = textEncoderPath.map { URL(fileURLWithPath: $0, isDirectory: true) }
+    let paths = H3ImageModelPaths(
+        snapshotRoot: URL(fileURLWithPath: snapshotPath, isDirectory: true),
+        textEncoderDirectory: teURL
+    )
+    let pipeline = H3ImagePipeline(paths: paths, quantize8Bit: !useBF16)
+    let (_, imageU8, metrics) = try pipeline.generateWithMetrics(
+        prompt: prompt,
+        width: width,
+        height: height,
+        minGenerationArea: minArea,
+        seed: seed
+    )
+
+    let outURL = URL(fileURLWithPath: outPath)
+    try writeH3ImageUInt8PNG(imageU8, to: outURL, outputWidth: width, outputHeight: height)
+
+    let stepList = metrics.stepSeconds.enumerated()
+        .map { String(format: "s%d=%.3fs", $0.offset, $0.element) }
+        .joined(separator: " ")
+    let meanStep = metrics.stepSeconds.isEmpty
+        ? 0.0
+        : metrics.stepSeconds.reduce(0, +) / Double(metrics.stepSeconds.count)
+    let peakGB = Double(metrics.peakMemoryBytes) / 1e9
+    let mode = useBF16 ? "bf16" : "q8"
+
+    print("qis-bench h3image (\(width)x\(height), canvas=\(metrics.canvasWidth)x\(metrics.canvasHeight), minArea=\(minArea), seed=\(seed), mode=\(mode))")
+    print(String(format: "  textLoad:   %.3f s", metrics.textLoadSeconds))
+    print(String(format: "  encode:     %.3f s", metrics.encodeSeconds))
+    print(String(format: "  ditLoad:    %.3f s", metrics.ditLoadSeconds))
+    print(String(format: "  steps:      mean %.3f s [%@]", meanStep, stepList))
+    print(String(format: "  vaeLoad:    %.3f s", metrics.vaeLoadSeconds))
+    print(String(format: "  decode:     %.3f s", metrics.decodeSeconds))
+    print(String(format: "  total:      %.3f s", metrics.totalSeconds))
+    print(String(format: "  peakMemory: %.2f GB (%lld bytes)", peakGB, Int64(metrics.peakMemoryBytes)))
+    print("  out:        \(outURL.path)")
+}
+
 private func run() throws {
     let args = Array(CommandLine.arguments.dropFirst())
     guard let command = args.first else {
@@ -237,6 +352,8 @@ private func run() throws {
         try runKrea2(args)
     case "ideogram4":
         try runIdeogram4(args)
+    case "h3image":
+        try runH3Image(args)
     default:
         printUsage()
         exit(2)

@@ -63,6 +63,18 @@ enum TestPaths {
         Ideogram4ModelPaths(snapshotRoot: ideogram4SnapshotRoot)
     }
 
+    static let h3ImageSnapshotRoot = URL(
+        fileURLWithPath: ProcessInfo.processInfo.environment["QIS_H3IMAGE_SNAPSHOT"]
+            ?? "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--MiniMaxAI--MiniMax-H3-Image/snapshots/8ced60068623def5b74b4d10558117cb61d6482d",
+        isDirectory: true
+    )
+
+    static var h3ImagePaths: H3ImageModelPaths {
+        let te = ProcessInfo.processInfo.environment["QIS_H3IMAGE_TEXT_ENCODER"]
+            .map { URL(fileURLWithPath: $0, isDirectory: true) }
+        return H3ImageModelPaths(snapshotRoot: h3ImageSnapshotRoot, textEncoderDirectory: te)
+    }
+
     static func requireVAEWeights() throws -> URL {
         try XCTSkipUnless(
             FileManager.default.fileExists(atPath: vaeWeightsURL.path),
@@ -100,6 +112,23 @@ enum TestPaths {
         try XCTSkipUnless(
             FileManager.default.fileExists(atPath: p.conditionalTransformerURL.path),
             "Ideogram 4 weights missing: \(p.conditionalTransformerURL.path)"
+        )
+        return p
+    }
+
+    static func requireH3ImagePaths() throws -> H3ImageModelPaths {
+        let p = h3ImagePaths
+        try XCTSkipUnless(
+            FileManager.default.fileExists(atPath: p.transformerDirectory.appendingPathComponent("diffusion_pytorch_model.safetensors.index.json").path),
+            "H3-Image transformer weights missing: \(p.transformerDirectory.path)"
+        )
+        try XCTSkipUnless(
+            FileManager.default.fileExists(atPath: p.vaeURL.path),
+            "H3-Image VAE weights missing: \(p.vaeURL.path)"
+        )
+        try XCTSkipUnless(
+            FileManager.default.fileExists(atPath: p.textEncoderDirectory.appendingPathComponent("model.safetensors.index.json").path),
+            "H3-Image text encoder weights missing: \(p.textEncoderDirectory.path)"
         )
         return p
     }

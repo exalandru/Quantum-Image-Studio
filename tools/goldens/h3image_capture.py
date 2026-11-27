@@ -56,7 +56,10 @@ def peak_gb() -> float:
 
 
 def to_np(t: torch.Tensor) -> np.ndarray:
-    return np.ascontiguousarray(t.detach().to("cpu", torch.float32).numpy())
+    # Always copy: on CPU `.to(float32)` of a float32 tensor is the tensor itself and `.numpy()` shares its
+    # storage, and the scheduler step updates the latents in place — without the copy every recorded step
+    # aliases the final latents.
+    return np.array(t.detach().to("cpu", torch.float32).numpy(), copy=True)
 
 
 def part_text(out: Path) -> None:
