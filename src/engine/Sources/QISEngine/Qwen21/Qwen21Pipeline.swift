@@ -152,6 +152,7 @@ public final class Qwen21Pipeline {
         seeds: [UInt64],
         useKVCache: Bool = true,
         progress: ((Int, Int, MLXArray) -> Void)? = nil,
+        onPreview: ((_ imageIndex: Int, _ step: Int, _ steps: Int, _ unpackedX0: MLXArray) -> Void)? = nil,
         shouldCancel: (() -> Bool)? = nil,
         onEvent: ((QISPipelineEvent) -> Void)? = nil,
         onImage: (_ imageIndex: Int, _ seed: UInt64, _ decoded: MLXArray, _ seconds: Double) throws -> Void
@@ -320,12 +321,18 @@ public final class Qwen21Pipeline {
                         noisePred = negNoisePred + guidance * (noisePred - negNoisePred)
                     }
 
-                    latents = scheduler.step(noise: noisePred, timestepIndex: i, latents: latents)
+                    let prevLatents = latents
+                    latents = scheduler.step(noise: noisePred, timestepIndex: i, latents: prevLatents)
                     eval(latents)
 
                     let stepDt = CFAbsoluteTimeGetCurrent() - stepStart
                     stepSeconds.append(stepDt)
                     onEvent?(.step(image: imageIndex, step: i + 1, steps: steps, seconds: stepDt))
+                    if let onPreview {
+                        let x0 = prevLatents - Float(scheduler.sigmas[i]) * noisePred
+                        let unpackedX0 = Qwen21LatentCreator.unpackLatents(x0, height: height, width: width)
+                        onPreview(imageIndex, i + 1, steps, unpackedX0)
+                    }
                     progress?(imageIndex, i, latents)
                 }
             }

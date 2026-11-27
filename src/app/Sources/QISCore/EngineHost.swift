@@ -29,6 +29,7 @@ public enum EngineEvent: Equatable, Sendable {
     case loaded(id: String, component: EngineComponent, seconds: Double)
     case stage(id: String, stage: EngineStage)
     case step(id: String, image: Int, step: Int, steps: Int, seconds: Double)
+    case preview(id: String, image: Int, step: Int, steps: Int, path: String)
     case image(id: String, image: Int, seed: UInt64, out: String, seconds: Double)
     case done(id: String, width: Int, height: Int, seconds: Double, peakMemoryGB: Double)
     case convertProgress(id: String, component: String, tensor: Int, tensors: Int, bytesWritten: Int64)
@@ -86,6 +87,15 @@ public enum EngineEventParser {
                   let seconds = doubleValue(obj["seconds"])
             else { return nil }
             return .step(id: id, image: image, step: step, steps: steps, seconds: seconds)
+
+        case "preview":
+            guard let id = obj["id"] as? String,
+                  let image = intValue(obj["image"]),
+                  let step = intValue(obj["step"]),
+                  let steps = intValue(obj["steps"]),
+                  let path = obj["path"] as? String
+            else { return nil }
+            return .preview(id: id, image: image, step: step, steps: steps, path: path)
 
         case "image":
             guard let id = obj["id"] as? String,
@@ -188,10 +198,12 @@ public enum EngineStopReason: String, Equatable, Sendable {
 public struct EngineConvertWeights: Codable, Equatable, Sendable {
     public var root: String
     public var textEncoder: String?
+    public var companion: String?
 
-    public init(root: String, textEncoder: String? = nil) {
+    public init(root: String, textEncoder: String? = nil, companion: String? = nil) {
         self.root = root
         self.textEncoder = textEncoder
+        self.companion = companion
     }
 }
 
@@ -200,6 +212,7 @@ public struct EngineConvertRequest: Codable, Equatable, Sendable {
     public var cmd: String
     public var id: String
     public var family: String
+    public var variant: String?
     public var weights: EngineConvertWeights
     public var bits: Int
     public var out: String
@@ -207,6 +220,7 @@ public struct EngineConvertRequest: Codable, Equatable, Sendable {
     public init(
         id: String,
         family: String,
+        variant: String? = nil,
         weights: EngineConvertWeights,
         bits: Int,
         out: String
@@ -214,6 +228,7 @@ public struct EngineConvertRequest: Codable, Equatable, Sendable {
         self.cmd = "convert"
         self.id = id
         self.family = family
+        self.variant = variant
         self.weights = weights
         self.bits = bits
         self.out = out
@@ -964,6 +979,7 @@ public final class EngineHost: @unchecked Sendable {
              .loaded(let id, _, _),
              .stage(let id, _),
              .step(let id, _, _, _, _),
+             .preview(let id, _, _, _, _),
              .image(let id, _, _, _, _):
             lock.lock()
             guard session === sourceSession, let pending = activeGenerate, pending.id == id else {

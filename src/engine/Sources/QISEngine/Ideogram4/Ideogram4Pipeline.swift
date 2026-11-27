@@ -88,6 +88,7 @@ public final class Ideogram4Pipeline {
         strictCaptionValidation: Bool = false,
         warnOnCaptionIssues: Bool = true,
         progress: ((Int, Int, MLXArray) -> Void)? = nil,
+        onPreview: ((_ imageIndex: Int, _ step: Int, _ steps: Int, _ unpackedX0: MLXArray) -> Void)? = nil,
         shouldCancel: (() -> Bool)? = nil,
         onEvent: ((QISPipelineEvent) -> Void)? = nil,
         onImage: (_ imageIndex: Int, _ seed: UInt64, _ decoded: MLXArray, _ seconds: Double) throws -> Void
@@ -262,8 +263,9 @@ public final class Ideogram4Pipeline {
                 let sVal = sValues[scheduleIndex]
                 let gVal = guidanceValues[scheduleIndex]
 
-                z = Self.denoiseStep(
-                    z: z,
+                let prevZ = z
+                let (nextZ, velocity) = Self.denoiseStepWithVelocity(
+                    z: prevZ,
                     tValue: tVal,
                     sValue: sVal,
                     guidanceValue: gVal,
@@ -274,10 +276,16 @@ public final class Ideogram4Pipeline {
                     conditionalTransformer: condTr,
                     unconditionalTransformer: uncondTr
                 )
+                z = nextZ
                 eval(z)
                 let stepDt = CFAbsoluteTimeGetCurrent() - stepStart
                 stepSeconds.append(stepDt)
                 onEvent?(.step(image: imageIndex, step: stepIndex + 1, steps: numSteps, seconds: stepDt))
+                if let onPreview {
+                    let x0 = prevZ - velocity * tVal
+                    let unpackedX0 = Ideogram4LatentCreator.unpackLatents(x0, height: height, width: width)
+                    onPreview(imageIndex, stepIndex + 1, numSteps, unpackedX0)
+                }
                 progress?(imageIndex, stepIndex, z)
             }
             let denoiseSeconds = CFAbsoluteTimeGetCurrent() - denoiseStart
@@ -341,6 +349,32 @@ public final class Ideogram4Pipeline {
         conditionalTransformer: Ideogram4Transformer,
         unconditionalTransformer: Ideogram4Transformer
     ) -> MLXArray {
+        denoiseStepWithVelocity(
+            z: z,
+            tValue: tValue,
+            sValue: sValue,
+            guidanceValue: guidanceValue,
+            textZPadding: textZPadding,
+            llmFeatures: llmFeatures,
+            inputs: inputs,
+            negativeInputs: negativeInputs,
+            conditionalTransformer: conditionalTransformer,
+            unconditionalTransformer: unconditionalTransformer
+        ).nextZ
+    }
+
+    private static func denoiseStepWithVelocity(
+        z: MLXArray,
+        tValue: Float,
+        sValue: Float,
+        guidanceValue: Float,
+        textZPadding: MLXArray,
+        llmFeatures: MLXArray,
+        inputs: Ideogram4PromptInputs,
+        negativeInputs: Ideogram4NegativeInputs,
+        conditionalTransformer: Ideogram4Transformer,
+        unconditionalTransformer: Ideogram4Transformer
+    ) -> (nextZ: MLXArray, velocity: MLXArray) {
         let t = MLXArray([tValue], [1])
         let posZ = concatenated([textZPadding, z], axis: 1)
         let posOut = conditionalTransformer(
@@ -354,7 +388,7 @@ public final class Ideogram4Pipeline {
         let posV = posOut[0..., inputs.maxTextTokens..., 0...]
 
         if abs(guidanceValue - 1.0) < 1e-6 {
-            return z + posV * (sValue - tValue)
+            return (z + posV * (sValue - tValue), posV)
         }
         let negV = unconditionalTransformer(
             llmFeatures: negativeInputs.llmFeatures,
@@ -365,6 +399,6 @@ public final class Ideogram4Pipeline {
             indicator: negativeInputs.indicator
         )
         let v = guidanceValue * posV + (Float(1.0) - guidanceValue) * negV
-        return z + v * (sValue - tValue)
+        return (z + v * (sValue - tValue), v)
     }
 }

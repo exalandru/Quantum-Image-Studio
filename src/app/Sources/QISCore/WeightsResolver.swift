@@ -156,6 +156,7 @@ public struct SourceSnapshotResolution: Equatable, Sendable {
     public var snapshotDirectory: URL?
     public var snapshotExists: Bool
     public var textEncoderDirectory: URL?
+    public var companionDirectory: URL?
     public var files: [WeightFileStatus]
 
     public var missingFiles: [WeightFileStatus] {
@@ -402,6 +403,7 @@ public enum WeightsResolver {
                 snapshotDirectory: nil,
                 snapshotExists: false,
                 textEncoderDirectory: nil,
+                companionDirectory: nil,
                 files: []
             )
         }
@@ -482,10 +484,41 @@ public enum WeightsResolver {
             }
         }
 
+        var companionDir: URL? = nil
+        if model.requiresCompanion, let compRepo = model.companionRepoID {
+            let compRepoRoot = cacheDirectory
+                .appendingPathComponent("hub", isDirectory: true)
+                .appendingPathComponent(hubFolderName(for: compRepo), isDirectory: true)
+            let compSnaps = compRepoRoot.appendingPathComponent("snapshots", isDirectory: true)
+            let resolvedComp = resolveSnapshotDirectory(
+                repoRoot: compRepoRoot,
+                snapshotsRoot: compSnaps,
+                preferredRevision: model.companionRevision,
+                fm: fm
+            )
+            companionDir = resolvedComp
+            if let resolvedComp {
+                for rel in model.companionFiles {
+                    let url = resolvedComp.appendingPathComponent(rel, isDirectory: false)
+                    statuses.append(inspectFile(relativePath: "companion/\(rel)", url: url, fm: fm))
+                }
+            } else {
+                for rel in model.companionFiles {
+                    statuses.append(WeightFileStatus(
+                        relativePath: "companion/\(rel)",
+                        url: compSnaps.appendingPathComponent(rel),
+                        present: false,
+                        sizeBytes: nil
+                    ))
+                }
+            }
+        }
+
         return SourceSnapshotResolution(
             snapshotDirectory: snapshotDir,
             snapshotExists: snapshotExists,
             textEncoderDirectory: externalTEDir,
+            companionDirectory: companionDir,
             files: statuses
         )
     }

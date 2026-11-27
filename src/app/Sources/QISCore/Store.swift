@@ -34,6 +34,9 @@ public enum GenerationStatus: String, Codable, Equatable, Sendable, CaseIterable
 public struct GenerationParams: Codable, Equatable, Sendable {
     public var sampler: String?
     public var preset: String?
+    public var variant: String?
+    public var aspect: String?
+    public var orientation: String?
     public var minArea: Int?
     public var guidance: Double?
     public var imageStrength: Double?
@@ -42,6 +45,9 @@ public struct GenerationParams: Codable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case sampler
         case preset
+        case variant
+        case aspect
+        case orientation
         case minArea = "min_area"
         case guidance
         case imageStrength = "image_strength"
@@ -51,6 +57,9 @@ public struct GenerationParams: Codable, Equatable, Sendable {
     public init(
         sampler: String? = nil,
         preset: String? = nil,
+        variant: String? = nil,
+        aspect: String? = nil,
+        orientation: String? = nil,
         minArea: Int? = nil,
         guidance: Double? = nil,
         imageStrength: Double? = nil,
@@ -58,6 +67,9 @@ public struct GenerationParams: Codable, Equatable, Sendable {
     ) {
         self.sampler = sampler
         self.preset = preset
+        self.variant = variant
+        self.aspect = aspect
+        self.orientation = orientation
         self.minArea = minArea
         self.guidance = guidance
         self.imageStrength = imageStrength

@@ -46,7 +46,7 @@ let package = Package(
         ),
         .testTarget(
             name: "QISCoreTests",
-            dependencies: ["QISCore", "FakeQISEngine"],
+            dependencies: ["QISCore", "QISUI", "FakeQISEngine"],
             path: "Tests/QISCoreTests",
             swiftSettings: swift5
         ),

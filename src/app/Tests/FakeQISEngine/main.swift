@@ -118,7 +118,7 @@ emit([
     "event": "ready",
     "protocol": 1,
     "pid": Int(getpid()),
-    "families": ["krea2", "ideogram4", "h3image", "qwen21", "flux3"],
+    "families": ["krea2", "ideogram4", "h3image", "qwen21", "flux3", "anima"],
 ])
 
 let cond = NSCondition()

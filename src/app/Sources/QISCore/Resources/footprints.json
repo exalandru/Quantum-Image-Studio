@@ -2,6 +2,23 @@
   "formula": "Estimated entries compute convertedBytes by scaling quantized weights by (bits+0.5)/(ref_bits+0.5) plus constant unquantized components, and peakMemoryGB = active_weights_gb + family_measured_non_weight_overhead_gb.",
   "headroomGB": 8.0,
   "models": {
+    "anima": {
+      "defaultHeight": 1024,
+      "defaultWidth": 1024,
+      "family": "anima",
+      "precisions": {
+        "6": {
+          "convertedBytes": 4386226187,
+          "measured": false,
+          "peakMemoryGB": 6.65
+        },
+        "8": {
+          "convertedBytes": 5474295783,
+          "measured": true,
+          "peakMemoryGB": 7.13
+        }
+      }
+    },
     "flux-3-image-klein": {
       "defaultHeight": 1024,
       "defaultWidth": 1024,

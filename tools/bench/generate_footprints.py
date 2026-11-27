@@ -29,6 +29,7 @@ FAMILY_TO_MODEL_ID = {
     "h3image": "h3-image",
     "qwen21": "qwen-image-2.1",
     "flux3": "flux-3-image-klein",
+    "anima": "anima",
 }
 
 DEFAULT_RES = {
@@ -37,7 +38,36 @@ DEFAULT_RES = {
     "h3image": 2048,
     "qwen21": 1024,
     "flux3": 1024,
+    "anima": 1024,
 }
+
+ALLOWED_BITS = {
+    "krea2": (8, 6, 4),
+    "ideogram4": (8, 6, 4),
+    "h3image": (8, 6, 4),
+    "qwen21": (8, 6, 4),
+    "flux3": (8, 6, 4),
+    "anima": (8, 6),  # Anima never allows 4 bits
+}
+
+# Measured in Brief S9 (s9-convert-q8.log & s9-report.md):
+#   converted q8 (both DiTs + shared text_encoder/text_conditioner/vae/tokenizers): 5,474,295,783 bytes
+#   1024^2 q8 Aesthetic peak footprint (/usr/bin/time -l): 7.13 GB (Turbo: 7.15 GB)
+ANIMA_Q8_BYTES = 5_474_295_783
+ANIMA_Q8_PEAK_GB = 7.13
+
+
+def estimate_anima(bits: int) -> tuple[int, float]:
+    # Unquantized components: VAE (0.254 GB) + llm_adapter (0.27 GB) + embed_tokens (0.31 GB) + tokenizers (~0.016 GB)
+    unquant_bytes = 850_000_000
+    quant_q8_bytes = max(0, ANIMA_Q8_BYTES - unquant_bytes)
+    scale = (bits + 0.5) / 8.5
+    est_bytes = int(round(unquant_bytes + quant_q8_bytes * scale))
+    # Only one 2B DiT (~2.05 GB at q8) is resident during denoising; text encoder is released first.
+    single_dit_q8_gb = 2.05
+    non_weight_overhead_gb = ANIMA_Q8_PEAK_GB - single_dit_q8_gb
+    est_peak_gb = round(single_dit_q8_gb * scale + non_weight_overhead_gb, 2)
+    return est_bytes, est_peak_gb
 
 
 def parse_footprints_md(path: Path) -> dict[tuple[str, int], dict[str, float]]:
@@ -137,12 +167,26 @@ def main() -> None:
         res = DEFAULT_RES[family]
         precisions: dict[str, dict] = {}
 
-        for bits in (8, 6, 4):
+        for bits in ALLOWED_BITS[family]:
             conv_key = f"{family}/q{bits}"
             conv = convs.get(conv_key)
             peak = max_measured_footprint(runs, family, bits, res)
 
-            if conv is not None and peak is not None:
+            if family == "anima":
+                if bits == 8:
+                    precisions["8"] = {
+                        "convertedBytes": ANIMA_Q8_BYTES,
+                        "peakMemoryGB": ANIMA_Q8_PEAK_GB,
+                        "measured": True,
+                    }
+                else:
+                    est_bytes, est_peak = estimate_anima(bits)
+                    precisions[str(bits)] = {
+                        "convertedBytes": est_bytes,
+                        "peakMemoryGB": est_peak,
+                        "measured": False,
+                    }
+            elif conv is not None and peak is not None:
                 precisions[str(bits)] = {
                     "convertedBytes": int(conv["bytes"]),
                     "peakMemoryGB": round(float(peak), 2),
@@ -189,8 +233,8 @@ def main() -> None:
     print(f"Wrote {OUT_JSON}")
     for mid, m in sorted(models_out.items()):
         row = "  ".join(
-            f"q{b}: {p['convertedBytes']/1e9:.2f}GB disk / {'' if p['measured'] else '~'}{p['peakMemoryGB']:.2f}GB peak"
-            for b, p in [(8, m["precisions"]["8"]), (6, m["precisions"]["6"]), (4, m["precisions"]["4"])]
+            f"q{b}: {m['precisions'][str(b)]['convertedBytes']/1e9:.2f}GB disk / {'' if m['precisions'][str(b)]['measured'] else '~'}{m['precisions'][str(b)]['peakMemoryGB']:.2f}GB peak"
+            for b in (8, 6, 4) if str(b) in m["precisions"]
         )
         print(f"  {mid:20s} ({m['defaultWidth']}x{m['defaultHeight']}): {row}")
 

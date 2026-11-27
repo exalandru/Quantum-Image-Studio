@@ -1489,4 +1489,123 @@ final class QISEngineServerTests: XCTestCase {
         try engine.sendJSON(["cmd": "quit"])
         XCTAssertEqual(engine.waitForExit(timeout: 5.0), 0)
     }
+
+    func testPreviewProtocolValidationAndLifecycle() throws {
+        let exe = try engineExecutableURL()
+        let engine = try EngineProcess(executableURL: exe)
+        defer { engine.terminateAndWait() }
+
+        let ready = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ready["event"] as? String, "ready")
+
+        let outWithPreview = tempDir.appendingPathComponent("with_preview.png").path
+        let outWithoutPreview = tempDir.appendingPathComponent("without_preview.png").path
+        let missingRoot = tempDir.appendingPathComponent("missing").path
+
+        // 1. Invalid non-boolean preview value -> code: "invalid"
+        try engine.sendJSON([
+            "cmd": "generate",
+            "id": "pv-bad",
+            "family": "krea2",
+            "weights": ["root": missingRoot],
+            "prompt": "test",
+            "width": 512,
+            "height": 512,
+            "preview": "yes",
+            "images": [["seed": 1, "out": outWithPreview]],
+        ])
+        let badEv = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(badEv["event"] as? String, "error")
+        XCTAssertEqual(badEv["id"] as? String, "pv-bad")
+        XCTAssertEqual(badEv["code"] as? String, "invalid")
+
+        let kreaConverted = "$QUANTUM_DEV_DATA/QIS/models/krea-2-turbo/q8"
+        guard FileManager.default.fileExists(atPath: kreaConverted + "/qis-model.json") else {
+            try engine.sendJSON(["cmd": "quit"])
+            XCTAssertEqual(engine.waitForExit(timeout: 5.0), 0)
+            throw XCTSkip("Converted krea-2-turbo q8 not present at \(kreaConverted)")
+        }
+
+        // 2. preview: true -> exactly 4 ordered preview events, each JPEG exists on disk when emitted,
+        //    and all temp preview files are removed before done arrives.
+        let stepsWithPreview = 4
+        try engine.sendJSON([
+            "cmd": "generate",
+            "id": "pv-on",
+            "family": "krea2",
+            "weights": ["converted": kreaConverted],
+            "prompt": "a red fox in snow",
+            "width": 512,
+            "height": 512,
+            "steps": stepsWithPreview,
+            "preview": true,
+            "images": [["seed": 42, "out": outWithPreview]],
+        ])
+
+        var previewSteps: [Int] = []
+        var previewPaths: [String] = []
+        var sawDone = false
+        while let ev = try engine.nextEvent(timeout: 120.0) {
+            let name = ev["event"] as? String
+            if name == "preview" {
+                XCTAssertEqual(ev["id"] as? String, "pv-on")
+                XCTAssertEqual(ev["image"] as? Int, 0)
+                XCTAssertEqual(ev["steps"] as? Int, stepsWithPreview)
+                let step = try XCTUnwrap(ev["step"] as? Int)
+                let path = try XCTUnwrap(ev["path"] as? String)
+                previewSteps.append(step)
+                previewPaths.append(path)
+                XCTAssertTrue(FileManager.default.fileExists(atPath: path), "preview file must exist when emitted: \(path)")
+                let header = try Data(contentsOf: URL(fileURLWithPath: path))
+                XCTAssertGreaterThan(header.count, 100)
+                XCTAssertEqual(header[0], 0xFF)
+                XCTAssertEqual(header[1], 0xD8)
+            } else if name == "done" {
+                sawDone = true
+                break
+            } else if name == "error" {
+                XCTFail("Unexpected error during preview test: \(ev)")
+                break
+            }
+        }
+        XCTAssertTrue(sawDone)
+        XCTAssertEqual(previewSteps, [1, 2, 3, 4])
+        XCTAssertEqual(previewPaths.count, stepsWithPreview)
+        for path in previewPaths {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: path), "preview file must be removed at end: \(path)")
+        }
+
+        // 3. preview absent -> 0 preview events
+        try engine.sendJSON([
+            "cmd": "generate",
+            "id": "pv-off",
+            "family": "krea2",
+            "weights": ["converted": kreaConverted],
+            "prompt": "a red fox in snow",
+            "width": 512,
+            "height": 512,
+            "steps": 2,
+            "images": [["seed": 42, "out": outWithoutPreview]],
+        ])
+
+        var offPreviewCount = 0
+        var sawDoneOff = false
+        while let ev = try engine.nextEvent(timeout: 120.0) {
+            let name = ev["event"] as? String
+            if name == "preview" {
+                offPreviewCount += 1
+            } else if name == "done" {
+                sawDoneOff = true
+                break
+            } else if name == "error" {
+                XCTFail("Unexpected error during no-preview test: \(ev)")
+                break
+            }
+        }
+        XCTAssertTrue(sawDoneOff)
+        XCTAssertEqual(offPreviewCount, 0)
+
+        try engine.sendJSON(["cmd": "quit"])
+        XCTAssertEqual(engine.waitForExit(timeout: 5.0), 0)
+    }
 }

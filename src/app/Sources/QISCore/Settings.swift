@@ -83,6 +83,14 @@ public struct Settings: Codable, Equatable, Sendable {
     public var queuePaused: Bool
     /// Last active workspace tab per project ID (e.g. `"Prompts"`, `"Gallery"`, `"Light Table"`).
     public var projectWorkspaces: [String: String]
+    /// Persisted composer aspect ratio (`"Auto"`, `"1:1"`, `"4:3"`, `"3:2"`, `"16:9"`, `"21:9"`).
+    public var composerAspect: String?
+    /// Persisted composer orientation (`"landscape"` or `"portrait"`).
+    public var composerOrientation: String?
+    /// Persisted composer resolution in MP (`0.25`, `1.0`, `2.0`, `4.0`).
+    public var composerResolutionMP: Double?
+    /// Persisted Anima variant (`"aesthetic"` or `"turbo"`).
+    public var composerAnimaVariant: String?
     public var unknownFields: [String: JSONValue]
 
     public var modelsDirectoryURL: URL {
@@ -113,6 +121,10 @@ public struct Settings: Codable, Equatable, Sendable {
         engineIdleSeconds: Int = Settings.defaultEngineIdleSeconds,
         queuePaused: Bool = false,
         projectWorkspaces: [String: String] = [:],
+        composerAspect: String? = nil,
+        composerOrientation: String? = nil,
+        composerResolutionMP: Double? = nil,
+        composerAnimaVariant: String? = nil,
         unknownFields: [String: JSONValue] = [:]
     ) {
         self.modelsDirectory = modelsDirectory
@@ -121,6 +133,10 @@ public struct Settings: Codable, Equatable, Sendable {
         self.engineIdleSeconds = engineIdleSeconds
         self.queuePaused = queuePaused
         self.projectWorkspaces = projectWorkspaces
+        self.composerAspect = composerAspect
+        self.composerOrientation = composerOrientation
+        self.composerResolutionMP = composerResolutionMP
+        self.composerAnimaVariant = composerAnimaVariant
         self.unknownFields = unknownFields
     }
 
@@ -131,6 +147,10 @@ public struct Settings: Codable, Equatable, Sendable {
         case engineIdleSeconds
         case queuePaused
         case projectWorkspaces
+        case composerAspect
+        case composerOrientation
+        case composerResolutionMP
+        case composerAnimaVariant
     }
 
     public init(from decoder: Decoder) throws {
@@ -172,6 +192,23 @@ public struct Settings: Codable, Equatable, Sendable {
             forKey: DynamicCodingKey(stringValue: KnownKey.projectWorkspaces.rawValue)
         ) ?? [:]
 
+        self.composerAspect = try container.decodeIfPresent(
+            String.self,
+            forKey: DynamicCodingKey(stringValue: KnownKey.composerAspect.rawValue)
+        )
+        self.composerOrientation = try container.decodeIfPresent(
+            String.self,
+            forKey: DynamicCodingKey(stringValue: KnownKey.composerOrientation.rawValue)
+        )
+        self.composerResolutionMP = try container.decodeIfPresent(
+            Double.self,
+            forKey: DynamicCodingKey(stringValue: KnownKey.composerResolutionMP.rawValue)
+        )
+        self.composerAnimaVariant = try container.decodeIfPresent(
+            String.self,
+            forKey: DynamicCodingKey(stringValue: KnownKey.composerAnimaVariant.rawValue)
+        )
+
         var extras: [String: JSONValue] = [:]
         for key in container.allKeys where !knownSet.contains(key.stringValue) {
             extras[key.stringValue] = try container.decode(JSONValue.self, forKey: key)
@@ -195,6 +232,18 @@ public struct Settings: Codable, Equatable, Sendable {
         try container.encode(queuePaused, forKey: DynamicCodingKey(stringValue: KnownKey.queuePaused.rawValue))
         if !projectWorkspaces.isEmpty {
             try container.encode(projectWorkspaces, forKey: DynamicCodingKey(stringValue: KnownKey.projectWorkspaces.rawValue))
+        }
+        if let composerAspect {
+            try container.encode(composerAspect, forKey: DynamicCodingKey(stringValue: KnownKey.composerAspect.rawValue))
+        }
+        if let composerOrientation {
+            try container.encode(composerOrientation, forKey: DynamicCodingKey(stringValue: KnownKey.composerOrientation.rawValue))
+        }
+        if let composerResolutionMP {
+            try container.encode(composerResolutionMP, forKey: DynamicCodingKey(stringValue: KnownKey.composerResolutionMP.rawValue))
+        }
+        if let composerAnimaVariant {
+            try container.encode(composerAnimaVariant, forKey: DynamicCodingKey(stringValue: KnownKey.composerAnimaVariant.rawValue))
         }
     }
 

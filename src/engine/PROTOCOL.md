@@ -40,6 +40,7 @@ line goes to stderr (the host redirects it to `logs/engine.log`).
 | `minArea` | int | no | H3-Image only (default as the pipeline). |
 | `negativePrompt` | string | no | Qwen-Image 2.1 and Anima only (rejected for other families). For `qwen21`, used for true CFG when `guidance > 1.0` and non-empty. For `anima`, honoured only when `guidance > 1.0` (when `guidance > 1.0` and empty/omitted, `" "` is encoded for the unconditional branch; at `guidance <= 1.0` it is inert). |
 | `guidance` | float | no | Qwen-Image 2.1 and Anima only (rejected for other families; finite float >= 0; defaults: `1.0` for `qwen21` and `anima` `turbo`, `4.5` for `anima` `aesthetic`). |
+| `preview` | bool | no | Optional (default `false`). When `true`, after each denoising step the engine projects the predicted clean latent to latent-resolution RGB via a per-family linear map (no VAE decode), writes a small JPEG to a request-scoped temporary directory, and emits a `preview` event. The temporary directory is removed before the terminal event (`done` \| `cancelled` \| `error`). |
 
 `convert` fields:
 
@@ -63,6 +64,7 @@ Every event has `"event"`. Request events also have `"id"`.
 | `loaded` | `id`, `component`, `seconds` | After it. |
 | `stage` | `id`, `stage` (`encode` \| `denoise` \| `decode`) | Phase changes. |
 | `step` | `id`, `image` (0-based index in `images`), `step` (1-based), `steps`, `seconds` (this step) | After each denoising step. |
+| `preview` | `id`, `image` (0-based index in `images`), `step` (1-based), `steps`, `path` (absolute `.jpg` path) | After each denoising step when `preview: true` was requested. Files live in a per-request temp dir and are removed before the terminal event. |
 | `image` | `id`, `image`, `seed`, `out`, `seconds` (this image: denoise + decode) | One entry of `images` is written. |
 | `done` | `id`, `width`, `height`, `seconds` (wall, request), `peakMemoryGB` | Every entry of `generate` was written. |
 | `convert_progress` | `id`, `component`, `tensor`, `tensors`, `bytesWritten` | After each tensor/file during `convert`. |

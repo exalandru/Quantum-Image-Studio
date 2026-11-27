@@ -87,6 +87,43 @@ final class EngineRunner {
             writer.emitPipelineEvent(id: req.id, event: event)
         }
 
+        var previewDir: URL?
+        if req.preview {
+            let dir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("qis-preview-\(UUID().uuidString)", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            previewDir = dir
+        }
+
+        func cleanupPreviewDir() {
+            if let dir = previewDir {
+                try? FileManager.default.removeItem(at: dir)
+                previewDir = nil
+            }
+        }
+        defer { cleanupPreviewDir() }
+
+        let onPreview: ((_ imageIndex: Int, _ step: Int, _ steps: Int, _ unpackedX0: MLXArray) -> Void)?
+        if let dir = previewDir, let qisFamily = QISModelFamily(rawValue: req.family.rawValue) {
+            onPreview = { [writer] imageIndex, step, steps, unpackedX0 in
+                let jpgURL = dir.appendingPathComponent("img\(imageIndex)_step\(step).jpg")
+                do {
+                    try LatentPreview.writeJPEG(unpackedX0, family: qisFamily, to: jpgURL)
+                    writer.emitPreview(
+                        id: req.id,
+                        image: imageIndex,
+                        step: step,
+                        steps: steps,
+                        path: jpgURL.path
+                    )
+                } catch {
+                    logError("preview write failed for \(req.id) step \(step): \(error)")
+                }
+            }
+        } else {
+            onPreview = nil
+        }
+
         func finishImage(
             index: Int,
             seed: UInt64,
@@ -133,6 +170,7 @@ final class EngineRunner {
                     steps: req.steps,
                     seeds: seeds,
                     scheduler: req.sampler,
+                    onPreview: onPreview,
                     shouldCancel: shouldCancel,
                     onEvent: onEvent
                 ) { index, seed, decoded, imageSeconds in
@@ -149,6 +187,7 @@ final class EngineRunner {
                     height: req.height,
                     preset: req.preset,
                     seeds: seeds,
+                    onPreview: onPreview,
                     shouldCancel: shouldCancel,
                     onEvent: onEvent
                 ) { index, seed, decoded, imageSeconds in
@@ -165,6 +204,7 @@ final class EngineRunner {
                     height: req.height,
                     minGenerationArea: req.minArea,
                     seeds: seeds,
+                    onPreview: onPreview,
                     shouldCancel: shouldCancel,
                     onEvent: onEvent
                 ) { index, seed, _, imageU8, imageSeconds in
@@ -183,6 +223,7 @@ final class EngineRunner {
                     steps: req.steps,
                     guidance: req.guidance,
                     seeds: seeds,
+                    onPreview: onPreview,
                     shouldCancel: shouldCancel,
                     onEvent: onEvent
                 ) { index, seed, decoded, imageSeconds in
@@ -199,6 +240,7 @@ final class EngineRunner {
                     height: req.height,
                     steps: req.steps,
                     seeds: seeds,
+                    onPreview: onPreview,
                     shouldCancel: shouldCancel,
                     onEvent: onEvent
                 ) { index, seed, decoded, imageSeconds in
@@ -221,6 +263,7 @@ final class EngineRunner {
                     steps: req.steps,
                     guidance: req.guidance,
                     seeds: seeds,
+                    onPreview: onPreview,
                     shouldCancel: shouldCancel,
                     onEvent: onEvent
                 ) { index, seed, decoded, imageSeconds in
@@ -230,6 +273,7 @@ final class EngineRunner {
                 }
             }
 
+            cleanupPreviewDir()
             let wallSeconds = CFAbsoluteTimeGetCurrent() - reqStart
             let peakMemoryGB = Double(Memory.peakMemory) / 1e9
             writer.emitDone(
@@ -240,16 +284,19 @@ final class EngineRunner {
                 peakMemoryGB: peakMemoryGB
             )
         } catch is QISCancelled {
+            cleanupPreviewDir()
             if let partURL = activePartURL {
                 try? FileManager.default.removeItem(at: partURL)
             }
             writer.emitCancelled(id: req.id, completed: completed)
         } catch let err as RequestValidationError {
+            cleanupPreviewDir()
             if let partURL = activePartURL {
                 try? FileManager.default.removeItem(at: partURL)
             }
             writer.emitError(id: req.id, code: err.code, message: err.message, completed: completed)
         } catch {
+            cleanupPreviewDir()
             if let partURL = activePartURL {
                 try? FileManager.default.removeItem(at: partURL)
             }

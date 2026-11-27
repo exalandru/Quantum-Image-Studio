@@ -609,7 +609,7 @@ public final class ModelInstaller: @unchecked Sendable {
             bytesDownloaded: diskCheck.fromSourceCache ? 0 : 0,
             downloadTotalBytes: diskCheck.downloadBytes,
             downloadFileIndex: 0,
-            downloadFileCount: model.requiredFiles.count + model.externalTextEncoderFiles.count,
+            downloadFileCount: model.requiredFiles.count + model.externalTextEncoderFiles.count + model.companionFiles.count,
             convertDone: false,
             convertComponent: nil,
             convertTensor: 0,
@@ -637,6 +637,7 @@ public final class ModelInstaller: @unchecked Sendable {
         // Step 1: Resolve source snapshot (read-only source cache OR download to <modelsDirectory>/.downloads/<model.id>).
         let sourceRoot: URL
         let sourceTextEncoder: URL?
+        let sourceCompanion: URL?
 
         if diskCheck.fromSourceCache,
            let cached = WeightsResolver.resolveSourceCache(model: model, settings: settings),
@@ -644,6 +645,7 @@ public final class ModelInstaller: @unchecked Sendable {
            let snapDir = cached.snapshotDirectory {
             sourceRoot = snapDir
             sourceTextEncoder = cached.textEncoderDirectory
+            sourceCompanion = cached.companionDirectory
             prog.downloadDone = true
             onProgress?(prog)
         } else {
@@ -720,6 +722,36 @@ public final class ModelInstaller: @unchecked Sendable {
                         }
                     }
                 }
+
+                // Companion repository (Anima: shared VAE + tokenizers from Anima-Base-v1.0-Diffusers).
+                if model.requiresCompanion,
+                   let compRepo = model.companionRepoID {
+                    let afterMain = WeightsResolver.resolveSourceSnapshot(
+                        model: model,
+                        cacheDirectory: downloadWorkDir,
+                        h3TextEncoderDirectory: settings.h3TextEncoderDirectoryURL
+                    )
+                    let missingComp = afterMain.missingFiles
+                        .filter { $0.relativePath.hasPrefix("companion/") }
+                        .map { String($0.relativePath.dropFirst("companion/".count)) }
+                    if !missingComp.isEmpty {
+                        let baseProgComp = prog
+                        try await downloader.downloadFiles(
+                            repoID: compRepo,
+                            revision: model.companionRevision ?? "main",
+                            files: missingComp,
+                            into: downloadWorkDir,
+                            modelID: model.id
+                        ) { dlProg in
+                            var updated = baseProgComp
+                            updated.phase = .downloading
+                            updated.bytesDownloaded = dlProg.bytesDownloaded
+                            updated.downloadFileIndex = dlProg.fileIndex
+                            updated.downloadFileCount = dlProg.fileCount
+                            onProgress?(updated)
+                        }
+                    }
+                }
             } catch let err as WeightsDownloadError where err == .cancelled {
                 cleanupThisInstall(removeTarget: false)
                 prog.phase = .cancelled
@@ -759,6 +791,7 @@ public final class ModelInstaller: @unchecked Sendable {
             }
             sourceRoot = snapDir
             sourceTextEncoder = downloaded.textEncoderDirectory
+            sourceCompanion = downloaded.companionDirectory
             prog.downloadDone = true
             prog.bytesDownloaded = max(prog.downloadTotalBytes, downloaded.totalPresentBytes)
             prog.freedBytes = WeightsResolver.directorySizeBytes(at: downloadWorkDir)
@@ -793,9 +826,11 @@ public final class ModelInstaller: @unchecked Sendable {
             let req = EngineConvertRequest(
                 id: convertID,
                 family: model.family.rawValue,
+                variant: model.family == .anima ? (model.capabilities.defaultVariant ?? "aesthetic") : nil,
                 weights: EngineConvertWeights(
                     root: sourceRoot.path,
-                    textEncoder: sourceTextEncoder?.path
+                    textEncoder: sourceTextEncoder?.path,
+                    companion: sourceCompanion?.path
                 ),
                 bits: bits,
                 out: targetDir.path

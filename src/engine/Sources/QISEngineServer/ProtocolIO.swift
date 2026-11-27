@@ -49,6 +49,7 @@ struct GenerateRequest {
     let variant: AnimaVariant?
     let minArea: Int
     let guidance: Float
+    let preview: Bool
 }
 
 /// Validated `convert` request parameters.
@@ -200,6 +201,23 @@ final class EventWriter {
                 "seconds": seconds,
             ])
         }
+    }
+
+    func emitPreview(
+        id: String,
+        image: Int,
+        step: Int,
+        steps: Int,
+        path: String
+    ) {
+        emit([
+            "event": "preview",
+            "id": id,
+            "image": image,
+            "step": step,
+            "steps": steps,
+            "path": path,
+        ])
     }
 
     func emitImage(
@@ -571,6 +589,14 @@ enum RequestValidator {
             }
         }
 
+        var preview = false
+        if let rawPreview = obj["preview"] {
+            guard let num = rawPreview as? NSNumber, CFGetTypeID(num) == CFBooleanGetTypeID() else {
+                throw RequestValidationError(id: id, code: .invalid, message: "'preview' must be a boolean")
+            }
+            preview = num.boolValue
+        }
+
         // Validate weights directory and required files before loading anything.
         switch weightsSpec {
         case .converted(let convertedDir):
@@ -593,7 +619,8 @@ enum RequestValidator {
             preset: preset,
             variant: variant,
             minArea: minArea,
-            guidance: guidance
+            guidance: guidance,
+            preview: preview
         )
     }
 

@@ -49,6 +49,18 @@ public enum WorkspaceTab: String, CaseIterable, Hashable {
     case lightTable = "Light Table"
 }
 
+public enum ComposerOrientation: String, CaseIterable, Hashable, Sendable {
+    case landscape = "landscape"
+    case portrait = "portrait"
+
+    public var label: String {
+        switch self {
+        case .landscape: return "Landscape"
+        case .portrait: return "Portrait"
+        }
+    }
+}
+
 public enum EngineUIState: Equatable {
     case stopped
     case loading(modelLabel: String)
@@ -123,14 +135,23 @@ public final class AppModel {
     var promptError: Bool = false
     var generateErrorLabel: String?
     public var selectedModelID: String = "krea-2-turbo"
-    public var aspect: String = "1:1"
-    public var resolutionMP: Double = 1.0
+    public var aspect: String = "Auto" {
+        didSet { persistComposerSettings() }
+    }
+    public var orientation: ComposerOrientation = .landscape {
+        didSet { persistComposerSettings() }
+    }
+    public var resolutionMP: Double = 1.0 {
+        didSet { persistComposerSettings() }
+    }
     public var steps: Int = 8
     public var sampler: String = "er_sde"
     public var preset: String = "V4_DEFAULT_20"
+    public var animaVariant: String = "aesthetic"
     public var seedRandom: Bool = true
     public var seedText: String = ""
     public var imageCount: Int = 1
+    private var suppressComposerPersistence: Bool = true
 
     // Popovers & overlays
     public var showModelMenu: Bool = false
@@ -151,8 +172,8 @@ public final class AppModel {
     private var progressObserverToken: UUID?
     private var generationObserverToken: UUID?
 
-    static let aspectOptions = ["1:1", "4:3", "3:2", "16:9", "21:9", "9:16", "2:3"]
-    static let resolutionOptions: [Double] = [0.25, 1.0, 2.0, 4.0]
+    public static let aspectOptions = ["Auto", "1:1", "4:3", "3:2", "16:9", "21:9"]
+    public static let resolutionOptions: [Double] = [0.25, 1.0, 2.0, 4.0]
 
     public init(paths: Paths = Paths.standard()) {
         self.paths = paths
@@ -215,6 +236,32 @@ public final class AppModel {
                 self?.handleGenerationUpdate(gen)
             }
         }
+
+        // Restore persisted composer settings
+        if let savedAspect = loadedSettings.composerAspect {
+            if Self.aspectOptions.contains(savedAspect) {
+                self.aspect = savedAspect
+            } else if savedAspect == "9:16" {
+                self.aspect = "16:9"
+                self.orientation = .portrait
+            } else if savedAspect == "2:3" {
+                self.aspect = "3:2"
+                self.orientation = .portrait
+            }
+        }
+        if let savedOrient = loadedSettings.composerOrientation,
+           let parsed = ComposerOrientation(rawValue: savedOrient) {
+            self.orientation = parsed
+        }
+        if let savedMP = loadedSettings.composerResolutionMP,
+           Self.resolutionOptions.contains(savedMP) {
+            self.resolutionMP = savedMP
+        }
+        if let savedVariant = loadedSettings.composerAnimaVariant,
+           ["aesthetic", "turbo"].contains(savedVariant) {
+            self.animaVariant = savedVariant
+        }
+        self.suppressComposerPersistence = false
 
         syncComposerDefaults(for: selectedModelID)
         refreshAll()
@@ -589,6 +636,12 @@ public final class AppModel {
             parts.append("6 steps")
             parts.append("up to 8192 px")
             parts.append("high-res native")
+        case .anima:
+            parts.append("Aesthetic 30 / Turbo 10 steps")
+            if let maxD = model.capabilities.sizeRules.maxDimension {
+                parts.append("max \(maxD) px")
+            }
+            parts.append("negative prompt + guidance")
         default:
             if model.capabilities.defaultSteps > 1 {
                 parts.append("\(model.capabilities.defaultSteps) steps")
@@ -610,22 +663,98 @@ public final class AppModel {
         showModelMenu = false
     }
 
+    private func persistComposerSettings() {
+        guard !suppressComposerPersistence else { return }
+        settings.composerAspect = aspect
+        settings.composerOrientation = orientation.rawValue
+        settings.composerResolutionMP = resolutionMP
+        settings.composerAnimaVariant = animaVariant
+        try? settings.save(to: paths.settingsURL)
+    }
+
+    public func setAnimaVariant(_ variant: String) {
+        let normalized = (variant == "turbo") ? "turbo" : "aesthetic"
+        animaVariant = normalized
+        if selectedModel.family == .anima {
+            steps = Self.defaultStepsForAnimaVariant(normalized)
+            guidance = Self.defaultGuidanceForAnimaVariant(normalized)
+        }
+        persistComposerSettings()
+    }
+
+    public static func defaultStepsForAnimaVariant(_ variant: String) -> Int {
+        variant == "turbo" ? 10 : 30
+    }
+
+    public static func defaultGuidanceForAnimaVariant(_ variant: String) -> Double {
+        variant == "turbo" ? 1.0 : 4.5
+    }
+
+    public func variantDisplayName(_ raw: String) -> String {
+        switch raw {
+        case "aesthetic": return "Aesthetic"
+        case "turbo": return "Turbo"
+        default: return raw.capitalized
+        }
+    }
+
+    public var isOrientationEnabled: Bool {
+        aspect != "Auto" && aspect != "1:1"
+    }
+
+    public func displayAspectLabel(_ raw: String, orientation: ComposerOrientation? = nil) -> String {
+        Self.displayAspectLabel(raw, orientation: orientation ?? self.orientation)
+    }
+
+    public static func displayAspectLabel(_ raw: String, orientation: ComposerOrientation) -> String {
+        guard raw != "Auto", raw != "1:1", orientation == .portrait else { return raw }
+        let parts = raw.split(separator: ":")
+        guard parts.count == 2 else { return raw }
+        return "\(parts[1]):\(parts[0])"
+    }
+
     private func syncComposerDefaults(for modelID: String) {
         guard let model = Catalogue.model(id: modelID) else { return }
-        steps = model.capabilities.defaultSteps
+        if model.family == .anima {
+            steps = Self.defaultStepsForAnimaVariant(animaVariant)
+            guidance = Self.defaultGuidanceForAnimaVariant(animaVariant)
+        } else {
+            steps = model.capabilities.defaultSteps
+            guidance = model.capabilities.defaultGuidance ?? 1.0
+        }
         sampler = model.capabilities.defaultSampler ?? "er_sde"
         preset = model.capabilities.defaultPreset ?? "V4_DEFAULT_20"
-        guidance = model.capabilities.defaultGuidance ?? 1.0
         if !model.capabilities.supportsNegativePrompt {
             negativePrompt = ""
         }
     }
 
     public func resolvedSize(for model: ModelEntry? = nil) -> (width: Int, height: Int, capped: Bool) {
-        let m = model ?? selectedModel
+        Self.resolveSize(
+            model: model ?? selectedModel,
+            aspect: aspect,
+            orientation: orientation,
+            resolutionMP: resolutionMP
+        )
+    }
+
+    public static func resolveSize(
+        model: ModelEntry,
+        aspect: String,
+        orientation: ComposerOrientation,
+        resolutionMP: Double
+    ) -> (width: Int, height: Int, capped: Bool) {
+        let rules = model.capabilities.sizeRules
+        if aspect == "Auto" {
+            return (rules.defaultWidth, rules.defaultHeight, false)
+        }
+
         let parts = aspect.split(separator: ":").compactMap { Double($0) }
-        let a = parts.count == 2 ? parts[0] : 1.0
-        let b = parts.count == 2 ? parts[1] : 1.0
+        var a = parts.count == 2 ? parts[0] : 1.0
+        var b = parts.count == 2 ? parts[1] : 1.0
+        if orientation == .portrait && a != b {
+            swap(&a, &b)
+        }
 
         let targetPixels: Double
         switch resolutionMP {
@@ -639,7 +768,6 @@ public final class AppModel {
         var h = w * b / a
         var capped = false
 
-        let rules = m.capabilities.sizeRules
         if let maxDim = rules.maxDimension, max(w, h) > Double(maxDim) {
             let k = Double(maxDim) / max(w, h)
             w *= k
@@ -650,33 +778,43 @@ public final class AppModel {
             let k = Double(rules.minDimension) / max(1.0, min(w, h))
             w *= k
             h *= k
+            if let maxDim = rules.maxDimension, max(w, h) > Double(maxDim) {
+                w = min(w, Double(maxDim))
+                h = min(h, Double(maxDim))
+                capped = true
+            }
         }
 
         let mult = max(1, rules.multiple)
         var iw = Int((w / Double(mult)).rounded()) * mult
         var ih = Int((h / Double(mult)).rounded()) * mult
         if let maxDim = rules.maxDimension {
-            iw = min(iw, (maxDim / mult) * mult)
-            ih = min(ih, (maxDim / mult) * mult)
+            let maxMult = (maxDim / mult) * mult
+            iw = min(iw, maxMult)
+            ih = min(ih, maxMult)
         }
-        iw = max(iw, rules.minDimension)
-        ih = max(ih, rules.minDimension)
+        let minMult = ((rules.minDimension + mult - 1) / mult) * mult
+        iw = max(iw, minMult)
+        ih = max(ih, minMult)
         return (iw, ih, capped)
     }
 
-    var composerSettingsSummary: String {
+    public var composerSettingsSummary: String {
         let sz = resolvedSize()
         let m = selectedModel
+        let aspectLabel = displayAspectLabel(aspect)
         let detail: String
         switch m.family {
         case .ideogram4:
             detail = presetDisplayName(preset)
         case .h3image:
             detail = "\(m.capabilities.defaultSteps) steps"
+        case .anima:
+            detail = "\(variantDisplayName(animaVariant)) · \(steps) steps"
         default:
             detail = "\(steps) steps"
         }
-        return "\(aspect) · \(sz.width)×\(sz.height) · \(detail)"
+        return "\(aspectLabel) · \(sz.width)×\(sz.height) · \(detail)"
     }
 
     func presetDisplayName(_ raw: String) -> String {
@@ -761,6 +899,8 @@ public final class AppModel {
         }
 
         var params = GenerationParams()
+        params.aspect = aspect
+        params.orientation = orientation.rawValue
         switch model.family {
         case .krea2:
             params.sampler = sampler
@@ -769,6 +909,9 @@ public final class AppModel {
         case .h3image:
             params.minArea = model.capabilities.defaultMinArea
         case .qwen21:
+            params.guidance = guidance
+        case .anima:
+            params.variant = animaVariant
             params.guidance = guidance
         default:
             break
@@ -829,6 +972,11 @@ public final class AppModel {
 
         prompt = generation.prompt
         selectedModelID = resolvedModel.id
+        if resolvedModel.family == .anima {
+            let restoredVariant = generation.params.variant
+                ?? (generation.modelID == "anima-turbo" ? "turbo" : "aesthetic")
+            animaVariant = restoredVariant
+        }
         syncComposerDefaults(for: resolvedModel.id)
         if let s = generation.params.sampler { sampler = s }
         if let p = generation.params.preset { preset = p }
@@ -838,11 +986,16 @@ public final class AppModel {
         }
         if generation.steps > 0 { steps = generation.steps }
         imageCount = max(1, min(16, generation.n))
-        // Pick closest aspect and MP
-        let ratio = Double(generation.width) / Double(max(1, generation.height))
-        if let bestAspect = Self.aspectOptions.min(by: { abs(Self.aspectRatio($0) - ratio) < abs(Self.aspectRatio($1) - ratio) }) {
-            aspect = bestAspect
-        }
+
+        let derived = Self.deriveAspectAndOrientation(
+            width: generation.width,
+            height: generation.height,
+            storedAspect: generation.params.aspect,
+            storedOrientation: generation.params.orientation
+        )
+        aspect = derived.aspect
+        orientation = derived.orientation
+
         let area = Double(generation.width * generation.height)
         if area <= 512 * 512 * 1.3 {
             resolutionMP = 0.25
@@ -854,6 +1007,28 @@ public final class AppModel {
             resolutionMP = 4.0
         }
         showToast("Settings loaded into composer")
+    }
+
+    public static func deriveAspectAndOrientation(
+        width: Int,
+        height: Int,
+        storedAspect: String?,
+        storedOrientation: String?
+    ) -> (aspect: String, orientation: ComposerOrientation) {
+        if let saved = storedAspect, Self.aspectOptions.contains(saved) {
+            let orient = storedOrientation.flatMap { ComposerOrientation(rawValue: $0) }
+                ?? (width < height ? .portrait : .landscape)
+            return (saved, orient)
+        }
+        let orient: ComposerOrientation = width < height ? .portrait : .landscape
+        let longSide = Double(max(1, max(width, height)))
+        let shortSide = Double(max(1, min(width, height)))
+        let landscapeRatio = longSide / shortSide
+        let numericAspects = ["1:1", "4:3", "3:2", "16:9", "21:9"]
+        let best = numericAspects.min(by: {
+            abs(Self.aspectRatio($0) - landscapeRatio) < abs(Self.aspectRatio($1) - landscapeRatio)
+        }) ?? "1:1"
+        return (best, orient)
     }
 
     @discardableResult

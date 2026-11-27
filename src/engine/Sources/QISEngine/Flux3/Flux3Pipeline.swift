@@ -132,6 +132,7 @@ public final class Flux3Pipeline {
         steps: Int = Flux3Constants.defaultSteps,
         seeds: [UInt64],
         progress: ((Int, Int, MLXArray) -> Void)? = nil,
+        onPreview: ((_ imageIndex: Int, _ step: Int, _ steps: Int, _ unpackedX0: MLXArray) -> Void)? = nil,
         shouldCancel: (() -> Bool)? = nil,
         onEvent: ((QISPipelineEvent) -> Void)? = nil,
         onImage: (
@@ -267,11 +268,19 @@ public final class Flux3Pipeline {
                     timestep: scheduler.timesteps[step ..< (step + 1)],
                     targetTimestep: scheduler.timesteps[(step + 1) ..< (step + 2)]
                 )
-                latents = scheduler.step(latents: latents, velocity: velocity, step: step)
+                let prevLatents = latents
+                latents = scheduler.step(latents: prevLatents, velocity: velocity, step: step)
                 eval(latents)
                 let stepDt = CFAbsoluteTimeGetCurrent() - tStepStart
                 allStepSeconds.append(stepDt)
                 onEvent?(.step(image: imageIndex, step: step + 1, steps: steps, seconds: stepDt))
+                if let onPreview {
+                    let x0 = prevLatents - scheduler.timesteps[step] * velocity
+                    let unpackedX0 = Flux3LatentCreator.unpatchifyLatents(
+                        try Flux3LatentCreator.unpackLatents(x0, height: height, width: width)
+                    )
+                    onPreview(imageIndex, step + 1, steps, unpackedX0)
+                }
                 progress?(imageIndex, step, latents)
             }
 

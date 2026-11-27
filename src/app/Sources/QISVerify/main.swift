@@ -51,6 +51,24 @@ enum QISVerifyCLI {
                 exit(2)
             }
             mode = .installSheet(state: args[2].lowercased(), outURL: URL(fileURLWithPath: args[3]))
+        } else if args[1] == "--popover-portrait" {
+            guard args.count >= 3 else {
+                fputs("Usage: qis-verify --popover-portrait <out.png>\n", stderr)
+                exit(2)
+            }
+            mode = .popoverPortrait(outURL: URL(fileURLWithPath: args[2]))
+        } else if args[1] == "--popover-anima" {
+            guard args.count >= 3 else {
+                fputs("Usage: qis-verify --popover-anima <out.png>\n", stderr)
+                exit(2)
+            }
+            mode = .popoverAnima(outURL: URL(fileURLWithPath: args[2]))
+        } else if args[1] == "--live-preview" {
+            guard args.count >= 3 else {
+                fputs("Usage: qis-verify --live-preview <out-dir>\n", stderr)
+                exit(2)
+            }
+            mode = .livePreview(outDir: URL(fileURLWithPath: args[2], isDirectory: true))
         } else {
             mode = .fullWorkspace(outDir: URL(fileURLWithPath: args[1], isDirectory: true))
         }
@@ -107,6 +125,9 @@ enum QISVerifyCLI {
 
 enum VerifyMode {
     case installSheet(state: String, outURL: URL)
+    case popoverPortrait(outURL: URL)
+    case popoverAnima(outURL: URL)
+    case livePreview(outDir: URL)
     case fullWorkspace(outDir: URL)
 }
 
@@ -145,6 +166,12 @@ final class VerifyDelegate: NSObject, NSApplicationDelegate {
             switch mode {
             case .installSheet(let state, let outURL):
                 await runInstallSheetCapture(app: model, win: win, state: state, outURL: outURL)
+            case .popoverPortrait(let outURL):
+                await runPopoverPortraitCapture(app: model, win: win, outURL: outURL)
+            case .popoverAnima(let outURL):
+                await runPopoverAnimaCapture(app: model, win: win, outURL: outURL)
+            case .livePreview(let outDir):
+                await runLivePreviewCapture(app: model, win: win, outDir: outDir)
             case .fullWorkspace(let outDir):
                 await runFullWorkspaceCapture(app: model, win: win, outputDir: outDir)
             }
@@ -220,6 +247,106 @@ final class VerifyDelegate: NSObject, NSApplicationDelegate {
             fputs(String(format: "[qis-verify] FRAME %@: w=%.1f h=%.1f\n", k, rect.width, rect.height), stderr)
         }
 
+        app.shutdownOnQuit()
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        NSApp.terminate(nil)
+    }
+
+    private func runPopoverPortraitCapture(app: AppModel, win: NSWindow, outURL: URL) async {
+        try? FileManager.default.createDirectory(at: outURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        setWindowSize(win, width: 1440, height: 900)
+        try? await Task.sleep(nanoseconds: 400_000_000)
+        app.toast = nil
+        app.selectModel("krea-2-turbo")
+        app.aspect = "16:9"
+        app.orientation = .portrait
+        app.resolutionMP = 2.0
+        app.showSettingsPopover = true
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        capture(win: win, to: outURL)
+        fputs("[qis-verify] captured popover-portrait (\(app.composerSettingsSummary)) -> \(outURL.path)\n", stderr)
+        app.shutdownOnQuit()
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        NSApp.terminate(nil)
+    }
+
+    private func runPopoverAnimaCapture(app: AppModel, win: NSWindow, outURL: URL) async {
+        try? FileManager.default.createDirectory(at: outURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        setWindowSize(win, width: 1440, height: 900)
+        try? await Task.sleep(nanoseconds: 400_000_000)
+        app.toast = nil
+        app.selectModel("anima")
+        app.setAnimaVariant("aesthetic")
+        app.aspect = "16:9"
+        app.orientation = .landscape
+        app.resolutionMP = 2.0
+        app.showSettingsPopover = true
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        capture(win: win, to: outURL)
+        fputs("[qis-verify] captured popover-anima (\(app.composerSettingsSummary)) -> \(outURL.path)\n", stderr)
+        app.shutdownOnQuit()
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        NSApp.terminate(nil)
+    }
+
+    private func runLivePreviewCapture(app: AppModel, win: NSWindow, outDir: URL) async {
+        try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+        setWindowSize(win, width: 1440, height: 900)
+        try? await Task.sleep(nanoseconds: 400_000_000)
+        app.toast = nil
+
+        // Create a temporary project for the live preview run and delete it afterwards so user library stays clean.
+        let prevProjectID = app.selectedProjectID
+        guard let tempProj = app.createNewProject(title: "A1 Live Preview Verify") else {
+            fputs("[qis-verify] ERROR: failed to create temp project\n", stderr)
+            NSApp.terminate(nil)
+            return
+        }
+
+        app.selectModel("anima")
+        app.setAnimaVariant("turbo")
+        app.aspect = "1:1"
+        app.orientation = .landscape
+        app.resolutionMP = 1.0
+        app.imageCount = 1
+        app.prompt = "2D vector illustration, 80s synthwave night drive poster, neon sun over coastal highway, palm silhouettes"
+        app.submitGenerate()
+
+        var capturedEarly = false
+        var capturedMid = false
+        var capturedLate = false
+        let deadline = CFAbsoluteTimeGetCurrent() + 180.0
+
+        while CFAbsoluteTimeGetCurrent() < deadline {
+            if let prog = app.progress, prog.previewJPEGData != nil {
+                if !capturedEarly && prog.previewStep >= 1 && prog.previewStep <= 3 {
+                    try? await Task.sleep(nanoseconds: 120_000_000)
+                    capture(win: win, to: outDir.appendingPathComponent("preview-early.png"))
+                    fputs("[qis-verify] captured preview-early at step \(prog.previewStep)/\(prog.steps)\n", stderr)
+                    capturedEarly = true
+                } else if !capturedMid && prog.previewStep >= 5 && prog.previewStep <= 7 {
+                    try? await Task.sleep(nanoseconds: 120_000_000)
+                    capture(win: win, to: outDir.appendingPathComponent("preview-mid.png"))
+                    fputs("[qis-verify] captured preview-mid at step \(prog.previewStep)/\(prog.steps)\n", stderr)
+                    capturedMid = true
+                } else if !capturedLate && prog.previewStep >= 9 {
+                    try? await Task.sleep(nanoseconds: 120_000_000)
+                    capture(win: win, to: outDir.appendingPathComponent("preview-late.png"))
+                    fputs("[qis-verify] captured preview-late at step \(prog.previewStep)/\(prog.steps)\n", stderr)
+                    capturedLate = true
+                }
+            }
+            if app.activeGenerations.isEmpty && (capturedEarly || capturedMid || capturedLate) {
+                break
+            }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+
+        // Clean up temp project
+        _ = try? app.store.deleteProject(id: tempProj.id)
+        if let prev = prevProjectID {
+            app.selectProject(prev)
+        }
         app.shutdownOnQuit()
         try? await Task.sleep(nanoseconds: 150_000_000)
         NSApp.terminate(nil)

@@ -77,6 +77,8 @@ public struct ModelCapabilities: Codable, Equatable, Sendable {
     public var defaultSampler: String?
     public var presets: [String]
     public var defaultPreset: String?
+    public var variants: [String]
+    public var defaultVariant: String?
     public var sizeRules: SizeRules
     public var defaultMinArea: Int?
     public var minAreaMinimum: Int?
@@ -94,6 +96,8 @@ public struct ModelCapabilities: Codable, Equatable, Sendable {
         defaultSampler: String? = nil,
         presets: [String] = [],
         defaultPreset: String? = nil,
+        variants: [String] = [],
+        defaultVariant: String? = nil,
         sizeRules: SizeRules,
         defaultMinArea: Int? = nil,
         minAreaMinimum: Int? = nil
@@ -110,6 +114,8 @@ public struct ModelCapabilities: Codable, Equatable, Sendable {
         self.defaultSampler = defaultSampler
         self.presets = presets
         self.defaultPreset = defaultPreset
+        self.variants = variants
+        self.defaultVariant = defaultVariant
         self.sizeRules = sizeRules
         self.defaultMinArea = defaultMinArea
         self.minAreaMinimum = minAreaMinimum
@@ -134,6 +140,12 @@ public struct ModelEntry: Codable, Equatable, Sendable, Identifiable {
     public var externalTextEncoderPathPrefix: String?
     /// Required file paths relative to the external text-encoder directory (H3-Image).
     public var externalTextEncoderFiles: [String]
+    /// Separate HF repository for shared companion files (Anima: `circlestone-labs/Anima-Base-v1.0-Diffusers`).
+    public var companionRepoID: String?
+    /// Revision for the companion repository.
+    public var companionRevision: String?
+    /// Required file paths relative to the companion snapshot directory (Anima: VAE + tokenizers).
+    public var companionFiles: [String]
     /// Allowed quantization precisions (descending, e.g. `[8, 6, 4]`, or `[8, 6]` for Anima).
     public var allowedPrecisions: [Int]
     /// Approximate total download size of the official source weights in bytes.
@@ -146,6 +158,10 @@ public struct ModelEntry: Codable, Equatable, Sendable, Identifiable {
 
     public var requiresExternalTextEncoder: Bool {
         !externalTextEncoderFiles.isEmpty
+    }
+
+    public var requiresCompanion: Bool {
+        !companionFiles.isEmpty
     }
 
     public init(
@@ -161,6 +177,9 @@ public struct ModelEntry: Codable, Equatable, Sendable, Identifiable {
         externalTextEncoderRevision: String? = nil,
         externalTextEncoderPathPrefix: String? = nil,
         externalTextEncoderFiles: [String] = [],
+        companionRepoID: String? = nil,
+        companionRevision: String? = nil,
+        companionFiles: [String] = [],
         allowedPrecisions: [Int] = [8, 6, 4],
         downloadSizeBytes: Int64 = 0,
         licenceName: String = "",
@@ -180,6 +199,9 @@ public struct ModelEntry: Codable, Equatable, Sendable, Identifiable {
         self.externalTextEncoderRevision = externalTextEncoderRevision
         self.externalTextEncoderPathPrefix = externalTextEncoderPathPrefix
         self.externalTextEncoderFiles = externalTextEncoderFiles
+        self.companionRepoID = companionRepoID
+        self.companionRevision = companionRevision
+        self.companionFiles = companionFiles
         self.allowedPrecisions = allowedPrecisions
         self.downloadSizeBytes = downloadSizeBytes
         self.licenceName = licenceName
@@ -208,7 +230,9 @@ public struct GenerationParameters: Codable, Equatable, Sendable {
     public var steps: Int?
     public var sampler: String?
     public var preset: String?
+    public var variant: String?
     public var minArea: Int?
+    public var preview: Bool?
 
     public init(
         requestID: String,
@@ -220,7 +244,9 @@ public struct GenerationParameters: Codable, Equatable, Sendable {
         steps: Int? = nil,
         sampler: String? = nil,
         preset: String? = nil,
-        minArea: Int? = nil
+        variant: String? = nil,
+        minArea: Int? = nil,
+        preview: Bool? = nil
     ) {
         self.requestID = requestID
         self.prompt = prompt
@@ -231,7 +257,9 @@ public struct GenerationParameters: Codable, Equatable, Sendable {
         self.steps = steps
         self.sampler = sampler
         self.preset = preset
+        self.variant = variant
         self.minArea = minArea
+        self.preview = preview
     }
 }
 
@@ -268,7 +296,9 @@ public struct EngineGenerateRequest: Codable, Equatable, Sendable {
     public var steps: Int?
     public var sampler: String?
     public var preset: String?
+    public var variant: String?
     public var minArea: Int?
+    public var preview: Bool?
 
     public func toJSONData() throws -> Data {
         let encoder = JSONEncoder()
@@ -298,6 +328,7 @@ public enum CatalogueRequestError: Error, LocalizedError, Equatable {
     case invalidSteps(Int, min: Int, max: Int)
     case invalidSampler(String, allowed: [String])
     case invalidPreset(String, allowed: [String])
+    case invalidVariant(String, allowed: [String])
     case invalidMinArea(Int, min: Int)
     case unsupportedParameter(parameter: String, family: ModelFamily)
     case serializationFailed
@@ -328,6 +359,8 @@ public enum CatalogueRequestError: Error, LocalizedError, Equatable {
             return "Invalid sampler '\(value)'; allowed: \(allowed.joined(separator: ", "))"
         case .invalidPreset(let value, let allowed):
             return "Invalid preset '\(value)'; allowed: \(allowed.joined(separator: ", "))"
+        case .invalidVariant(let value, let allowed):
+            return "Invalid variant '\(value)'; allowed: \(allowed.joined(separator: ", "))"
         case .invalidMinArea(let value, let minVal):
             return "minArea (\(value)) must be >= \(minVal)"
         case .unsupportedParameter(let param, let family):
@@ -587,22 +620,45 @@ public enum Catalogue {
             qdsModelIDs: ["h3-image"]
         ),
 
-        // ── Planned (Phase 4) ────────────────────────────────────────────
         ModelEntry(
             id: "anima",
             label: "Anima",
-            subtitle: "Circlestone Labs · Cosmos-style DiT · 4-bit unsupported",
+            subtitle: "Circlestone Labs · Aesthetic & Turbo 2B Cosmos DiT · max 1536 px",
             family: .anima,
-            status: .planned,
+            status: .available,
             hfRepoID: "circlestone-labs/Anima",
-            snapshotRevision: nil,
-            requiredFiles: [],
+            snapshotRevision: "6e0b2da2112573380abfb6a1435a60a994b254f2",
+            requiredFiles: [
+                "split_files/diffusion_models/anima-aesthetic-v1.1.safetensors",
+                "split_files/diffusion_models/anima-turbo-v1.0.safetensors",
+                "split_files/text_encoders/qwen_3_06b_base.safetensors",
+            ],
+            companionRepoID: "circlestone-labs/Anima-Base-v1.0-Diffusers",
+            companionRevision: "073c3a9db359c31ad0e8aa268d15775473c2176c",
+            companionFiles: [
+                "vae/config.json",
+                "vae/diffusion_pytorch_model.safetensors",
+                "tokenizer/tokenizer.json",
+                "tokenizer/tokenizer_config.json",
+                "tokenizer/chat_template.jinja",
+                "t5_tokenizer/tokenizer.json",
+                "t5_tokenizer/tokenizer_config.json",
+            ],
             allowedPrecisions: [8, 6],
+            downloadSizeBytes: 9_824_256_407,
+            licenceName: "Anima",
+            licenceURL: "https://huggingface.co/circlestone-labs/Anima",
             capabilities: ModelCapabilities(
                 supportsNegativePrompt: true,
+                supportsGuidance: true,
+                defaultGuidance: 4.5,
+                guidanceMin: 0.0,
+                guidanceMax: 10.0,
                 stepsMin: 1,
                 stepsMax: 100,
                 defaultSteps: 30,
+                variants: ["aesthetic", "turbo"],
+                defaultVariant: "aesthetic",
                 sizeRules: SizeRules(
                     minDimension: 512,
                     maxDimension: 1536,
@@ -611,33 +667,10 @@ public enum Catalogue {
                     defaultHeight: 1024
                 )
             ),
-            qdsModelIDs: ["anima"]
+            qdsModelIDs: ["anima", "anima-turbo"]
         ),
-        ModelEntry(
-            id: "anima-turbo",
-            label: "Anima Turbo",
-            subtitle: "Circlestone Labs · distilled Cosmos-style DiT · 4-bit unsupported",
-            family: .anima,
-            status: .planned,
-            hfRepoID: "circlestone-labs/Anima",
-            snapshotRevision: nil,
-            requiredFiles: [],
-            allowedPrecisions: [8, 6],
-            capabilities: ModelCapabilities(
-                supportsNegativePrompt: true,
-                stepsMin: 1,
-                stepsMax: 50,
-                defaultSteps: 10,
-                sizeRules: SizeRules(
-                    minDimension: 512,
-                    maxDimension: 1536,
-                    multiple: 16,
-                    defaultWidth: 1024,
-                    defaultHeight: 1024
-                )
-            ),
-            qdsModelIDs: ["anima-turbo"]
-        ),
+
+        // ── Planned (Phase 4) ────────────────────────────────────────────
         ModelEntry(
             id: "realesrgan-x4plus",
             label: "Real-ESRGAN ×4",
@@ -836,9 +869,14 @@ public enum Catalogue {
         var stepsOut: Int?
         var samplerOut: String?
         var presetOut: String?
+        var variantOut: String?
         var minAreaOut: Int?
         var negativeOut: String?
         var guidanceOut: Double?
+
+        if parameters.variant != nil && model.family != .anima {
+            throw CatalogueRequestError.unsupportedParameter(parameter: "variant", family: model.family)
+        }
 
         switch model.family {
         case .krea2:
@@ -939,6 +977,41 @@ public enum Catalogue {
             }
             stepsOut = steps
 
+        case .anima:
+            if parameters.sampler != nil {
+                throw CatalogueRequestError.unsupportedParameter(parameter: "sampler", family: .anima)
+            }
+            if parameters.preset != nil {
+                throw CatalogueRequestError.unsupportedParameter(parameter: "preset", family: .anima)
+            }
+            if parameters.minArea != nil {
+                throw CatalogueRequestError.unsupportedParameter(parameter: "minArea", family: .anima)
+            }
+            let variant = parameters.variant ?? model.capabilities.defaultVariant ?? "aesthetic"
+            guard model.capabilities.variants.contains(variant) else {
+                throw CatalogueRequestError.invalidVariant(variant, allowed: model.capabilities.variants)
+            }
+            variantOut = variant
+            let defaultStepsForVariant = (variant == "turbo") ? 10 : 30
+            let defaultGuidanceForVariant = (variant == "turbo") ? 1.0 : 4.5
+            let steps = parameters.steps ?? defaultStepsForVariant
+            if let minS = model.capabilities.stepsMin, let maxS = model.capabilities.stepsMax,
+               steps < minS || steps > maxS {
+                throw CatalogueRequestError.invalidSteps(steps, min: minS, max: maxS)
+            }
+            stepsOut = steps
+            if let g = parameters.guidance {
+                guard g.isFinite && g >= 0 else {
+                    throw CatalogueRequestError.invalidGuidance(g)
+                }
+                guidanceOut = g
+            } else {
+                guidanceOut = defaultGuidanceForVariant
+            }
+            if hasNegative {
+                negativeOut = trimmedNegative
+            }
+
         default:
             throw CatalogueRequestError.modelNotAvailable(id: model.id, status: model.status)
         }
@@ -957,7 +1030,9 @@ public enum Catalogue {
             steps: stepsOut,
             sampler: samplerOut,
             preset: presetOut,
-            minArea: minAreaOut
+            variant: variantOut,
+            minArea: minAreaOut,
+            preview: parameters.preview
         )
     }
 }

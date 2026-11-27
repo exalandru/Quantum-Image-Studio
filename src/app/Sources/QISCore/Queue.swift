@@ -82,6 +82,10 @@ public struct QueueProgress: Equatable, Sendable {
     public var loadingComponent: EngineComponent?
     /// Estimated remaining seconds derived from measured step durations.
     public var etaSeconds: Double?
+    /// Latest live preview JPEG bytes (transient, never saved to the library).
+    public var previewJPEGData: Data?
+    /// 1-based step index corresponding to `previewJPEGData`.
+    public var previewStep: Int
 
     /// 1-based image number (`1...imageCount`).
     public var imageNumber: Int {
@@ -96,7 +100,9 @@ public struct QueueProgress: Equatable, Sendable {
         steps: Int,
         stage: EngineStage?,
         loadingComponent: EngineComponent?,
-        etaSeconds: Double?
+        etaSeconds: Double?,
+        previewJPEGData: Data? = nil,
+        previewStep: Int = 0
     ) {
         self.generationID = generationID
         self.imageIndex = imageIndex
@@ -106,6 +112,8 @@ public struct QueueProgress: Equatable, Sendable {
         self.stage = stage
         self.loadingComponent = loadingComponent
         self.etaSeconds = etaSeconds
+        self.previewJPEGData = previewJPEGData
+        self.previewStep = previewStep
     }
 }
 
@@ -448,7 +456,7 @@ public final class GenerationQueue: @unchecked Sendable {
             targets.append(EngineGenerateImageTarget(seed: UInt64(bitPattern: seed), out: outURL.path))
         }
 
-        // 5. Build single PROTOCOL.md generate request
+        // 5. Build single PROTOCOL.md generate request (with live preview enabled)
         let genParams: GenerationParameters
         switch model.family {
         case .krea2:
@@ -459,7 +467,8 @@ public final class GenerationQueue: @unchecked Sendable {
                 width: runningJob.width,
                 height: runningJob.height,
                 steps: runningJob.steps,
-                sampler: runningJob.params.sampler
+                sampler: runningJob.params.sampler,
+                preview: true
             )
         case .ideogram4:
             genParams = GenerationParameters(
@@ -468,7 +477,8 @@ public final class GenerationQueue: @unchecked Sendable {
                 negativePrompt: runningJob.negativePrompt,
                 width: runningJob.width,
                 height: runningJob.height,
-                preset: runningJob.params.preset
+                preset: runningJob.params.preset,
+                preview: true
             )
         case .h3image:
             genParams = GenerationParameters(
@@ -477,7 +487,8 @@ public final class GenerationQueue: @unchecked Sendable {
                 negativePrompt: runningJob.negativePrompt,
                 width: runningJob.width,
                 height: runningJob.height,
-                minArea: runningJob.params.minArea
+                minArea: runningJob.params.minArea,
+                preview: true
             )
         case .qwen21:
             genParams = GenerationParameters(
@@ -487,7 +498,8 @@ public final class GenerationQueue: @unchecked Sendable {
                 guidance: runningJob.params.guidance,
                 width: runningJob.width,
                 height: runningJob.height,
-                steps: runningJob.steps
+                steps: runningJob.steps,
+                preview: true
             )
         case .flux3:
             genParams = GenerationParameters(
@@ -495,7 +507,20 @@ public final class GenerationQueue: @unchecked Sendable {
                 prompt: runningJob.prompt,
                 width: runningJob.width,
                 height: runningJob.height,
-                steps: runningJob.steps
+                steps: runningJob.steps,
+                preview: true
+            )
+        case .anima:
+            genParams = GenerationParameters(
+                requestID: runningJob.id,
+                prompt: runningJob.prompt,
+                negativePrompt: runningJob.negativePrompt,
+                guidance: runningJob.params.guidance,
+                width: runningJob.width,
+                height: runningJob.height,
+                steps: runningJob.steps,
+                variant: runningJob.params.variant ?? model.capabilities.defaultVariant ?? "aesthetic",
+                preview: true
             )
         default:
             genParams = GenerationParameters(
@@ -503,7 +528,8 @@ public final class GenerationQueue: @unchecked Sendable {
                 prompt: runningJob.prompt,
                 negativePrompt: runningJob.negativePrompt,
                 width: runningJob.width,
-                height: runningJob.height
+                height: runningJob.height,
+                preview: true
             )
         }
 
@@ -585,7 +611,15 @@ public final class GenerationQueue: @unchecked Sendable {
             let updated = tracker.recordStep(image: image, step: step, steps: steps, seconds: seconds)
             updateProgress(updated)
 
+        case .preview(_, let image, let step, let steps, let path):
+            if let jpegData = try? Data(contentsOf: URL(fileURLWithPath: path)) {
+                let updated = tracker.recordPreview(image: image, step: step, steps: steps, jpegData: jpegData)
+                updateProgress(updated)
+            }
+
         case .image(_, let imageIndex, let seed, let outPath, _):
+            let cleared = tracker.clearPreview()
+            updateProgress(cleared)
             let outURL = URL(fileURLWithPath: outPath)
             let filename = outURL.lastPathComponent
             _ = try? store.addImage(
@@ -727,6 +761,25 @@ private final class ProgressTracker: @unchecked Sendable {
             let totalRemainingSteps = remainingInCurrent + remainingImages * max(1, steps)
             state.etaSeconds = Double(totalRemainingSteps) * avg
         }
+        return state
+    }
+
+    func recordPreview(image: Int, step: Int, steps: Int, jpegData: Data) -> QueueProgress {
+        lock.lock()
+        defer { lock.unlock() }
+        state.imageIndex = image
+        state.step = max(state.step, step)
+        state.steps = steps
+        state.previewJPEGData = jpegData
+        state.previewStep = step
+        return state
+    }
+
+    func clearPreview() -> QueueProgress {
+        lock.lock()
+        defer { lock.unlock() }
+        state.previewJPEGData = nil
+        state.previewStep = 0
         return state
     }
 }

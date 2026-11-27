@@ -314,9 +314,28 @@ private struct GenerationSettingsPopover: View {
             settingRow("Aspect") {
                 SegmentedPill(
                     options: AppModel.aspectOptions,
-                    label: { $0 },
+                    label: { app.displayAspectLabel($0) },
                     selection: $app.aspect,
                     compact: true
+                )
+            }
+
+            if app.aspect == "Auto" {
+                settingRow("") {
+                    Text("Auto keeps \(model.label)'s default size")
+                        .font(Theme.fontXS())
+                        .foregroundStyle(Theme.warn)
+                }
+            }
+
+            // Orientation (disabled for Auto and 1:1)
+            settingRow("Orientation") {
+                SegmentedPill(
+                    options: ComposerOrientation.allCases,
+                    label: { $0.label },
+                    selection: $app.orientation,
+                    compact: true,
+                    disabled: !app.isOrientationEnabled
                 )
             }
 
@@ -333,7 +352,8 @@ private struct GenerationSettingsPopover: View {
                 }
             }
 
-            if resolved.capped, let maxD = model.capabilities.sizeRules.maxDimension {
+            if (resolved.capped || model.family == .anima),
+               let maxD = model.capabilities.sizeRules.maxDimension {
                 settingRow("") {
                     Text("\(model.label) is capped at \(maxD) px per side")
                         .font(Theme.fontXS())
@@ -384,6 +404,21 @@ private struct GenerationSettingsPopover: View {
                         options: model.capabilities.presets,
                         label: { app.presetDisplayName($0) },
                         selection: $app.preset,
+                        compact: true
+                    )
+                }
+            }
+
+            // Anima variant (Aesthetic / Turbo)
+            if !model.capabilities.variants.isEmpty {
+                settingRow("Variant") {
+                    SegmentedPill(
+                        options: model.capabilities.variants,
+                        label: { app.variantDisplayName($0) },
+                        selection: Binding(
+                            get: { app.animaVariant },
+                            set: { app.setAnimaVariant($0) }
+                        ),
                         compact: true
                     )
                 }

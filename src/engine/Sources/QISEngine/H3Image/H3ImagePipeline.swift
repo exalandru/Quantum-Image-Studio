@@ -169,6 +169,7 @@ public final class H3ImagePipeline {
         minGenerationArea: Int = H3ImageConstants.defaultMinGenerationArea,
         seeds: [UInt64],
         progress: ((Int, Int, MLXArray) -> Void)? = nil,
+        onPreview: ((_ imageIndex: Int, _ step: Int, _ steps: Int, _ unpackedX0: MLXArray) -> Void)? = nil,
         shouldCancel: (() -> Bool)? = nil,
         onEvent: ((QISPipelineEvent) -> Void)? = nil,
         onImage: (_ imageIndex: Int, _ seed: UInt64, _ decoded: MLXArray, _ imageU8: MLXArray, _ seconds: Double) throws -> Void
@@ -299,11 +300,21 @@ public final class H3ImagePipeline {
                             textIndices: layout.textIndices,
                             pddStepIndex: stepIdx
                         )
-                        latents = scheduler.step(modelOutput: velocity, stepIndex: stepIdx, sample: latents)
+                        let prevLatents = latents
+                        latents = scheduler.step(modelOutput: velocity, stepIndex: stepIdx, sample: prevLatents)
                         eval(latents)
                         let stepDt = CFAbsoluteTimeGetCurrent() - s0
                         stepSeconds.append(stepDt)
                         onEvent?(.step(image: imageIndex, step: stepIdx + 1, steps: scheduler.numSteps, seconds: stepDt))
+                        if let onPreview {
+                            let x0 = prevLatents.asType(.float32) + MLXArray(scheduler.sigmas[stepIdx], dtype: .float32) * velocity.asType(.float32)
+                            let unpackedX0 = H3ImageLayout.unpatchifyLatents(
+                                x0,
+                                latentHeight: layout.latentHeight,
+                                latentWidth: layout.latentWidth
+                            )
+                            onPreview(imageIndex, stepIdx + 1, scheduler.numSteps, unpackedX0)
+                        }
                         progress?(imageIndex, stepIdx, latents)
                     }
                     let denoiseSeconds = CFAbsoluteTimeGetCurrent() - denoiseStart

@@ -71,6 +71,7 @@ public final class AnimaPipeline {
         guidance: Float? = nil,
         seeds: [UInt64],
         progress: ((Int, Int, MLXArray) -> Void)? = nil,
+        onPreview: ((_ imageIndex: Int, _ step: Int, _ steps: Int, _ unpackedX0: MLXArray) -> Void)? = nil,
         shouldCancel: (() -> Bool)? = nil,
         onEvent: ((QISPipelineEvent) -> Void)? = nil,
         onImage: (_ imageIndex: Int, _ seed: UInt64, _ decoded: MLXArray, _ seconds: Double) throws -> Void
@@ -207,12 +208,17 @@ public final class AnimaPipeline {
                     noise = uncond + resolvedGuidance * (noise - uncond)
                 }
 
-                latents = scheduler.step(noise: noise, timestepIndex: i, latents: latents)
+                let prevLatents = latents
+                latents = scheduler.step(noise: noise, timestepIndex: i, latents: prevLatents)
                 eval(latents)
 
                 let stepDt = CFAbsoluteTimeGetCurrent() - stepStart
                 stepSeconds.append(stepDt)
                 onEvent?(.step(image: imageIndex, step: i + 1, steps: resolvedSteps, seconds: stepDt))
+                if let onPreview {
+                    let x0 = prevLatents - sigma * noise
+                    onPreview(imageIndex, i + 1, resolvedSteps, x0)
+                }
                 progress?(imageIndex, i, latents)
             }
 

@@ -202,6 +202,9 @@ private struct FeedEntryCard: View {
                     ForEach(uniqueModels) { m in
                         Tag(text: m.label, dotColor: Theme.modelColor(for: m.family))
                     }
+                    if let variant = root.params.variant {
+                        Tag(text: app.variantDisplayName(variant))
+                    }
                     Tag(text: "\(root.width)×\(root.height)", mono: true)
                     if root.steps > 0 {
                         Tag(text: "\(root.steps) steps", mono: true)
@@ -426,10 +429,23 @@ struct RunningSlotView: View {
         ZStack {
             RoundedRectangle(cornerRadius: Theme.radius)
                 .fill(Theme.sunken)
-                .overlay(
-                    RoundedRectangle(cornerRadius: Theme.radius)
-                        .stroke(Theme.line, lineWidth: 1)
-                )
+
+            if let data = progress?.previewJPEGData, let nsImg = NSImage(data: data) {
+                let stepVal = progress?.step ?? 0
+                let totalVal = progress?.steps ?? 0
+                let blur = PreviewBlur.previewBlurPx(step: stepVal, total: totalVal)
+                let scale = PreviewBlur.previewScale(blurPx: blur)
+                Image(nsImage: nsImg)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: width, height: height)
+                    .scaleEffect(scale)
+                    .blur(radius: blur)
+                    .clipped()
+            }
+
+            RoundedRectangle(cornerRadius: Theme.radius)
+                .stroke(Theme.line, lineWidth: 1)
 
             VStack(alignment: .leading) {
                 // Top-left status pill (S height = 28)
@@ -468,6 +484,7 @@ struct RunningSlotView: View {
             .padding(Theme.s2)
         }
         .frame(width: width, height: height)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.radius))
     }
 
     @ViewBuilder

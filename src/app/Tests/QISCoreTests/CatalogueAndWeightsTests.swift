@@ -47,13 +47,13 @@ final class CatalogueAndWeightsTests: XCTestCase {
         let availableIDs = Catalogue.models.filter { $0.status == .available }.map(\.id)
         XCTAssertEqual(
             Set(availableIDs),
-            ["krea-2-turbo", "qwen-image-2.1", "flux-3-image-klein", "ideogram-4", "h3-image"]
+            ["krea-2-turbo", "qwen-image-2.1", "flux-3-image-klein", "ideogram-4", "h3-image", "anima"]
         )
 
         let plannedIDs = Catalogue.models.filter { $0.status == .planned }.map(\.id)
         XCTAssertEqual(
             Set(plannedIDs),
-            ["anima", "anima-turbo", "realesrgan-x4plus", "realesrgan-x4plus-anime"]
+            ["realesrgan-x4plus", "realesrgan-x4plus-anime"]
         )
 
         let retiredIDs = Catalogue.models.filter { $0.status == .retired }.map(\.id)
@@ -64,7 +64,8 @@ final class CatalogueAndWeightsTests: XCTestCase {
         XCTAssertEqual(Catalogue.model(id: "qwen-image-2.1")?.allowedPrecisions, [8, 6, 4])
         XCTAssertEqual(Catalogue.model(id: "flux-3-image-klein")?.allowedPrecisions, [8, 6, 4])
         XCTAssertEqual(Catalogue.model(id: "anima")?.allowedPrecisions, [8, 6])
-        XCTAssertEqual(Catalogue.model(id: "anima-turbo")?.allowedPrecisions, [8, 6])
+        XCTAssertNil(Catalogue.model(id: "anima-turbo"))
+        XCTAssertEqual(Catalogue.model(forQDSModelID: "anima-turbo")?.id, "anima")
 
         // QDS id mapping & fallback for unknown retired models
         XCTAssertEqual(Catalogue.model(forQDSModelID: "krea-2-turbo")?.id, "krea-2-turbo")
@@ -203,7 +204,7 @@ final class CatalogueAndWeightsTests: XCTestCase {
     }
 
     func testBuildGenerateRequestRejectsPlannedAndRetiredModels() throws {
-        let planned = try XCTUnwrap(Catalogue.model(id: "anima"))
+        let planned = try XCTUnwrap(Catalogue.model(id: "realesrgan-x4plus"))
         let retired = try XCTUnwrap(Catalogue.model(id: "sd35-large"))
         let weights = ResolvedWeightPaths(converted: URL(fileURLWithPath: "/models/x/q8"))
         let params = GenerationParameters(requestID: "r", prompt: "p", width: 1024, height: 1024)
@@ -212,7 +213,7 @@ final class CatalogueAndWeightsTests: XCTestCase {
         XCTAssertThrowsError(
             try Catalogue.buildGenerateRequest(model: planned, parameters: params, weights: weights, images: target)
         ) { err in
-            XCTAssertEqual(err as? CatalogueRequestError, .modelNotAvailable(id: "anima", status: .planned))
+            XCTAssertEqual(err as? CatalogueRequestError, .modelNotAvailable(id: "realesrgan-x4plus", status: .planned))
         }
 
         XCTAssertThrowsError(

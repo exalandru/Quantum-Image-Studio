@@ -158,6 +158,7 @@ public final class Krea2Pipeline {
         seeds: [UInt64],
         scheduler: Krea2SchedulerKind = .erSDE,
         progress: ((Int, Int, MLXArray) -> Void)? = nil,
+        onPreview: ((_ imageIndex: Int, _ step: Int, _ steps: Int, _ unpackedX0: MLXArray) -> Void)? = nil,
         shouldCancel: (() -> Bool)? = nil,
         onEvent: ((QISPipelineEvent) -> Void)? = nil,
         onImage: (_ imageIndex: Int, _ seed: UInt64, _ decoded: MLXArray, _ seconds: Double) throws -> Void
@@ -274,6 +275,7 @@ public final class Krea2Pipeline {
                 let stepDt = CFAbsoluteTimeGetCurrent() - stepStart
                 stepSeconds.append(stepDt)
                 onEvent?(.step(image: imageIndex, step: i + 1, steps: steps, seconds: stepDt))
+                onPreview?(imageIndex, i + 1, steps, denoised)
                 progress?(imageIndex, i, latents)
             }
             let denoiseSeconds = CFAbsoluteTimeGetCurrent() - denoiseStart

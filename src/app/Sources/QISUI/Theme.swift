@@ -383,6 +383,7 @@ struct SegmentedPill<T: Hashable>: View {
     let label: (T) -> String
     @Binding var selection: T
     var compact: Bool = false
+    var disabled: Bool = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -403,12 +404,14 @@ struct SegmentedPill<T: Hashable>: View {
                         )
                 }
                 .buttonStyle(.plain)
+                .disabled(disabled)
             }
         }
         .padding(2)
         .frame(height: Theme.controlH)
         .background(RoundedRectangle(cornerRadius: Theme.radius).fill(Theme.sunken))
         .overlay(RoundedRectangle(cornerRadius: Theme.radius).stroke(Theme.line, lineWidth: 1))
+        .opacity(disabled ? 0.4 : 1.0)
         .fixedSize()
     }
 }
