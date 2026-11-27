@@ -1,0 +1,1419 @@
+import Foundation
+import SQLite3
+
+private let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
+public enum GenerationStatus: String, Codable, Equatable, Sendable, CaseIterable {
+    case queued
+    case running
+    case completed
+    case failed
+    case cancelled
+
+    public var isActive: Bool {
+        self == .queued || self == .running
+    }
+
+    public var isTerminal: Bool {
+        !isActive
+    }
+
+    /// Strict lifecycle transitions: `queued -> running -> completed|failed|cancelled`.
+    public func canTransition(to next: GenerationStatus) -> Bool {
+        switch (self, next) {
+        case (.queued, .running):
+            return true
+        case (.running, .completed), (.running, .failed), (.running, .cancelled):
+            return true
+        default:
+            return false
+        }
+    }
+}
+
+public struct GenerationParams: Codable, Equatable, Sendable {
+    public var sampler: String?
+    public var preset: String?
+    public var minArea: Int?
+    public var imageStrength: Double?
+    public var stepsFromPreset: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case sampler
+        case preset
+        case minArea = "min_area"
+        case imageStrength = "image_strength"
+        case stepsFromPreset = "steps_from_preset"
+    }
+
+    public init(
+        sampler: String? = nil,
+        preset: String? = nil,
+        minArea: Int? = nil,
+        imageStrength: Double? = nil,
+        stepsFromPreset: Bool? = nil
+    ) {
+        self.sampler = sampler
+        self.preset = preset
+        self.minArea = minArea
+        self.imageStrength = imageStrength
+        self.stepsFromPreset = stepsFromPreset
+    }
+}
+
+public struct Project: Codable, Equatable, Sendable, Identifiable {
+    public var id: String
+    public var title: String?
+    public var createdAt: Double
+    public var updatedAt: Double
+
+    public init(id: String, title: String?, createdAt: Double, updatedAt: Double) {
+        self.id = id
+        self.title = title
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+}
+
+public struct ProjectSummary: Codable, Equatable, Sendable, Identifiable {
+    public var id: String { project.id }
+    public var project: Project
+    public var coverImage: String?
+    public var generationCount: Int
+    public var imageCount: Int
+    public var isGenerating: Bool
+
+    public init(
+        project: Project,
+        coverImage: String?,
+        generationCount: Int,
+        imageCount: Int,
+        isGenerating: Bool
+    ) {
+        self.project = project
+        self.coverImage = coverImage
+        self.generationCount = generationCount
+        self.imageCount = imageCount
+        self.isGenerating = isGenerating
+    }
+}
+
+public struct StoredImage: Codable, Equatable, Sendable {
+    public var generationID: String
+    public var position: Int
+    public var filename: String
+    public var seed: Int64
+    public var width: Int?
+    public var height: Int?
+
+    public init(
+        generationID: String,
+        position: Int,
+        filename: String,
+        seed: Int64,
+        width: Int? = nil,
+        height: Int? = nil
+    ) {
+        self.generationID = generationID
+        self.position = position
+        self.filename = filename
+        self.seed = seed
+        self.width = width
+        self.height = height
+    }
+}
+
+public struct Generation: Codable, Equatable, Sendable, Identifiable {
+    public var id: String
+    public var projectID: String
+    public var groupID: String
+    public var prompt: String
+    public var negativePrompt: String?
+    public var rewrittenPrompt: String?
+    public var rewriteError: String?
+    public var modelID: String
+    public var kind: String
+    public var n: Int
+    public var width: Int
+    public var height: Int
+    public var steps: Int
+    public var params: GenerationParams
+    public var seeds: [Int64]
+    public var contextImage: String?
+    public var status: GenerationStatus
+    public var error: String?
+    public var createdAt: Double
+    public var startedAt: Double?
+    public var finishedAt: Double?
+    public var images: [StoredImage]
+
+    public init(
+        id: String,
+        projectID: String,
+        groupID: String,
+        prompt: String,
+        negativePrompt: String? = nil,
+        rewrittenPrompt: String? = nil,
+        rewriteError: String? = nil,
+        modelID: String,
+        kind: String,
+        n: Int,
+        width: Int,
+        height: Int,
+        steps: Int,
+        params: GenerationParams = GenerationParams(),
+        seeds: [Int64],
+        contextImage: String? = nil,
+        status: GenerationStatus = .queued,
+        error: String? = nil,
+        createdAt: Double,
+        startedAt: Double? = nil,
+        finishedAt: Double? = nil,
+        images: [StoredImage] = []
+    ) {
+        self.id = id
+        self.projectID = projectID
+        self.groupID = groupID
+        self.prompt = prompt
+        self.negativePrompt = negativePrompt
+        self.rewrittenPrompt = rewrittenPrompt
+        self.rewriteError = rewriteError
+        self.modelID = modelID
+        self.kind = kind
+        self.n = n
+        self.width = width
+        self.height = height
+        self.steps = steps
+        self.params = params
+        self.seeds = seeds
+        self.contextImage = contextImage
+        self.status = status
+        self.error = error
+        self.createdAt = createdAt
+        self.startedAt = startedAt
+        self.finishedAt = finishedAt
+        self.images = images
+    }
+}
+
+public struct GenerationGroup: Codable, Equatable, Sendable, Identifiable {
+    public var id: String { groupID }
+    public var groupID: String
+    public var generations: [Generation]
+
+    public init(groupID: String, generations: [Generation]) {
+        self.groupID = groupID
+        self.generations = generations
+    }
+}
+
+public struct ImportRecord: Codable, Equatable, Sendable, Identifiable {
+    public var id: Int64
+    public var source: String
+    public var importedAt: Double
+    public var countsJSON: String
+
+    public init(id: Int64, source: String, importedAt: Double, countsJSON: String) {
+        self.id = id
+        self.source = source
+        self.importedAt = importedAt
+        self.countsJSON = countsJSON
+    }
+}
+
+public enum StoreError: Error, LocalizedError, Equatable {
+    case sqlite(code: Int32, message: String)
+    case projectNotFound(String)
+    case generationNotFound(String)
+    case groupNotInProject(groupID: String, projectID: String)
+    case invalidStatusTransition(from: GenerationStatus, to: GenerationStatus)
+    case corruptedData(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .sqlite(let code, let message):
+            return "SQLite error (\(code)): \(message)"
+        case .projectNotFound(let id):
+            return "Project not found: \(id)"
+        case .generationNotFound(let id):
+            return "Generation not found: \(id)"
+        case .groupNotInProject(let groupID, let projectID):
+            return "Group '\(groupID)' does not belong to project '\(projectID)'"
+        case .invalidStatusTransition(let from, let to):
+            return "Forbidden generation status transition: \(from.rawValue) -> \(to.rawValue)"
+        case .corruptedData(let msg):
+            return "Corrupted store data: \(msg)"
+        }
+    }
+}
+
+/// Durable SQLite store for Quantum Image Studio (WAL, foreign keys on, schema-versioned migrations).
+public final class Store: @unchecked Sendable {
+    public static let titleLimit = 80
+    public static let interruptedErrorMessage = "Interrupted when the app quit"
+
+    public struct Migration: Sendable {
+        public let version: Int32
+        public let sql: String
+    }
+
+    public static let migrations: [Migration] = [
+        Migration(
+            version: 1,
+            sql: """
+            CREATE TABLE IF NOT EXISTS projects (
+                id TEXT PRIMARY KEY,
+                title TEXT,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS generations (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                group_id TEXT NOT NULL,
+                prompt TEXT NOT NULL,
+                negative_prompt TEXT,
+                rewritten_prompt TEXT,
+                rewrite_error TEXT,
+                model_id TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                n INTEGER NOT NULL,
+                width INTEGER NOT NULL,
+                height INTEGER NOT NULL,
+                steps INTEGER NOT NULL,
+                params TEXT NOT NULL,
+                seeds TEXT NOT NULL,
+                context_image TEXT,
+                status TEXT NOT NULL CHECK (status IN ('queued','running','completed','failed','cancelled')),
+                error TEXT,
+                created_at REAL NOT NULL,
+                started_at REAL,
+                finished_at REAL
+            );
+
+            CREATE INDEX IF NOT EXISTS generations_by_project
+                ON generations (project_id, created_at);
+            CREATE INDEX IF NOT EXISTS generations_by_group
+                ON generations (group_id, created_at);
+
+            CREATE TABLE IF NOT EXISTS images (
+                generation_id TEXT NOT NULL REFERENCES generations(id) ON DELETE CASCADE,
+                position INTEGER NOT NULL,
+                filename TEXT NOT NULL,
+                seed INTEGER NOT NULL,
+                width INTEGER,
+                height INTEGER,
+                PRIMARY KEY (generation_id, position)
+            );
+
+            CREATE INDEX IF NOT EXISTS images_by_filename
+                ON images (filename);
+
+            CREATE TABLE IF NOT EXISTS imports (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                source TEXT NOT NULL,
+                imported_at REAL NOT NULL,
+                counts TEXT NOT NULL
+            );
+            """
+        ),
+    ]
+
+    public static var latestSchemaVersion: Int32 {
+        migrations.last?.version ?? 0
+    }
+
+    public let paths: Paths
+    private let lock = NSLock()
+    private var db: OpaquePointer?
+
+    public init(paths: Paths) throws {
+        self.paths = paths
+        try paths.ensureDirectories()
+
+        var handle: OpaquePointer?
+        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
+        let rc = sqlite3_open_v2(paths.databaseURL.path, &handle, flags, nil)
+        guard rc == SQLITE_OK, let handle else {
+            let msg = handle.flatMap { String(cString: sqlite3_errmsg($0)) } ?? "sqlite3_open_v2 failed"
+            if let handle { sqlite3_close(handle) }
+            throw StoreError.sqlite(code: rc, message: msg)
+        }
+        self.db = handle
+
+        do {
+            try exec("PRAGMA foreign_keys = ON;")
+            try exec("PRAGMA journal_mode = WAL;")
+            try exec("PRAGMA busy_timeout = 5000;")
+            try runMigrations()
+        } catch {
+            sqlite3_close(handle)
+            self.db = nil
+            throw error
+        }
+    }
+
+    deinit {
+        if let db {
+            sqlite3_close(db)
+        }
+    }
+
+    public func close() {
+        lock.lock()
+        defer { lock.unlock() }
+        if let handle = db {
+            sqlite3_close(handle)
+            db = nil
+        }
+    }
+
+    public func schemaVersion() throws -> Int32 {
+        try withLock {
+            try readUserVersion()
+        }
+    }
+
+    public func journalMode() throws -> String {
+        try withLock {
+            let stmt = try prepare("PRAGMA journal_mode;")
+            defer { sqlite3_finalize(stmt) }
+            guard sqlite3_step(stmt) == SQLITE_ROW, let cStr = sqlite3_column_text(stmt, 0) else {
+                return ""
+            }
+            return String(cString: cStr)
+        }
+    }
+
+    // MARK: - Projects CRUD
+
+    @discardableResult
+    public func createProject(
+        id: String? = nil,
+        title: String? = nil,
+        createdAt: Double? = nil,
+        updatedAt: Double? = nil
+    ) throws -> Project {
+        let now = Date().timeIntervalSince1970
+        let pid = id ?? Self.makeID()
+        let cleaned = Self.cleanTitle(title)
+        let cAt = createdAt ?? now
+        let uAt = updatedAt ?? cAt
+
+        return try withLock {
+            try inTransaction {
+                let stmt = try prepare(
+                    "INSERT INTO projects (id, title, created_at, updated_at) VALUES (?, ?, ?, ?);"
+                )
+                defer { sqlite3_finalize(stmt) }
+                bindText(stmt, 1, pid)
+                bindOptionalText(stmt, 2, cleaned)
+                sqlite3_bind_double(stmt, 3, cAt)
+                sqlite3_bind_double(stmt, 4, uAt)
+                try stepDone(stmt)
+            }
+            return Project(id: pid, title: cleaned, createdAt: cAt, updatedAt: uAt)
+        }
+    }
+
+    public func getProject(id: String) throws -> Project? {
+        try withLock {
+            try fetchProject(id: id)
+        }
+    }
+
+    @discardableResult
+    public func renameProject(id: String, title: String?, now: Double = Date().timeIntervalSince1970) throws -> Project? {
+        let cleaned = Self.cleanTitle(title)
+        return try withLock {
+            try inTransaction {
+                let stmt = try prepare("UPDATE projects SET title = ?, updated_at = ? WHERE id = ?;")
+                defer { sqlite3_finalize(stmt) }
+                bindOptionalText(stmt, 1, cleaned)
+                sqlite3_bind_double(stmt, 2, now)
+                bindText(stmt, 3, id)
+                try stepDone(stmt)
+                if sqlite3_changes(db) == 0 {
+                    return nil
+                }
+                return try fetchProject(id: id)
+            }
+        }
+    }
+
+    public func listProjects() throws -> [ProjectSummary] {
+        try withLock {
+            let sql = """
+            SELECT
+                p.id,
+                p.title,
+                p.created_at,
+                p.updated_at,
+                (
+                    SELECT i.filename
+                    FROM images i
+                    JOIN generations g ON g.id = i.generation_id
+                    WHERE g.project_id = p.id
+                    ORDER BY g.created_at DESC, g.rowid DESC, i.position DESC
+                    LIMIT 1
+                ) AS cover_image,
+                (SELECT COUNT(*) FROM generations g WHERE g.project_id = p.id) AS gen_count,
+                (
+                    SELECT COUNT(*)
+                    FROM images i
+                    JOIN generations g ON g.id = i.generation_id
+                    WHERE g.project_id = p.id
+                ) AS img_count,
+                EXISTS (
+                    SELECT 1 FROM generations g
+                    WHERE g.project_id = p.id AND g.status IN ('queued', 'running')
+                ) AS is_generating
+            FROM projects p
+            ORDER BY p.updated_at DESC, p.rowid DESC;
+            """
+            let stmt = try prepare(sql)
+            defer { sqlite3_finalize(stmt) }
+
+            var results: [ProjectSummary] = []
+            while true {
+                let rc = sqlite3_step(stmt)
+                if rc == SQLITE_DONE { break }
+                guard rc == SQLITE_ROW else { throw lastError(rc) }
+                let project = Project(
+                    id: columnText(stmt, 0),
+                    title: columnOptionalText(stmt, 1),
+                    createdAt: sqlite3_column_double(stmt, 2),
+                    updatedAt: sqlite3_column_double(stmt, 3)
+                )
+                results.append(
+                    ProjectSummary(
+                        project: project,
+                        coverImage: columnOptionalText(stmt, 4),
+                        generationCount: Int(sqlite3_column_int64(stmt, 5)),
+                        imageCount: Int(sqlite3_column_int64(stmt, 6)),
+                        isGenerating: sqlite3_column_int64(stmt, 7) != 0
+                    )
+                )
+            }
+            return results
+        }
+    }
+
+    /// Deletes a project, cascades generations and images, and removes their files in `images/` and `thumbnails/`.
+    /// Returns `true` iff a project row was deleted.
+    @discardableResult
+    public func deleteProject(id: String) throws -> Bool {
+        let (deleted, filesToUnlink): (Bool, [String]) = try withLock {
+            try inTransaction {
+                guard try fetchProject(id: id) != nil else { return (false, []) }
+                let candidates = try filenamesForProject(id: id)
+                let stmt = try prepare("DELETE FROM projects WHERE id = ?;")
+                defer { sqlite3_finalize(stmt) }
+                bindText(stmt, 1, id)
+                try stepDone(stmt)
+                let unreferenced = try filterUnreferenced(candidates)
+                return (true, unreferenced)
+            }
+        }
+        if deleted {
+            unlinkFiles(filesToUnlink)
+        }
+        return deleted
+    }
+
+    // MARK: - Generations
+
+    @discardableResult
+    public func appendGeneration(
+        id: String? = nil,
+        projectID: String,
+        groupID: String? = nil,
+        prompt: String,
+        negativePrompt: String? = nil,
+        rewrittenPrompt: String? = nil,
+        rewriteError: String? = nil,
+        modelID: String,
+        kind: String = "txt2img",
+        n: Int = 1,
+        width: Int,
+        height: Int,
+        steps: Int,
+        params: GenerationParams = GenerationParams(),
+        seeds: [Int64],
+        contextImage: String? = nil,
+        createdAt: Double = Date().timeIntervalSince1970
+    ) throws -> Generation {
+        let genID = id ?? Self.makeID()
+        let resolvedGroupID = groupID ?? genID
+        let paramsJSON = try encodeJSON(params)
+        let seedsJSON = try encodeJSON(seeds)
+
+        return try withLock {
+            try inTransaction {
+                guard let project = try fetchProject(id: projectID) else {
+                    throw StoreError.projectNotFound(projectID)
+                }
+                if let explicitGroup = groupID {
+                    let checkStmt = try prepare(
+                        "SELECT 1 FROM generations WHERE project_id = ? AND group_id = ? LIMIT 1;"
+                    )
+                    defer { sqlite3_finalize(checkStmt) }
+                    bindText(checkStmt, 1, projectID)
+                    bindText(checkStmt, 2, explicitGroup)
+                    if sqlite3_step(checkStmt) != SQLITE_ROW {
+                        throw StoreError.groupNotInProject(groupID: explicitGroup, projectID: projectID)
+                    }
+                }
+
+                let stmt = try prepare(
+                    """
+                    INSERT INTO generations (
+                        id, project_id, group_id, prompt, negative_prompt,
+                        rewritten_prompt, rewrite_error, model_id, kind, n,
+                        width, height, steps, params, seeds, context_image,
+                        status, error, created_at, started_at, finished_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', NULL, ?, NULL, NULL);
+                    """
+                )
+                defer { sqlite3_finalize(stmt) }
+                bindText(stmt, 1, genID)
+                bindText(stmt, 2, projectID)
+                bindText(stmt, 3, resolvedGroupID)
+                bindText(stmt, 4, prompt)
+                bindOptionalText(stmt, 5, negativePrompt)
+                bindOptionalText(stmt, 6, rewrittenPrompt)
+                bindOptionalText(stmt, 7, rewriteError)
+                bindText(stmt, 8, modelID)
+                bindText(stmt, 9, kind)
+                sqlite3_bind_int64(stmt, 10, Int64(n))
+                sqlite3_bind_int64(stmt, 11, Int64(width))
+                sqlite3_bind_int64(stmt, 12, Int64(height))
+                sqlite3_bind_int64(stmt, 13, Int64(steps))
+                bindText(stmt, 14, paramsJSON)
+                bindText(stmt, 15, seedsJSON)
+                bindOptionalText(stmt, 16, contextImage)
+                sqlite3_bind_double(stmt, 17, createdAt)
+                try stepDone(stmt)
+
+                if project.title == nil {
+                    let autoTitle = Self.cleanTitle(prompt)
+                    let upd = try prepare("UPDATE projects SET title = ?, updated_at = ? WHERE id = ?;")
+                    defer { sqlite3_finalize(upd) }
+                    bindOptionalText(upd, 1, autoTitle)
+                    sqlite3_bind_double(upd, 2, createdAt)
+                    bindText(upd, 3, projectID)
+                    try stepDone(upd)
+                } else {
+                    let upd = try prepare("UPDATE projects SET updated_at = ? WHERE id = ?;")
+                    defer { sqlite3_finalize(upd) }
+                    sqlite3_bind_double(upd, 1, createdAt)
+                    bindText(upd, 2, projectID)
+                    try stepDone(upd)
+                }
+
+                guard let inserted = try fetchGeneration(id: genID) else {
+                    throw StoreError.generationNotFound(genID)
+                }
+                return inserted
+            }
+        }
+    }
+
+    public func getGeneration(id: String) throws -> Generation? {
+        try withLock {
+            try fetchGeneration(id: id)
+        }
+    }
+
+    /// Strict status transition: `queued -> running -> completed|failed|cancelled` only.
+    /// Any other transition throws `StoreError.invalidStatusTransition`.
+    @discardableResult
+    public func transitionGeneration(
+        id: String,
+        to nextStatus: GenerationStatus,
+        error: String? = nil,
+        now: Double = Date().timeIntervalSince1970
+    ) throws -> Generation {
+        try withLock {
+            try inTransaction {
+                guard let current = try fetchGeneration(id: id) else {
+                    throw StoreError.generationNotFound(id)
+                }
+                guard current.status.canTransition(to: nextStatus) else {
+                    throw StoreError.invalidStatusTransition(from: current.status, to: nextStatus)
+                }
+
+                switch nextStatus {
+                case .running:
+                    let stmt = try prepare(
+                        "UPDATE generations SET status = 'running', started_at = ? WHERE id = ?;"
+                    )
+                    defer { sqlite3_finalize(stmt) }
+                    sqlite3_bind_double(stmt, 1, now)
+                    bindText(stmt, 2, id)
+                    try stepDone(stmt)
+
+                case .completed, .failed, .cancelled:
+                    let stmt = try prepare(
+                        "UPDATE generations SET status = ?, error = ?, finished_at = ? WHERE id = ?;"
+                    )
+                    defer { sqlite3_finalize(stmt) }
+                    bindText(stmt, 1, nextStatus.rawValue)
+                    bindOptionalText(stmt, 2, error)
+                    sqlite3_bind_double(stmt, 3, now)
+                    bindText(stmt, 4, id)
+                    try stepDone(stmt)
+
+                    let updProj = try prepare("UPDATE projects SET updated_at = ? WHERE id = ?;")
+                    defer { sqlite3_finalize(updProj) }
+                    sqlite3_bind_double(updProj, 1, now)
+                    bindText(updProj, 2, current.projectID)
+                    try stepDone(updProj)
+
+                case .queued:
+                    throw StoreError.invalidStatusTransition(from: current.status, to: nextStatus)
+                }
+
+                guard let updated = try fetchGeneration(id: id) else {
+                    throw StoreError.generationNotFound(id)
+                }
+                return updated
+            }
+        }
+    }
+
+    /// Marks every `queued` or `running` generation as `failed` with `"Interrupted when the app quit"`.
+    @discardableResult
+    public func markInterrupted(now: Double = Date().timeIntervalSince1970) throws -> Int {
+        try withLock {
+            try inTransaction {
+                let stmt = try prepare(
+                    """
+                    UPDATE generations
+                    SET status = 'failed', error = ?, finished_at = ?
+                    WHERE status IN ('queued', 'running');
+                    """
+                )
+                defer { sqlite3_finalize(stmt) }
+                bindText(stmt, 1, Self.interruptedErrorMessage)
+                sqlite3_bind_double(stmt, 2, now)
+                try stepDone(stmt)
+                return Int(sqlite3_changes(db))
+            }
+        }
+    }
+
+    /// Lists generations of a project grouped by `group_id` in creation order.
+    public func listGenerationGroups(projectID: String) throws -> [GenerationGroup] {
+        try withLock {
+            let stmt = try prepare(
+                """
+                SELECT
+                    id, project_id, group_id, prompt, negative_prompt,
+                    rewritten_prompt, rewrite_error, model_id, kind, n,
+                    width, height, steps, params, seeds, context_image,
+                    status, error, created_at, started_at, finished_at
+                FROM generations
+                WHERE project_id = ?
+                ORDER BY created_at ASC, rowid ASC;
+                """
+            )
+            defer { sqlite3_finalize(stmt) }
+            bindText(stmt, 1, projectID)
+
+            var generations: [Generation] = []
+            while true {
+                let rc = sqlite3_step(stmt)
+                if rc == SQLITE_DONE { break }
+                guard rc == SQLITE_ROW else { throw lastError(rc) }
+                generations.append(try decodeGenerationRow(stmt))
+            }
+
+            let imagesByGen = try fetchImages(forGenerationIDs: generations.map(\.id))
+            var groupOrder: [String] = []
+            var grouped: [String: [Generation]] = [:]
+
+            for var gen in generations {
+                gen.images = imagesByGen[gen.id] ?? []
+                if grouped[gen.groupID] == nil {
+                    groupOrder.append(gen.groupID)
+                    grouped[gen.groupID] = [gen]
+                } else {
+                    grouped[gen.groupID]?.append(gen)
+                }
+            }
+
+            return groupOrder.map { gid in
+                GenerationGroup(groupID: gid, generations: grouped[gid] ?? [])
+            }
+        }
+    }
+
+    /// Deletes a generation, cascades its images, and removes their files in `images/` and `thumbnails/`.
+    @discardableResult
+    public func deleteGeneration(id: String, now: Double = Date().timeIntervalSince1970) throws -> Bool {
+        let (deleted, filesToUnlink): (Bool, [String]) = try withLock {
+            try inTransaction {
+                guard let gen = try fetchGeneration(id: id) else { return (false, []) }
+                var candidates = gen.images.map(\.filename)
+                if let ctx = gen.contextImage { candidates.append(ctx) }
+
+                let stmt = try prepare("DELETE FROM generations WHERE id = ?;")
+                defer { sqlite3_finalize(stmt) }
+                bindText(stmt, 1, id)
+                try stepDone(stmt)
+
+                let upd = try prepare("UPDATE projects SET updated_at = ? WHERE id = ?;")
+                defer { sqlite3_finalize(upd) }
+                sqlite3_bind_double(upd, 1, now)
+                bindText(upd, 2, gen.projectID)
+                try stepDone(upd)
+
+                return (true, try filterUnreferenced(candidates))
+            }
+        }
+        if deleted {
+            unlinkFiles(filesToUnlink)
+        }
+        return deleted
+    }
+
+    // MARK: - Images
+
+    @discardableResult
+    public func addImage(
+        generationID: String,
+        position: Int,
+        filename: String,
+        seed: Int64,
+        width: Int? = nil,
+        height: Int? = nil,
+        now: Double = Date().timeIntervalSince1970
+    ) throws -> StoredImage {
+        try withLock {
+            try inTransaction {
+                guard let gen = try fetchGeneration(id: generationID) else {
+                    throw StoreError.generationNotFound(generationID)
+                }
+                let stmt = try prepare(
+                    """
+                    INSERT INTO images (generation_id, position, filename, seed, width, height)
+                    VALUES (?, ?, ?, ?, ?, ?);
+                    """
+                )
+                defer { sqlite3_finalize(stmt) }
+                bindText(stmt, 1, generationID)
+                sqlite3_bind_int64(stmt, 2, Int64(position))
+                bindText(stmt, 3, filename)
+                sqlite3_bind_int64(stmt, 4, seed)
+                bindOptionalInt(stmt, 5, width)
+                bindOptionalInt(stmt, 6, height)
+                try stepDone(stmt)
+
+                let upd = try prepare("UPDATE projects SET updated_at = ? WHERE id = ?;")
+                defer { sqlite3_finalize(upd) }
+                sqlite3_bind_double(upd, 1, now)
+                bindText(upd, 2, gen.projectID)
+                try stepDone(upd)
+
+                return StoredImage(
+                    generationID: generationID,
+                    position: position,
+                    filename: filename,
+                    seed: seed,
+                    width: width,
+                    height: height
+                )
+            }
+        }
+    }
+
+    /// Deletes one image by `(generationID, position)` and removes its files in `images/` and `thumbnails/`.
+    @discardableResult
+    public func deleteImage(
+        generationID: String,
+        position: Int,
+        now: Double = Date().timeIntervalSince1970
+    ) throws -> Bool {
+        let (deleted, filesToUnlink): (Bool, [String]) = try withLock {
+            try inTransaction {
+                let find = try prepare(
+                    """
+                    SELECT i.filename, g.project_id
+                    FROM images i
+                    JOIN generations g ON g.id = i.generation_id
+                    WHERE i.generation_id = ? AND i.position = ?;
+                    """
+                )
+                defer { sqlite3_finalize(find) }
+                bindText(find, 1, generationID)
+                sqlite3_bind_int64(find, 2, Int64(position))
+                guard sqlite3_step(find) == SQLITE_ROW else { return (false, []) }
+                let filename = columnText(find, 0)
+                let projectID = columnText(find, 1)
+
+                let del = try prepare("DELETE FROM images WHERE generation_id = ? AND position = ?;")
+                defer { sqlite3_finalize(del) }
+                bindText(del, 1, generationID)
+                sqlite3_bind_int64(del, 2, Int64(position))
+                try stepDone(del)
+
+                let upd = try prepare("UPDATE projects SET updated_at = ? WHERE id = ?;")
+                defer { sqlite3_finalize(upd) }
+                sqlite3_bind_double(upd, 1, now)
+                bindText(upd, 2, projectID)
+                try stepDone(upd)
+
+                return (true, try filterUnreferenced([filename]))
+            }
+        }
+        if deleted {
+            unlinkFiles(filesToUnlink)
+        }
+        return deleted
+    }
+
+    /// Deletes one image by `filename` and removes its files in `images/` and `thumbnails/`.
+    @discardableResult
+    public func deleteImage(filename: String, now: Double = Date().timeIntervalSince1970) throws -> Bool {
+        let (deleted, filesToUnlink): (Bool, [String]) = try withLock {
+            try inTransaction {
+                let find = try prepare(
+                    """
+                    SELECT g.project_id
+                    FROM images i
+                    JOIN generations g ON g.id = i.generation_id
+                    WHERE i.filename = ?
+                    LIMIT 1;
+                    """
+                )
+                defer { sqlite3_finalize(find) }
+                bindText(find, 1, filename)
+                guard sqlite3_step(find) == SQLITE_ROW else { return (false, []) }
+                let projectID = columnText(find, 0)
+
+                let del = try prepare("DELETE FROM images WHERE filename = ?;")
+                defer { sqlite3_finalize(del) }
+                bindText(del, 1, filename)
+                try stepDone(del)
+
+                let upd = try prepare("UPDATE projects SET updated_at = ? WHERE id = ?;")
+                defer { sqlite3_finalize(upd) }
+                sqlite3_bind_double(upd, 1, now)
+                bindText(upd, 2, projectID)
+                try stepDone(upd)
+
+                return (true, try filterUnreferenced([filename]))
+            }
+        }
+        if deleted {
+            unlinkFiles(filesToUnlink)
+        }
+        return deleted
+    }
+
+    // MARK: - Imports & Batch Insert Support
+
+    public func listImports() throws -> [ImportRecord] {
+        try withLock {
+            let stmt = try prepare("SELECT id, source, imported_at, counts FROM imports ORDER BY id ASC;")
+            defer { sqlite3_finalize(stmt) }
+            var out: [ImportRecord] = []
+            while true {
+                let rc = sqlite3_step(stmt)
+                if rc == SQLITE_DONE { break }
+                guard rc == SQLITE_ROW else { throw lastError(rc) }
+                out.append(
+                    ImportRecord(
+                        id: sqlite3_column_int64(stmt, 0),
+                        source: columnText(stmt, 1),
+                        importedAt: sqlite3_column_double(stmt, 2),
+                        countsJSON: columnText(stmt, 3)
+                    )
+                )
+            }
+            return out
+        }
+    }
+
+    /// Atomically imports projects, generations, and images (skipping rows whose PK already exists)
+    /// and records an audit row in `imports`.
+    internal func importBatch(
+        projects: [Project],
+        generations: [Generation],
+        images: [StoredImage],
+        source: String,
+        importedAt: Double,
+        countsJSONBuilder: (_ projAdded: Int, _ projSkipped: Int, _ genAdded: Int, _ genSkipped: Int, _ imgAdded: Int, _ imgSkipped: Int) throws -> String
+    ) throws -> (projAdded: Int, projSkipped: Int, genAdded: Int, genSkipped: Int, imgAdded: Int, imgSkipped: Int) {
+        try withLock {
+            try inTransaction {
+                var projAdded = 0
+                var projSkipped = 0
+                var genAdded = 0
+                var genSkipped = 0
+                var imgAdded = 0
+                var imgSkipped = 0
+
+                let projStmt = try prepare(
+                    "INSERT OR IGNORE INTO projects (id, title, created_at, updated_at) VALUES (?, ?, ?, ?);"
+                )
+                defer { sqlite3_finalize(projStmt) }
+                for p in projects {
+                    sqlite3_reset(projStmt)
+                    sqlite3_clear_bindings(projStmt)
+                    bindText(projStmt, 1, p.id)
+                    bindOptionalText(projStmt, 2, p.title)
+                    sqlite3_bind_double(projStmt, 3, p.createdAt)
+                    sqlite3_bind_double(projStmt, 4, p.updatedAt)
+                    try stepDone(projStmt)
+                    if sqlite3_changes(db) > 0 { projAdded += 1 } else { projSkipped += 1 }
+                }
+
+                let genStmt = try prepare(
+                    """
+                    INSERT OR IGNORE INTO generations (
+                        id, project_id, group_id, prompt, negative_prompt,
+                        rewritten_prompt, rewrite_error, model_id, kind, n,
+                        width, height, steps, params, seeds, context_image,
+                        status, error, created_at, started_at, finished_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    """
+                )
+                defer { sqlite3_finalize(genStmt) }
+                for g in generations {
+                    sqlite3_reset(genStmt)
+                    sqlite3_clear_bindings(genStmt)
+                    let paramsJSON = try encodeJSON(g.params)
+                    let seedsJSON = try encodeJSON(g.seeds)
+                    bindText(genStmt, 1, g.id)
+                    bindText(genStmt, 2, g.projectID)
+                    bindText(genStmt, 3, g.groupID)
+                    bindText(genStmt, 4, g.prompt)
+                    bindOptionalText(genStmt, 5, g.negativePrompt)
+                    bindOptionalText(genStmt, 6, g.rewrittenPrompt)
+                    bindOptionalText(genStmt, 7, g.rewriteError)
+                    bindText(genStmt, 8, g.modelID)
+                    bindText(genStmt, 9, g.kind)
+                    sqlite3_bind_int64(genStmt, 10, Int64(g.n))
+                    sqlite3_bind_int64(genStmt, 11, Int64(g.width))
+                    sqlite3_bind_int64(genStmt, 12, Int64(g.height))
+                    sqlite3_bind_int64(genStmt, 13, Int64(g.steps))
+                    bindText(genStmt, 14, paramsJSON)
+                    bindText(genStmt, 15, seedsJSON)
+                    bindOptionalText(genStmt, 16, g.contextImage)
+                    bindText(genStmt, 17, g.status.rawValue)
+                    bindOptionalText(genStmt, 18, g.error)
+                    sqlite3_bind_double(genStmt, 19, g.createdAt)
+                    bindOptionalDouble(genStmt, 20, g.startedAt)
+                    bindOptionalDouble(genStmt, 21, g.finishedAt)
+                    try stepDone(genStmt)
+                    if sqlite3_changes(db) > 0 { genAdded += 1 } else { genSkipped += 1 }
+                }
+
+                let imgStmt = try prepare(
+                    """
+                    INSERT OR IGNORE INTO images (generation_id, position, filename, seed, width, height)
+                    VALUES (?, ?, ?, ?, ?, ?);
+                    """
+                )
+                defer { sqlite3_finalize(imgStmt) }
+                for img in images {
+                    sqlite3_reset(imgStmt)
+                    sqlite3_clear_bindings(imgStmt)
+                    bindText(imgStmt, 1, img.generationID)
+                    sqlite3_bind_int64(imgStmt, 2, Int64(img.position))
+                    bindText(imgStmt, 3, img.filename)
+                    sqlite3_bind_int64(imgStmt, 4, img.seed)
+                    bindOptionalInt(imgStmt, 5, img.width)
+                    bindOptionalInt(imgStmt, 6, img.height)
+                    try stepDone(imgStmt)
+                    if sqlite3_changes(db) > 0 { imgAdded += 1 } else { imgSkipped += 1 }
+                }
+
+                let countsJSON = try countsJSONBuilder(
+                    projAdded, projSkipped, genAdded, genSkipped, imgAdded, imgSkipped
+                )
+                let impStmt = try prepare(
+                    "INSERT INTO imports (source, imported_at, counts) VALUES (?, ?, ?);"
+                )
+                defer { sqlite3_finalize(impStmt) }
+                bindText(impStmt, 1, source)
+                sqlite3_bind_double(impStmt, 2, importedAt)
+                bindText(impStmt, 3, countsJSON)
+                try stepDone(impStmt)
+
+                return (projAdded, projSkipped, genAdded, genSkipped, imgAdded, imgSkipped)
+            }
+        }
+    }
+
+    // MARK: - Query Helpers (for tests & callers)
+
+    public func statusBreakdownByModelAndKind() throws -> [ModelKindStatusCount] {
+        try withLock {
+            let stmt = try prepare(
+                """
+                SELECT model_id, kind, status, COUNT(*)
+                FROM generations
+                GROUP BY model_id, kind, status
+                ORDER BY model_id ASC, kind ASC, status ASC;
+                """
+            )
+            defer { sqlite3_finalize(stmt) }
+            var out: [ModelKindStatusCount] = []
+            while true {
+                let rc = sqlite3_step(stmt)
+                if rc == SQLITE_DONE { break }
+                guard rc == SQLITE_ROW else { throw lastError(rc) }
+                out.append(
+                    ModelKindStatusCount(
+                        modelID: columnText(stmt, 0),
+                        kind: columnText(stmt, 1),
+                        status: columnText(stmt, 2),
+                        count: Int(sqlite3_column_int64(stmt, 3))
+                    )
+                )
+            }
+            return out
+        }
+    }
+
+    // MARK: - Internals
+
+    private func withLock<T>(_ body: () throws -> T) throws -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return try body()
+    }
+
+    private func inTransaction<T>(_ body: () throws -> T) throws -> T {
+        try exec("BEGIN IMMEDIATE;")
+        do {
+            let result = try body()
+            try exec("COMMIT;")
+            return result
+        } catch {
+            try? exec("ROLLBACK;")
+            throw error
+        }
+    }
+
+    private func runMigrations() throws {
+        var current = try readUserVersion()
+        for migration in Self.migrations where migration.version > current {
+            try inTransaction {
+                try exec(migration.sql)
+                try exec("PRAGMA user_version = \(migration.version);")
+            }
+            current = migration.version
+        }
+    }
+
+    private func readUserVersion() throws -> Int32 {
+        let stmt = try prepare("PRAGMA user_version;")
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_step(stmt) == SQLITE_ROW else {
+            return 0
+        }
+        return sqlite3_column_int(stmt, 0)
+    }
+
+    private func fetchProject(id: String) throws -> Project? {
+        let stmt = try prepare("SELECT id, title, created_at, updated_at FROM projects WHERE id = ?;")
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, id)
+        let rc = sqlite3_step(stmt)
+        if rc == SQLITE_DONE { return nil }
+        guard rc == SQLITE_ROW else { throw lastError(rc) }
+        return Project(
+            id: columnText(stmt, 0),
+            title: columnOptionalText(stmt, 1),
+            createdAt: sqlite3_column_double(stmt, 2),
+            updatedAt: sqlite3_column_double(stmt, 3)
+        )
+    }
+
+    private func fetchGeneration(id: String) throws -> Generation? {
+        let stmt = try prepare(
+            """
+            SELECT
+                id, project_id, group_id, prompt, negative_prompt,
+                rewritten_prompt, rewrite_error, model_id, kind, n,
+                width, height, steps, params, seeds, context_image,
+                status, error, created_at, started_at, finished_at
+            FROM generations
+            WHERE id = ?;
+            """
+        )
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, id)
+        let rc = sqlite3_step(stmt)
+        if rc == SQLITE_DONE { return nil }
+        guard rc == SQLITE_ROW else { throw lastError(rc) }
+        var gen = try decodeGenerationRow(stmt)
+        gen.images = try fetchImages(forGenerationIDs: [gen.id])[gen.id] ?? []
+        return gen
+    }
+
+    private func decodeGenerationRow(_ stmt: OpaquePointer) throws -> Generation {
+        let id = columnText(stmt, 0)
+        let paramsText = columnText(stmt, 13)
+        let seedsText = columnText(stmt, 14)
+        let statusText = columnText(stmt, 16)
+
+        guard let status = GenerationStatus(rawValue: statusText) else {
+            throw StoreError.corruptedData("Unknown status '\(statusText)' for generation \(id)")
+        }
+        let params: GenerationParams
+        do {
+            params = try JSONDecoder().decode(GenerationParams.self, from: Data(paramsText.utf8))
+        } catch {
+            throw StoreError.corruptedData("Invalid params JSON for generation \(id): \(error)")
+        }
+        let seeds: [Int64]
+        do {
+            seeds = try JSONDecoder().decode([Int64].self, from: Data(seedsText.utf8))
+        } catch {
+            throw StoreError.corruptedData("Invalid seeds JSON for generation \(id): \(error)")
+        }
+
+        return Generation(
+            id: id,
+            projectID: columnText(stmt, 1),
+            groupID: columnText(stmt, 2),
+            prompt: columnText(stmt, 3),
+            negativePrompt: columnOptionalText(stmt, 4),
+            rewrittenPrompt: columnOptionalText(stmt, 5),
+            rewriteError: columnOptionalText(stmt, 6),
+            modelID: columnText(stmt, 7),
+            kind: columnText(stmt, 8),
+            n: Int(sqlite3_column_int64(stmt, 9)),
+            width: Int(sqlite3_column_int64(stmt, 10)),
+            height: Int(sqlite3_column_int64(stmt, 11)),
+            steps: Int(sqlite3_column_int64(stmt, 12)),
+            params: params,
+            seeds: seeds,
+            contextImage: columnOptionalText(stmt, 15),
+            status: status,
+            error: columnOptionalText(stmt, 17),
+            createdAt: sqlite3_column_double(stmt, 18),
+            startedAt: columnOptionalDouble(stmt, 19),
+            finishedAt: columnOptionalDouble(stmt, 20),
+            images: []
+        )
+    }
+
+    private func fetchImages(forGenerationIDs ids: [String]) throws -> [String: [StoredImage]] {
+        guard !ids.isEmpty else { return [:] }
+        let placeholders = Array(repeating: "?", count: ids.count).joined(separator: ",")
+        let stmt = try prepare(
+            """
+            SELECT generation_id, position, filename, seed, width, height
+            FROM images
+            WHERE generation_id IN (\(placeholders))
+            ORDER BY generation_id ASC, position ASC;
+            """
+        )
+        defer { sqlite3_finalize(stmt) }
+        for (idx, id) in ids.enumerated() {
+            bindText(stmt, Int32(idx + 1), id)
+        }
+        var grouped: [String: [StoredImage]] = [:]
+        while true {
+            let rc = sqlite3_step(stmt)
+            if rc == SQLITE_DONE { break }
+            guard rc == SQLITE_ROW else { throw lastError(rc) }
+            let img = StoredImage(
+                generationID: columnText(stmt, 0),
+                position: Int(sqlite3_column_int64(stmt, 1)),
+                filename: columnText(stmt, 2),
+                seed: sqlite3_column_int64(stmt, 3),
+                width: columnOptionalInt(stmt, 4),
+                height: columnOptionalInt(stmt, 5)
+            )
+            grouped[img.generationID, default: []].append(img)
+        }
+        return grouped
+    }
+
+    private func filenamesForProject(id: String) throws -> [String] {
+        var names: [String] = []
+        let imgStmt = try prepare(
+            """
+            SELECT filename FROM images
+            WHERE generation_id IN (SELECT id FROM generations WHERE project_id = ?);
+            """
+        )
+        defer { sqlite3_finalize(imgStmt) }
+        bindText(imgStmt, 1, id)
+        while sqlite3_step(imgStmt) == SQLITE_ROW {
+            names.append(columnText(imgStmt, 0))
+        }
+
+        let ctxStmt = try prepare(
+            "SELECT context_image FROM generations WHERE project_id = ? AND context_image IS NOT NULL;"
+        )
+        defer { sqlite3_finalize(ctxStmt) }
+        bindText(ctxStmt, 1, id)
+        while sqlite3_step(ctxStmt) == SQLITE_ROW {
+            names.append(columnText(ctxStmt, 0))
+        }
+        return names
+    }
+
+    private func filterUnreferenced(_ candidates: [String]) throws -> [String] {
+        var unique = Array(Set(candidates))
+        var unreferenced: [String] = []
+        let stmt = try prepare(
+            """
+            SELECT 1 FROM images WHERE filename = ?
+            UNION ALL
+            SELECT 1 FROM generations WHERE context_image = ?
+            LIMIT 1;
+            """
+        )
+        defer { sqlite3_finalize(stmt) }
+        unique.sort()
+        for name in unique {
+            sqlite3_reset(stmt)
+            sqlite3_clear_bindings(stmt)
+            bindText(stmt, 1, name)
+            bindText(stmt, 2, name)
+            if sqlite3_step(stmt) == SQLITE_DONE {
+                unreferenced.append(name)
+            }
+        }
+        return unreferenced
+    }
+
+    private func unlinkFiles(_ filenames: [String]) {
+        let fm = FileManager.default
+        for name in filenames {
+            try? fm.removeItem(at: paths.imageURL(name))
+            try? fm.removeItem(at: paths.thumbnailURL(name))
+        }
+    }
+
+    private func exec(_ sql: String) throws {
+        var errMsg: UnsafeMutablePointer<CChar>?
+        let rc = sqlite3_exec(db, sql, nil, nil, &errMsg)
+        if rc != SQLITE_OK {
+            let msg = errMsg.map { String(cString: $0) } ?? String(cString: sqlite3_errmsg(db))
+            if let errMsg { sqlite3_free(errMsg) }
+            throw StoreError.sqlite(code: rc, message: msg)
+        }
+    }
+
+    private func prepare(_ sql: String) throws -> OpaquePointer {
+        var stmt: OpaquePointer?
+        let rc = sqlite3_prepare_v2(db, sql, -1, &stmt, nil)
+        guard rc == SQLITE_OK, let stmt else {
+            throw lastError(rc)
+        }
+        return stmt
+    }
+
+    private func stepDone(_ stmt: OpaquePointer) throws {
+        let rc = sqlite3_step(stmt)
+        guard rc == SQLITE_DONE else {
+            throw lastError(rc)
+        }
+    }
+
+    private func lastError(_ code: Int32) -> StoreError {
+        let msg = db.flatMap { String(cString: sqlite3_errmsg($0)) } ?? "SQLite error"
+        return .sqlite(code: code, message: msg)
+    }
+
+    private func bindText(_ stmt: OpaquePointer, _ index: Int32, _ value: String) {
+        sqlite3_bind_text(stmt, index, value, -1, sqliteTransient)
+    }
+
+    private func bindOptionalText(_ stmt: OpaquePointer, _ index: Int32, _ value: String?) {
+        if let value {
+            sqlite3_bind_text(stmt, index, value, -1, sqliteTransient)
+        } else {
+            sqlite3_bind_null(stmt, index)
+        }
+    }
+
+    private func bindOptionalInt(_ stmt: OpaquePointer, _ index: Int32, _ value: Int?) {
+        if let value {
+            sqlite3_bind_int64(stmt, index, Int64(value))
+        } else {
+            sqlite3_bind_null(stmt, index)
+        }
+    }
+
+    private func bindOptionalDouble(_ stmt: OpaquePointer, _ index: Int32, _ value: Double?) {
+        if let value {
+            sqlite3_bind_double(stmt, index, value)
+        } else {
+            sqlite3_bind_null(stmt, index)
+        }
+    }
+
+    private func columnText(_ stmt: OpaquePointer, _ index: Int32) -> String {
+        guard let cStr = sqlite3_column_text(stmt, index) else { return "" }
+        return String(cString: cStr)
+    }
+
+    private func columnOptionalText(_ stmt: OpaquePointer, _ index: Int32) -> String? {
+        guard sqlite3_column_type(stmt, index) != SQLITE_NULL,
+              let cStr = sqlite3_column_text(stmt, index) else {
+            return nil
+        }
+        return String(cString: cStr)
+    }
+
+    private func columnOptionalInt(_ stmt: OpaquePointer, _ index: Int32) -> Int? {
+        guard sqlite3_column_type(stmt, index) != SQLITE_NULL else { return nil }
+        return Int(sqlite3_column_int64(stmt, index))
+    }
+
+    private func columnOptionalDouble(_ stmt: OpaquePointer, _ index: Int32) -> Double? {
+        guard sqlite3_column_type(stmt, index) != SQLITE_NULL else { return nil }
+        return sqlite3_column_double(stmt, index)
+    }
+
+    private func encodeJSON<T: Encodable>(_ value: T) throws -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let data = try encoder.encode(value)
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw StoreError.corruptedData("UTF-8 encoding failed")
+        }
+        return text
+    }
+
+    private static func makeID() -> String {
+        UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+    }
+
+    private static func cleanTitle(_ title: String?) -> String? {
+        guard let trimmed = title?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return nil
+        }
+        if trimmed.count <= titleLimit {
+            return trimmed
+        }
+        return String(trimmed.prefix(titleLimit))
+    }
+}
+
+public struct ModelKindStatusCount: Codable, Equatable, Sendable {
+    public var modelID: String
+    public var kind: String
+    public var status: String
+    public var count: Int
+
+    public init(modelID: String, kind: String, status: String, count: Int) {
+        self.modelID = modelID
+        self.kind = kind
+        self.status = status
+        self.count = count
+    }
+}

@@ -1,0 +1,25 @@
+// swift-tools-version: 6.0
+import PackageDescription
+
+let swift5: [SwiftSetting] = [.swiftLanguageMode(.v5)]
+
+let package = Package(
+    name: "QIS",
+    platforms: [.macOS(.v14)],
+    products: [
+        .library(name: "QISCore", targets: ["QISCore"]),
+    ],
+    targets: [
+        .target(
+            name: "QISCore",
+            path: "Sources/QISCore",
+            swiftSettings: swift5
+        ),
+        .testTarget(
+            name: "QISCoreTests",
+            dependencies: ["QISCore"],
+            path: "Tests/QISCoreTests",
+            swiftSettings: swift5
+        ),
+    ]
+)
