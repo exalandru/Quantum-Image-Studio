@@ -1,0 +1,296 @@
+import QISCore
+import SwiftUI
+
+struct ToolbarView: View {
+    @Bindable var app: AppModel
+    @Environment(\.openSettings) private var openSettings
+
+    private var projectTitle: String {
+        let raw = app.selectedProject?.project.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return raw.isEmpty ? "Quantum Image Studio" : raw
+    }
+
+    private var imageCount: Int {
+        app.selectedProject?.imageCount ?? 0
+    }
+
+    private var runningCount: Int {
+        app.activeGenerations.filter { $0.status == .running }.count
+    }
+
+    private var waitingCount: Int {
+        app.activeGenerations.filter { $0.status == .queued }.count
+    }
+
+    var body: some View {
+        HStack(spacing: Theme.s2) {
+            // Sidebar toggle (always visible, never moves)
+            Button {
+                app.toggleSidebar()
+            } label: {
+                Image(systemName: "sidebar.left")
+                    .font(.system(size: Theme.icon, weight: .regular))
+            }
+            .buttonStyle(QISButtonStyle(kind: .normal, size: .l, iconOnly: true))
+            .accessibilityIdentifier("toolbar.sidebarToggle")
+            .trackControlFrame("toolbar.sidebarToggle")
+            .help(app.sidebarCollapsed ? "Show sidebar (⌘0)" : "Hide sidebar (⌘0)")
+
+            Text(projectTitle)
+                .font(Theme.fontMD(.semibold))
+                .foregroundStyle(Theme.text)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: 280, alignment: .leading)
+                .padding(.leading, 4)
+
+            if app.selectedProject != nil {
+                Tag(text: "\(imageCount) image\(imageCount == 1 ? "" : "s")", mono: true)
+            }
+
+            Spacer(minLength: Theme.s2)
+
+            // Segmented workspace switcher (Gallery & Light Table hidden until P3-B)
+            SegmentedPill(
+                options: WorkspaceTab.allCases,
+                label: \.rawValue,
+                selection: $app.activeTab
+            )
+            .accessibilityIdentifier("toolbar.segmented")
+            .trackControlFrame("toolbar.segmented")
+
+            Spacer(minLength: Theme.s2)
+
+            HStack(spacing: Theme.s2) {
+                // Queue status pill
+                Button {
+                    app.showQueuePopover.toggle()
+                    app.showModelMenu = false
+                    app.showSettingsPopover = false
+                } label: {
+                    HStack(spacing: 8) {
+                        if runningCount > 0 {
+                            QISSpinner()
+                        }
+                        queueSummaryText
+                        if let eta = app.progress?.etaSeconds, runningCount > 0 {
+                            Tag(text: "est. \(AppModel.formatDuration(eta))", mono: true)
+                        }
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: Theme.iconSm, weight: .regular))
+                            .foregroundStyle(Theme.muted)
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(height: Theme.controlH)
+                    .background(RoundedRectangle(cornerRadius: Theme.radius).fill(Theme.sunken))
+                    .overlay(RoundedRectangle(cornerRadius: Theme.radius).stroke(Theme.line, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("toolbar.queuePill")
+                .trackControlFrame("toolbar.queuePill")
+                .help("Generation queue")
+
+                // Pause / Resume button
+                Button {
+                    app.togglePause()
+                } label: {
+                    HStack(spacing: Theme.s1) {
+                        Image(systemName: app.queuePaused ? "play.fill" : "pause.fill")
+                            .font(.system(size: Theme.icon, weight: .regular))
+                        Text(app.queuePaused ? "Resume" : "Pause")
+                    }
+                }
+                .buttonStyle(QISButtonStyle(kind: app.queuePaused ? .on : .normal, size: .l))
+                .accessibilityIdentifier("toolbar.pause")
+                .trackControlFrame("toolbar.pause")
+                .help(app.queuePaused ? "Resume queue" : "Pause queue")
+
+                // Settings button (⌘,)
+                Button {
+                    openSettings()
+                } label: {
+                    Image(systemName: "gearshape")
+                        .font(.system(size: Theme.icon, weight: .regular))
+                }
+                .buttonStyle(QISButtonStyle(kind: .normal, size: .l, iconOnly: true))
+                .accessibilityIdentifier("toolbar.settings")
+                .trackControlFrame("toolbar.settings")
+                .help("Settings (⌘,)")
+            }
+        }
+        .padding(.horizontal, Theme.s3)
+        .frame(height: Theme.toolbarH)
+        .background(Theme.bg)
+        .background(TitleBarDoubleClick())
+        .overlay(Rectangle().fill(Theme.lineSoft).frame(height: 1), alignment: .bottom)
+    }
+
+    @ViewBuilder
+    private var queueSummaryText: some View {
+        if runningCount == 0 && waitingCount == 0 {
+            Text(app.queuePaused ? "Queue paused" : "Queue idle")
+                .font(Theme.fontSM())
+                .foregroundStyle(Theme.muted)
+        } else if runningCount > 0 && waitingCount > 0 {
+            (Text("\(runningCount)").fontWeight(.semibold).foregroundColor(Theme.text)
+                + Text(" generating · \(waitingCount) waiting").foregroundColor(Theme.muted))
+                .font(Theme.fontSM())
+        } else if runningCount > 0 {
+            (Text("\(runningCount)").fontWeight(.semibold).foregroundColor(Theme.text)
+                + Text(" generating").foregroundColor(Theme.muted))
+                .font(Theme.fontSM())
+        } else {
+            (Text("\(waitingCount)").fontWeight(.semibold).foregroundColor(Theme.text)
+                + Text(" waiting").foregroundColor(Theme.muted))
+                .font(Theme.fontSM())
+        }
+    }
+}
+
+struct QueuePopoverView: View {
+    @Bindable var app: AppModel
+
+    private var runningJobs: [Generation] {
+        app.activeGenerations.filter { $0.status == .running }
+    }
+
+    private var waitingJobs: [Generation] {
+        app.activeGenerations.filter { $0.status == .queued }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.s2) {
+            if runningJobs.isEmpty && waitingJobs.isEmpty {
+                Text("No active or waiting generations.")
+                    .font(Theme.fontSM())
+                    .foregroundStyle(Theme.faint)
+                    .padding(Theme.s2)
+            } else {
+                if !runningJobs.isEmpty {
+                    HeaderLabel(text: "Generating")
+                        .padding(.horizontal, 4)
+                    ForEach(runningJobs) { job in
+                        QueueJobRow(app: app, job: job, isRunning: true, canMoveUp: false)
+                    }
+                }
+                if !waitingJobs.isEmpty {
+                    HeaderLabel(text: "Waiting")
+                        .padding(.horizontal, 4)
+                    ForEach(Array(waitingJobs.enumerated()), id: \.element.id) { idx, job in
+                        QueueJobRow(app: app, job: job, isRunning: false, canMoveUp: idx > 0)
+                    }
+                }
+            }
+        }
+        .padding(Theme.s2)
+        .frame(width: 400)
+        .background(
+            RoundedRectangle(cornerRadius: Theme.radiusLg)
+                .fill(Theme.raised)
+                .shadow(color: .black.opacity(0.7), radius: 28, y: 12)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.radiusLg)
+                .stroke(Theme.line, lineWidth: 1)
+        )
+    }
+}
+
+private struct QueueJobRow: View {
+    @Bindable var app: AppModel
+    let job: Generation
+    let isRunning: Bool
+    let canMoveUp: Bool
+    @State private var hover = false
+
+    private var modelEntry: ModelEntry {
+        Catalogue.resolveForHistory(modelID: job.modelID)
+    }
+
+    var body: some View {
+        ZStack(alignment: .trailing) {
+            HStack(spacing: Theme.s2) {
+                // Thumbnail placeholder or latest completed image in this batch
+                Group {
+                    if let first = job.images.last,
+                       let img = ImageCache.thumbnail(for: first.filename, paths: app.paths) {
+                        Image(nsImage: img)
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        ZStack {
+                            Theme.fieldset
+                            if isRunning {
+                                QISSpinner()
+                            } else {
+                                Image(systemName: "photo.on.rectangle")
+                                    .font(.system(size: Theme.iconSm))
+                                    .foregroundStyle(Theme.faint)
+                            }
+                        }
+                    }
+                }
+                .frame(width: 72, height: 48)
+                .clipShape(RoundedRectangle(cornerRadius: Theme.radius))
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(job.prompt)
+                        .font(Theme.fontSM(.semibold))
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .padding(.trailing, hover ? 64 : 0)
+
+                    HStack(spacing: Theme.s1) {
+                        ModelDot(color: Theme.modelColor(for: modelEntry.family))
+                        Text(subtitle)
+                            .font(Theme.fontXS())
+                            .foregroundStyle(Theme.muted)
+                            .lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(Theme.s1)
+            .frame(height: 60)
+            .background(RoundedRectangle(cornerRadius: Theme.radius).fill(Theme.sunken))
+
+            if hover {
+                HStack(spacing: 4) {
+                    if !isRunning && canMoveUp {
+                        OverlayIconButton(symbol: "arrow.up", help: "Move up") {
+                            app.moveQueuedJobUp(id: job.id)
+                        }
+                    }
+                    OverlayIconButton(
+                        symbol: "xmark",
+                        help: isRunning ? "Cancel" : "Remove",
+                        danger: true
+                    ) {
+                        app.cancelGeneration(id: job.id)
+                    }
+                }
+                .padding(.trailing, 8)
+            }
+        }
+        .onHover { hover = $0 }
+    }
+
+    private var subtitle: String {
+        if isRunning, let prog = app.progress, prog.generationID == job.id {
+            var parts = [modelEntry.label]
+            if prog.loadingComponent != nil {
+                parts.append("loading")
+            } else if prog.step > 0 {
+                parts.append("step \(prog.step) / \(prog.steps)")
+            } else {
+                parts.append("starting")
+            }
+            if let eta = prog.etaSeconds {
+                parts.append("\(AppModel.formatDuration(eta)) left")
+            }
+            return parts.joined(separator: " · ")
+        }
+        return "\(modelEntry.label) · \(job.width)×\(job.height) · \(job.n) image\(job.n == 1 ? "" : "s")"
+    }
+}

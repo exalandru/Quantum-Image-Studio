@@ -8,11 +8,18 @@ let package = Package(
     platforms: [.macOS(.v14)],
     products: [
         .library(name: "QISCore", targets: ["QISCore"]),
+        .executable(name: "QIS", targets: ["QIS"]),
     ],
     targets: [
         .target(
             name: "QISCore",
             path: "Sources/QISCore",
+            swiftSettings: swift5
+        ),
+        .executableTarget(
+            name: "QIS",
+            dependencies: ["QISCore"],
+            path: "Sources/QIS",
             swiftSettings: swift5
         ),
         .executableTarget(

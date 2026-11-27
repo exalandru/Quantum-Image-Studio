@@ -1,0 +1,85 @@
+import AppKit
+import QISCore
+import SwiftUI
+
+struct SettingsView: View {
+    @Bindable var app: AppModel
+
+    var body: some View {
+        Form {
+            Section("Model Weights") {
+                HStack {
+                    TextField("Models directory", text: $app.settings.modelsDirectory)
+                        .onSubmit { app.saveSettings() }
+                    Button("Choose…") {
+                        if let url = chooseFolder(initial: app.settings.modelsDirectory) {
+                            app.settings.modelsDirectory = url.path
+                            app.saveSettings()
+                        }
+                    }
+                }
+
+                HStack {
+                    TextField("H3 text-encoder directory", text: $app.settings.h3TextEncoderDirectory)
+                        .onSubmit { app.saveSettings() }
+                    Button("Choose…") {
+                        if let url = chooseFolder(initial: app.settings.h3TextEncoderDirectory) {
+                            app.settings.h3TextEncoderDirectory = url.path
+                            app.saveSettings()
+                        }
+                    }
+                }
+            }
+
+            Section("Engine") {
+                Stepper(
+                    value: Binding(
+                        get: { app.settings.engineIdleSeconds },
+                        set: {
+                            app.settings.engineIdleSeconds = max(30, $0)
+                            app.saveSettings()
+                        }
+                    ),
+                    in: 30...3600,
+                    step: 30
+                ) {
+                    Text("Idle unload timeout: \(app.settings.engineIdleSeconds) s")
+                }
+            }
+
+            Section("Import") {
+                HStack {
+                    Button("Import from Quantum Diffusion Server…") {
+                        app.runQDSImport()
+                    }
+                    Spacer()
+                }
+                if let report = app.lastImportReport {
+                    Text(report)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                if let err = app.lastImportError {
+                    Text(err)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 520, height: 320)
+        .onDisappear {
+            app.saveSettings()
+        }
+    }
+
+    private func chooseFolder(initial: String) -> URL? {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = URL(fileURLWithPath: initial, isDirectory: true)
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+}

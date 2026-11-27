@@ -282,6 +282,7 @@ public final class EngineHost: @unchecked Sendable {
 
     private struct ActiveGenerate {
         let id: String
+        let family: String
         let onEvent: (@Sendable (EngineEvent) -> Void)?
         let finish: (EngineGenerateOutcome) -> Void
     }
@@ -304,6 +305,7 @@ public final class EngineHost: @unchecked Sendable {
     private var lastUse: Date = Date()
     private var idleTimer: DispatchSourceTimer?
     private var spawnCount = 0
+    private var residentFamily: String?
 
     public init(config: Config) {
         self.config = config
@@ -343,6 +345,12 @@ public final class EngineHost: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return session?.families ?? []
+    }
+
+    public var loadedFamily: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return session != nil ? residentFamily : nil
     }
 
     // MARK: - Lifecycle
@@ -431,7 +439,7 @@ public final class EngineHost: @unchecked Sendable {
                     return .failure(EngineHostError.busy)
                 }
                 lastUse = clock()
-                activeGenerate = ActiveGenerate(id: request.id, onEvent: onEvent) { outcome in
+                activeGenerate = ActiveGenerate(id: request.id, family: request.family, onEvent: onEvent) { outcome in
                     cont.resume(returning: outcome)
                 }
                 return .success(activeSession.stdinFD)
@@ -591,6 +599,7 @@ public final class EngineHost: @unchecked Sendable {
         let fd = activeSession.stdinFD
         activeSession.stdinFD = -1
         session = nil
+        residentFamily = nil
         idleTimer?.cancel()
         idleTimer = nil
 
@@ -774,6 +783,7 @@ public final class EngineHost: @unchecked Sendable {
         case .unloaded:
             lock.lock()
             guard session === sourceSession else { lock.unlock(); return }
+            residentFamily = nil
             let pending = activeUnload
             activeUnload = nil
             lastUse = clock()
@@ -790,6 +800,9 @@ public final class EngineHost: @unchecked Sendable {
                 lock.unlock()
                 return
             }
+            if case .loaded = event {
+                residentFamily = pending.family
+            }
             lock.unlock()
             pending.onEvent?(event)
 
@@ -799,6 +812,7 @@ public final class EngineHost: @unchecked Sendable {
                 lock.unlock()
                 return
             }
+            residentFamily = pending.family
             activeGenerate = nil
             lastUse = clock()
             lock.unlock()
@@ -848,6 +862,7 @@ public final class EngineHost: @unchecked Sendable {
 
         if wasCurrent {
             session = nil
+            residentFamily = nil
             idleTimer?.cancel()
             idleTimer = nil
             fdToClose = exitedSession.stdinFD

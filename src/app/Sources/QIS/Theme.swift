@@ -1,0 +1,434 @@
+import AppKit
+import QISCore
+import SwiftUI
+
+extension Color {
+    init(hex: UInt32, opacity: Double = 1) {
+        self.init(
+            .sRGB,
+            red: Double((hex >> 16) & 0xff) / 255,
+            green: Double((hex >> 8) & 0xff) / 255,
+            blue: Double(hex & 0xff) / 255,
+            opacity: opacity
+        )
+    }
+}
+
+/// Lightweight runtime registry used by `--measure-only` / `--verify-e2e` to record exact rendered frames.
+@MainActor
+final class ControlFrameRegistry {
+    static let shared = ControlFrameRegistry()
+    var frames: [String: CGRect] = [:]
+}
+
+extension View {
+    func trackControlFrame(_ id: String) -> some View {
+        background(
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear {
+                        ControlFrameRegistry.shared.frames[id] = geo.frame(in: .global)
+                    }
+                    .onChange(of: geo.size) { _, _ in
+                        ControlFrameRegistry.shared.frames[id] = geo.frame(in: .global)
+                    }
+            }
+        )
+    }
+}
+
+/// Design tokens ported directly from `.hermes/mockups/qis-main.html` `:root` and `UI-DIRECTION.md`.
+enum Theme {
+    // Surfaces & lines
+    static let bg = Color(hex: 0x0d1117)
+    static let panel = Color(hex: 0x151b24)
+    static let raised = Color(hex: 0x1c242f)
+    static let sunken = Color(hex: 0x10151c)
+    static let line = Color(hex: 0x232c3a)
+    static let lineSoft = Color(hex: 0x1a212b)
+    static let fieldset = Color(hex: 0x1b2330)
+
+    // Text
+    static let text = Color(hex: 0xe8edf5)
+    static let muted = Color(hex: 0x93a1b5)
+    static let faint = Color(hex: 0x5f6d80)
+
+    // Semantic colours
+    static let accent = Color(hex: 0x5eb8ff)
+    static let accentLine = Color(hex: 0x1d6fb8)
+    static let live = Color(hex: 0x4ade80)
+    static let warn = Color(hex: 0xfbbf24)
+    static let down = Color(hex: 0xf87171)
+
+    // Tints
+    static let liveTint = Color(hex: 0x4ade80, opacity: 0.15)
+    static let warnTint = Color(hex: 0xfacc15, opacity: 0.15)
+    static let downTint = Color(hex: 0xf87171, opacity: 0.15)
+    static let accentTint = Color(hex: 0x5eb8ff, opacity: 0.16)
+
+    // Model colours
+    static let modelQwen = Color(hex: 0xa78bfa)
+    static let modelKrea = Color(hex: 0x5eb8ff)
+    static let modelAnima = Color(hex: 0xf472b6)
+    static let modelEsr = Color(hex: 0x4ade80)
+    static let modelIdeogram = Color(hex: 0xa78bfa)
+    static let modelH3 = Color(hex: 0xf472b6)
+
+    // Spacing scale (strictly 6 / 10 / 16 / 24 / 36)
+    static let s1: CGFloat = 6
+    static let s2: CGFloat = 10
+    static let s3: CGFloat = 16
+    static let s4: CGFloat = 24
+    static let s5: CGFloat = 36
+
+    // Radii (strictly 8 / 12 / 18)
+    static let radius: CGFloat = 8
+    static let radiusLg: CGFloat = 12
+    static let radiusXl: CGFloat = 18
+
+    // Control & chrome heights (contract from UI-DIRECTION.md)
+    static let controlH: CGFloat = 32
+    static let controlSm: CGFloat = 28
+    static let icon: CGFloat = 18
+    static let iconSm: CGFloat = 14
+    static let tagH: CGFloat = 22
+    static let toolbarH: CGFloat = 52
+    static let statusH: CGFloat = 30
+    static let projectRowH: CGFloat = 56
+    static let railW: CGFloat = 280
+    static let railWCollapsed: CGFloat = 80
+
+    // Typography
+    static func fontXS(_ w: Font.Weight = .regular) -> Font { .system(size: 12, weight: w) }
+    static func fontSM(_ w: Font.Weight = .regular) -> Font { .system(size: 13, weight: w) }
+    static func fontMD(_ w: Font.Weight = .regular) -> Font { .system(size: 14, weight: w) }
+    static let mono = Font.system(size: 12, design: .monospaced)
+    static let kbdMono = Font.system(size: 11, design: .monospaced)
+
+    static func modelColor(for family: ModelFamily) -> Color {
+        switch family {
+        case .krea2: return modelKrea
+        case .ideogram4: return modelIdeogram
+        case .h3image: return modelH3
+        case .qwen21, .qwen: return modelQwen
+        case .anima: return modelAnima
+        case .realesrgan: return modelEsr
+        case .sd35, .unknown: return muted
+        }
+    }
+
+    static func modelColor(forModelID id: String) -> Color {
+        modelColor(for: Catalogue.resolveForHistory(modelID: id).family)
+    }
+}
+
+// MARK: - Reusable Controls (strictly L = 32 pt, S = 28 pt, Tag = 22 pt)
+
+enum TagStyle { case plain, live, warn, down, acc }
+
+struct Tag: View {
+    let text: String
+    var style: TagStyle = .plain
+    var mono = false
+    var dotColor: Color? = nil
+
+    var body: some View {
+        HStack(spacing: Theme.s1) {
+            if let dotColor {
+                ModelDot(color: dotColor)
+            }
+            Text(text)
+                .font(mono ? Theme.mono : Theme.fontXS())
+                .foregroundStyle(fg)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 9)
+        .frame(height: Theme.tagH)
+        .background(Capsule().fill(bg))
+        .fixedSize()
+    }
+
+    private var fg: Color {
+        switch style {
+        case .plain: return Theme.muted
+        case .live: return Theme.live
+        case .warn: return Theme.warn
+        case .down: return Theme.down
+        case .acc: return Theme.accent
+        }
+    }
+
+    private var bg: Color {
+        switch style {
+        case .plain: return Theme.raised
+        case .live: return Theme.liveTint
+        case .warn: return Theme.warnTint
+        case .down: return Theme.downTint
+        case .acc: return Theme.accentTint
+        }
+    }
+}
+
+struct ModelDot: View {
+    let color: Color
+    var body: some View {
+        RoundedRectangle(cornerRadius: 2)
+            .fill(color)
+            .frame(width: 8, height: 8)
+    }
+}
+
+struct HeaderLabel: View {
+    let text: String
+    var body: some View {
+        Text(text.uppercased())
+            .font(.system(size: 12, weight: .semibold))
+            .tracking(0.96)
+            .foregroundStyle(Theme.faint)
+            .lineLimit(1)
+    }
+}
+
+struct KbdBadge: View {
+    let text: String
+    var dark = false
+    var body: some View {
+        Text(text)
+            .font(Theme.kbdMono)
+            .foregroundStyle(dark ? Color(hex: 0x06121f, opacity: 0.65) : Theme.faint)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .overlay(
+                RoundedRectangle(cornerRadius: 5)
+                    .stroke(dark ? Color(hex: 0x06121f, opacity: 0.25) : Theme.line, lineWidth: 1)
+            )
+    }
+}
+
+struct QISButtonStyle: ButtonStyle {
+    enum Kind { case normal, primary, on, danger }
+    enum Size { case l, s }
+
+    var kind: Kind = .normal
+    var size: Size = .l
+    var iconOnly: Bool = false
+    var fill: Bool = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        QISButtonBody(
+            configuration: configuration,
+            kind: kind,
+            size: size,
+            iconOnly: iconOnly,
+            fill: fill
+        )
+    }
+}
+
+private struct QISButtonBody: View {
+    let configuration: ButtonStyle.Configuration
+    let kind: QISButtonStyle.Kind
+    let size: QISButtonStyle.Size
+    let iconOnly: Bool
+    let fill: Bool
+    @State private var hover = false
+
+    private var height: CGFloat { size == .l ? Theme.controlH : Theme.controlSm }
+    private var hPad: CGFloat {
+        if iconOnly { return 0 }
+        return size == .l ? 14 : Theme.s2
+    }
+
+    var body: some View {
+        configuration.label
+            .font(size == .l ? Theme.fontSM(kind == .primary ? .semibold : .regular) : Theme.fontXS())
+            .foregroundStyle(fg)
+            .padding(.horizontal, hPad)
+            .frame(width: iconOnly ? height : nil, height: height)
+            .frame(maxWidth: fill ? .infinity : nil)
+            .background(RoundedRectangle(cornerRadius: Theme.radius).fill(bg))
+            .overlay(
+                RoundedRectangle(cornerRadius: Theme.radius)
+                    .stroke(border, lineWidth: kind == .primary ? 0 : 1)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: Theme.radius))
+            .onHover { hover = $0 }
+    }
+
+    private var fg: Color {
+        switch kind {
+        case .primary: return Color(hex: 0x06121f)
+        case .on: return Theme.accent
+        case .danger: return (hover || configuration.isPressed) ? Color(hex: 0x1a0606) : Theme.down
+        case .normal: return Theme.text
+        }
+    }
+
+    private var bg: Color {
+        switch kind {
+        case .primary:
+            if configuration.isPressed { return Theme.accent.opacity(0.85) }
+            return hover ? Theme.accent.opacity(0.92) : Theme.accent
+        case .on:
+            return hover ? Theme.accentTint.opacity(1.2) : Theme.accentTint
+        case .danger:
+            return (hover || configuration.isPressed) ? Theme.down : Theme.sunken
+        case .normal:
+            return (hover || configuration.isPressed) ? Theme.raised : Theme.sunken
+        }
+    }
+
+    private var border: Color {
+        switch kind {
+        case .primary: return Theme.accent
+        case .on: return Theme.accentLine
+        case .danger: return Theme.down.opacity(0.35)
+        case .normal: return Theme.line
+        }
+    }
+}
+
+/// Overlay S-size (28×28) icon button for hover actions on cards, project rows, queue rows, and tiles.
+struct OverlayIconButton: View {
+    let symbol: String
+    var help: String
+    var danger: Bool = false
+    let action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: Theme.iconSm, weight: .regular))
+                .foregroundStyle(danger && hover ? Color(hex: 0x1a0606) : Theme.text)
+                .frame(width: Theme.controlSm, height: Theme.controlSm)
+                .background(
+                    RoundedRectangle(cornerRadius: Theme.radius)
+                        .fill(danger && hover ? Theme.down : (hover ? Theme.raised : Theme.bg.opacity(0.78)))
+                )
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+        .help(help)
+    }
+}
+
+struct QISSwitch: View {
+    @Binding var isOn: Bool
+    var body: some View {
+        Button {
+            isOn.toggle()
+        } label: {
+            ZStack(alignment: isOn ? .trailing : .leading) {
+                Capsule()
+                    .fill(isOn ? Theme.accentLine : Theme.line)
+                    .frame(width: 34, height: 20)
+                Circle()
+                    .fill(isOn ? Color.white : Theme.muted)
+                    .frame(width: 14, height: 14)
+                    .padding(3)
+            }
+            .animation(.easeOut(duration: 0.15), value: isOn)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(.isButton)
+    }
+}
+
+struct SegmentedPill<T: Hashable>: View {
+    let options: [T]
+    let label: (T) -> String
+    @Binding var selection: T
+    var compact: Bool = false
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(options, id: \.self) { option in
+                Button {
+                    selection = option
+                } label: {
+                    Text(label(option))
+                        .font(Theme.fontSM())
+                        .lineLimit(1)
+                        .foregroundStyle(selection == option ? Theme.text : Theme.muted)
+                        .padding(.horizontal, compact ? 9 : 12)
+                        .frame(maxHeight: .infinity)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6)
+                                .fill(selection == option ? Theme.raised : .clear)
+                                .shadow(color: selection == option ? .black.opacity(0.4) : .clear, radius: 1, y: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(2)
+        .frame(height: Theme.controlH)
+        .background(RoundedRectangle(cornerRadius: Theme.radius).fill(Theme.sunken))
+        .overlay(RoundedRectangle(cornerRadius: Theme.radius).stroke(Theme.line, lineWidth: 1))
+        .fixedSize()
+    }
+}
+
+struct QISSpinner: View {
+    @State private var angle: Double = 0
+    var body: some View {
+        Circle()
+            .trim(from: 0.15, to: 1.0)
+            .stroke(Theme.accent, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+            .frame(width: 12, height: 12)
+            .rotationEffect(.degrees(angle))
+            .onAppear {
+                withAnimation(.linear(duration: 0.8).repeatForever(autoreverses: false)) {
+                    angle = 360
+                }
+            }
+    }
+}
+
+/// Wrapping layout for tag rows.
+struct FlowTags<Content: View>: View {
+    var spacing: CGFloat = Theme.s1
+    @ViewBuilder let content: () -> Content
+    var body: some View {
+        QISWrapLayout(spacing: spacing) { content() }
+    }
+}
+
+private struct QISWrapLayout: Layout {
+    var spacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrange(width: proposal.width ?? 600, subviews: subviews).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let layout = arrange(width: bounds.width, subviews: subviews)
+        for (i, frame) in layout.frames.enumerated() {
+            subviews[i].place(
+                at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                proposal: .init(frame.size)
+            )
+        }
+    }
+
+    private func arrange(width: CGFloat, subviews: Subviews) -> (size: CGSize, frames: [CGRect]) {
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowH: CGFloat = 0
+        var frames: [CGRect] = []
+        for s in subviews {
+            var sz = s.sizeThatFits(.init(width: width, height: nil))
+            sz.width = min(sz.width, width)
+            if x > 0 && x + sz.width > width {
+                x = 0
+                y += rowH + spacing
+                rowH = 0
+            }
+            frames.append(CGRect(x: x, y: y, width: sz.width, height: sz.height))
+            x += sz.width + spacing
+            rowH = max(rowH, sz.height)
+        }
+        return (CGSize(width: width, height: y + rowH), frames)
+    }
+}

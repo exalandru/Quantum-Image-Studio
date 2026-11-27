@@ -1,0 +1,556 @@
+import QISCore
+import SwiftUI
+
+struct PromptsWorkspaceView: View {
+    @Bindable var app: AppModel
+    @State private var viewportWidth: CGFloat = 1000
+
+    private var allProjectViewerItems: [ViewerItem] {
+        var items: [ViewerItem] = []
+        for group in app.groups {
+            for gen in group.generations {
+                for img in gen.images {
+                    items.append(
+                        ViewerItem(
+                            id: "\(gen.id)-\(img.position)-\(img.filename)",
+                            filename: img.filename,
+                            seed: img.seed,
+                            width: img.width ?? gen.width,
+                            height: img.height ?? gen.height,
+                            modelID: gen.modelID,
+                            prompt: group.generations.first?.prompt ?? gen.prompt
+                        )
+                    )
+                }
+            }
+        }
+        return items
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: Theme.s3) {
+                        if app.groups.isEmpty {
+                            emptyState
+                        } else {
+                            let contentW = max(240, geo.size.width - 2 * Theme.s4)
+                            let viewerList = allProjectViewerItems
+                            ForEach(app.groups) { group in
+                                FeedEntryCard(
+                                    app: app,
+                                    group: group,
+                                    containerWidth: contentW,
+                                    allViewerItems: viewerList
+                                )
+                                .id(group.id)
+                            }
+                        }
+                        Color.clear
+                            .frame(height: 1)
+                            .id("feed-bottom")
+                    }
+                    .padding(.top, Theme.s4)
+                    .padding(.horizontal, Theme.s4)
+                    .padding(.bottom, 190)
+                }
+                .onAppear {
+                    viewportWidth = geo.size.width
+                    scrollToBottom(proxy: proxy, animated: false)
+                }
+                .onChange(of: geo.size.width) { _, newW in
+                    viewportWidth = newW
+                }
+                .onChange(of: app.scrollToBottomToken) { _, _ in
+                    scrollToBottom(proxy: proxy, animated: true)
+                }
+                .onChange(of: app.selectedProjectID) { _, _ in
+                    scrollToBottom(proxy: proxy, animated: false)
+                }
+            }
+        }
+        .background(Theme.bg)
+    }
+
+    private func scrollToBottom(proxy: ScrollViewProxy, animated: Bool) {
+        DispatchQueue.main.async {
+            if animated {
+                withAnimation(.easeOut(duration: 0.2)) {
+                    proxy.scrollTo("feed-bottom", anchor: .bottom)
+                }
+            } else {
+                proxy.scrollTo("feed-bottom", anchor: .bottom)
+            }
+        }
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: Theme.s2) {
+            Image(systemName: "photo.on.rectangle")
+                .font(.system(size: 32))
+                .foregroundStyle(Theme.faint)
+            Text("No prompts in this project yet")
+                .font(Theme.fontMD(.medium))
+                .foregroundStyle(Theme.muted)
+            Text("Type a prompt below and press ⌘↩ to generate.")
+                .font(Theme.fontSM())
+                .foregroundStyle(Theme.faint)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 80)
+    }
+}
+
+private enum FeedSlot: Justifiable, Equatable, Identifiable {
+    case image(gen: Generation, img: StoredImage, aspect: Double)
+    case running(gen: Generation, imageIndex: Int, imageCount: Int, aspect: Double)
+    case waiting(gen: Generation, imageIndex: Int, imageCount: Int, aspect: Double)
+
+    var id: String {
+        switch self {
+        case .image(let g, let img, _): return "img-\(g.id)-\(img.position)-\(img.filename)"
+        case .running(let g, let idx, _, _): return "run-\(g.id)-\(idx)"
+        case .waiting(let g, let idx, _, _): return "wait-\(g.id)-\(idx)"
+        }
+    }
+
+    var aspect: Double {
+        switch self {
+        case .image(_, _, let a), .running(_, _, _, let a), .waiting(_, _, _, let a):
+            return a
+        }
+    }
+}
+
+private struct FeedEntryCard: View {
+    @Bindable var app: AppModel
+    let group: GenerationGroup
+    let containerWidth: CGFloat
+    let allViewerItems: [ViewerItem]
+
+    @State private var expanded = false
+    @State private var hover = false
+
+    private var root: Generation {
+        group.generations.first!
+    }
+
+    private var rootModel: ModelEntry {
+        Catalogue.resolveForHistory(modelID: root.modelID)
+    }
+
+    private var accentColor: Color {
+        Theme.modelColor(for: rootModel.family)
+    }
+
+    private var uniqueModels: [ModelEntry] {
+        var seen = Set<String>()
+        var out: [ModelEntry] = []
+        for g in group.generations {
+            if seen.insert(g.modelID).inserted {
+                out.append(Catalogue.resolveForHistory(modelID: g.modelID))
+            }
+        }
+        return out
+    }
+
+    private var totalImagesCount: Int {
+        let completed = group.generations.reduce(0) { $0 + $1.images.count }
+        let requested = group.generations.reduce(0) { $0 + max($1.n, $1.images.count) }
+        return completed > 0 ? completed : requested
+    }
+
+    private var activeMember: Generation? {
+        group.generations.first(where: { $0.status.isActive })
+    }
+
+    private var failedMembers: [Generation] {
+        group.generations.filter { $0.status == .failed }
+    }
+
+    private var cancelledMembers: [Generation] {
+        group.generations.filter { $0.status == .cancelled && $0.images.isEmpty }
+    }
+
+    private var durationSeconds: Double? {
+        guard let start = root.startedAt, let end = root.finishedAt, end >= start else {
+            return nil
+        }
+        return end - start
+    }
+
+    private var slots: [FeedSlot] {
+        var out: [FeedSlot] = []
+        for gen in group.generations {
+            let genAspect = Double(max(1, gen.width)) / Double(max(1, gen.height))
+            for img in gen.images {
+                let a: Double
+                if let w = img.width, let h = img.height, w > 0, h > 0 {
+                    a = Double(w) / Double(h)
+                } else {
+                    a = genAspect
+                }
+                out.append(.image(gen: gen, img: img, aspect: a))
+            }
+            if gen.status == .running || gen.status == .queued {
+                let owed = max(0, gen.n - gen.images.count)
+                for offset in 0..<owed {
+                    let imgIdx = gen.images.count + offset + 1
+                    if gen.status == .running && offset == 0 {
+                        out.append(.running(gen: gen, imageIndex: imgIdx, imageCount: gen.n, aspect: genAspect))
+                    } else {
+                        out.append(.waiting(gen: gen, imageIndex: imgIdx, imageCount: gen.n, aspect: genAspect))
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.s2) {
+            // Prompt text (clamped to 2 lines, click expands)
+            Text(root.prompt)
+                .font(Theme.fontMD())
+                .lineSpacing(3)
+                .foregroundStyle(Theme.text)
+                .lineLimit(expanded ? nil : 2)
+                .frame(maxWidth: 980, alignment: .leading)
+                .contentShape(Rectangle())
+                .onTapGesture { expanded.toggle() }
+                .help(expanded ? "Click to collapse" : "Click to show full prompt")
+
+            // Tags + hover actions row
+            HStack(alignment: .center, spacing: Theme.s1) {
+                FlowTags(spacing: Theme.s1) {
+                    ForEach(uniqueModels) { m in
+                        Tag(text: m.label, dotColor: Theme.modelColor(for: m.family))
+                    }
+                    Tag(text: "\(root.width)×\(root.height)", mono: true)
+                    if root.steps > 0 {
+                        Tag(text: "\(root.steps) steps", mono: true)
+                    }
+                    if let dur = durationSeconds {
+                        Tag(text: AppModel.formatDuration(dur), mono: true)
+                    }
+                    Tag(text: "\(totalImagesCount) image\(totalImagesCount == 1 ? "" : "s")", mono: true)
+                }
+
+                Spacer(minLength: Theme.s2)
+
+                HStack(spacing: Theme.s1) {
+                    if let active = activeMember {
+                        Button {
+                            app.cancelGeneration(id: active.id)
+                        } label: {
+                            HStack(spacing: Theme.s1) {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: Theme.iconSm))
+                                Text("Cancel")
+                            }
+                        }
+                        .buttonStyle(QISButtonStyle(kind: .danger, size: .s))
+                    }
+
+                    Button {
+                        app.reusePrompt(root.prompt)
+                    } label: {
+                        HStack(spacing: Theme.s1) {
+                            Image(systemName: "text.quote")
+                                .font(.system(size: Theme.iconSm))
+                            Text("Reuse prompt")
+                        }
+                    }
+                    .buttonStyle(QISButtonStyle(kind: .normal, size: .s))
+
+                    Button {
+                        app.reuseSettings(from: root)
+                    } label: {
+                        HStack(spacing: Theme.s1) {
+                            Image(systemName: "arrow.uturn.backward")
+                                .font(.system(size: Theme.iconSm))
+                            Text("Reuse settings")
+                        }
+                    }
+                    .buttonStyle(QISButtonStyle(kind: .normal, size: .s))
+
+                    Button {
+                        app.deleteGroup(group)
+                    } label: {
+                        HStack(spacing: Theme.s1) {
+                            Image(systemName: "trash")
+                                .font(.system(size: Theme.iconSm))
+                            Text("Delete")
+                        }
+                    }
+                    .buttonStyle(QISButtonStyle(kind: .danger, size: .s))
+                }
+                .opacity(hover || activeMember != nil ? 1 : 0)
+                .animation(.easeOut(duration: 0.15), value: hover)
+            }
+            .frame(minHeight: Theme.controlSm)
+
+            // Justified image / pending rows
+            let innerWidth = Double(max(200, containerWidth - 2 * Theme.s3))
+            let rows = Justify.justifyRows(
+                slots,
+                options: JustifyOptions(containerWidth: innerWidth, targetHeight: 280, gap: 8)
+            )
+            if !rows.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                        HStack(spacing: 8) {
+                            ForEach(row.items) { slot in
+                                let tileW = max(48, floor(slot.aspect * row.height))
+                                let tileH = max(48, floor(row.height))
+                                slotView(slot, width: tileW, height: tileH)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Failed / cancelled messages in plain words
+            ForEach(failedMembers) { failed in
+                HStack(spacing: Theme.s2) {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: Theme.iconSm))
+                        .foregroundStyle(Theme.down)
+                    Text(failed.error ?? "Generation failed")
+                        .font(Theme.fontSM())
+                        .foregroundStyle(Theme.down)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, Theme.s2)
+                .padding(.vertical, Theme.s1)
+                .background(RoundedRectangle(cornerRadius: Theme.radius).fill(Theme.downTint))
+            }
+
+            ForEach(cancelledMembers) { _ in
+                Text("Generation cancelled")
+                    .font(Theme.fontXS())
+                    .foregroundStyle(Theme.faint)
+            }
+        }
+        .padding(Theme.s3)
+        .background(RoundedRectangle(cornerRadius: Theme.radiusLg).fill(Theme.panel))
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.radiusLg)
+                .stroke(Theme.lineSoft, lineWidth: 1)
+        )
+        .overlay(alignment: .leading) {
+            UnevenRoundedRectangle(
+                topLeadingRadius: 0,
+                bottomLeadingRadius: 0,
+                bottomTrailingRadius: 3,
+                topTrailingRadius: 3
+            )
+            .fill(accentColor)
+            .frame(width: 3)
+            .padding(.vertical, 14)
+        }
+        .onHover { hover = $0 }
+    }
+
+    @ViewBuilder
+    private func slotView(_ slot: FeedSlot, width: Double, height: Double) -> some View {
+        switch slot {
+        case .image(let gen, let img, _):
+            ImageTileView(
+                app: app,
+                generation: gen,
+                image: img,
+                width: width,
+                height: height,
+                allViewerItems: allViewerItems
+            )
+        case .running(let gen, let imageIndex, let imageCount, _):
+            RunningSlotView(
+                app: app,
+                generation: gen,
+                imageIndex: imageIndex,
+                imageCount: imageCount,
+                width: width,
+                height: height
+            )
+        case .waiting(_, let imageIndex, let imageCount, _):
+            WaitingSlotView(
+                imageIndex: imageIndex,
+                imageCount: imageCount,
+                width: width,
+                height: height
+            )
+        }
+    }
+}
+
+private struct ImageTileView: View {
+    @Bindable var app: AppModel
+    let generation: Generation
+    let image: StoredImage
+    let width: Double
+    let height: Double
+    let allViewerItems: [ViewerItem]
+    @State private var hover = false
+
+    var body: some View {
+        ZStack(alignment: .bottomLeading) {
+            Group {
+                if let nsImg = ImageCache.thumbnail(for: image.filename, paths: app.paths) {
+                    Image(nsImage: nsImg)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    Theme.sunken
+                }
+            }
+            .frame(width: width, height: height)
+            .clipped()
+
+            if hover {
+                LinearGradient(
+                    colors: [.black.opacity(0.35), .clear, .clear, .black.opacity(0.55)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .allowsHitTesting(false)
+
+                Tag(text: "seed \(image.seed)", mono: true)
+                    .padding(.leading, Theme.s2)
+                    .padding(.bottom, Theme.s2)
+            }
+        }
+        .frame(width: width, height: height)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.radius))
+        .contentShape(RoundedRectangle(cornerRadius: Theme.radius))
+        .onHover { hover = $0 }
+        .onTapGesture {
+            let targetID = "\(generation.id)-\(image.position)-\(image.filename)"
+            if let idx = allViewerItems.firstIndex(where: { $0.id == targetID }) {
+                app.openViewer(items: allViewerItems, index: idx)
+            }
+        }
+    }
+}
+
+private struct RunningSlotView: View {
+    @Bindable var app: AppModel
+    let generation: Generation
+    let imageIndex: Int
+    let imageCount: Int
+    let width: Double
+    let height: Double
+
+    private var progress: QueueProgress? {
+        guard let p = app.progress, p.generationID == generation.id else { return nil }
+        return p
+    }
+
+    private var fraction: Double {
+        guard let p = progress, p.steps > 0 else { return 0 }
+        return min(1.0, max(0.0, Double(p.step) / Double(p.steps)))
+    }
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: Theme.radius)
+                .fill(Theme.sunken)
+                .overlay(
+                    RoundedRectangle(cornerRadius: Theme.radius)
+                        .stroke(Theme.line, lineWidth: 1)
+                )
+
+            VStack(alignment: .leading) {
+                // Top-left status pill (S height = 28)
+                HStack(spacing: Theme.s1) {
+                    QISSpinner()
+                    statusLabel
+                }
+                .padding(.horizontal, Theme.s2)
+                .frame(height: Theme.controlSm)
+                .background(RoundedRectangle(cornerRadius: Theme.radius).fill(Theme.bg.opacity(0.82)))
+
+                Spacer()
+
+                // Bottom progress bar + ETA label
+                HStack(spacing: Theme.s2) {
+                    GeometryReader { g in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.white.opacity(0.12))
+                            Capsule()
+                                .fill(Theme.accent)
+                                .frame(width: g.size.width * fraction)
+                        }
+                    }
+                    .frame(height: 4)
+
+                    if let eta = progress?.etaSeconds {
+                        Text("\(AppModel.formatDuration(eta)) left")
+                            .font(Theme.fontXS())
+                            .foregroundStyle(Theme.muted)
+                            .padding(.horizontal, Theme.s2)
+                            .frame(height: Theme.controlSm)
+                            .background(RoundedRectangle(cornerRadius: Theme.radius).fill(Theme.bg.opacity(0.82)))
+                    }
+                }
+            }
+            .padding(Theme.s2)
+        }
+        .frame(width: width, height: height)
+    }
+
+    @ViewBuilder
+    private var statusLabel: some View {
+        let imgSuffix = imageCount > 1 ? " · image \(progress?.imageNumber ?? imageIndex) / \(imageCount)" : ""
+        if let p = progress {
+            if let comp = p.loadingComponent {
+                (Text("Loading ").fontWeight(.semibold).foregroundColor(Theme.text)
+                    + Text(componentName(comp) + imgSuffix).foregroundColor(Theme.muted))
+                    .font(Theme.fontXS())
+            } else if p.step > 0 {
+                (Text("Generating ").fontWeight(.semibold).foregroundColor(Theme.text)
+                    + Text("step \(p.step) / \(p.steps)\(imgSuffix)").foregroundColor(Theme.muted))
+                    .font(Theme.fontXS())
+            } else if let stage = p.stage {
+                (Text("Generating ").fontWeight(.semibold).foregroundColor(Theme.text)
+                    + Text("\(stage.rawValue)\(imgSuffix)").foregroundColor(Theme.muted))
+                    .font(Theme.fontXS())
+            } else {
+                Text("Starting\(imgSuffix)")
+                    .font(Theme.fontXS())
+                    .foregroundStyle(Theme.muted)
+            }
+        } else {
+            Text("Starting\(imgSuffix)")
+                .font(Theme.fontXS())
+                .foregroundStyle(Theme.muted)
+        }
+    }
+
+    private func componentName(_ comp: EngineComponent) -> String {
+        switch comp {
+        case .textEncoder: return "text encoder"
+        case .transformer: return "transformer"
+        case .vae: return "VAE"
+        }
+    }
+}
+
+private struct WaitingSlotView: View {
+    let imageIndex: Int
+    let imageCount: Int
+    let width: Double
+    let height: Double
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: Theme.radius)
+                .stroke(Theme.line, style: StrokeStyle(lineWidth: 1, dash: [6, 4]))
+            Text("Waiting · image \(imageIndex) of \(imageCount)")
+                .font(Theme.fontSM())
+                .foregroundStyle(Theme.faint)
+        }
+        .frame(width: width, height: height)
+    }
+}

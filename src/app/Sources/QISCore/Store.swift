@@ -683,6 +683,110 @@ public final class Store: @unchecked Sendable {
         }
     }
 
+    /// Lists all `running` and `queued` generations (running first, then queued in FIFO order).
+    public func listActiveGenerations() throws -> [Generation] {
+        try withLock {
+            let stmt = try prepare(
+                """
+                SELECT
+                    id, project_id, group_id, prompt, negative_prompt,
+                    rewritten_prompt, rewrite_error, model_id, kind, n,
+                    width, height, steps, params, seeds, context_image,
+                    status, error, created_at, started_at, finished_at
+                FROM generations
+                WHERE status IN ('running', 'queued')
+                ORDER BY CASE WHEN status = 'running' THEN 0 ELSE 1 END, created_at ASC, rowid ASC;
+                """
+            )
+            defer { sqlite3_finalize(stmt) }
+            var results: [Generation] = []
+            while true {
+                let rc = sqlite3_step(stmt)
+                if rc == SQLITE_DONE { break }
+                guard rc == SQLITE_ROW else { throw lastError(rc) }
+                results.append(try decodeGenerationRow(stmt))
+            }
+            let imagesByGen = try fetchImages(forGenerationIDs: results.map(\.id))
+            for i in results.indices {
+                results[i].images = imagesByGen[results[i].id] ?? []
+            }
+            return results
+        }
+    }
+
+    /// Moves a `queued` generation one position earlier in the FIFO queue. Returns `true` if moved.
+    @discardableResult
+    public func moveQueuedGenerationUp(id: String) throws -> Bool {
+        try withLock {
+            try inTransaction {
+                let stmt = try prepare(
+                    "SELECT id, created_at FROM generations WHERE status = 'queued' ORDER BY created_at ASC, rowid ASC;"
+                )
+                defer { sqlite3_finalize(stmt) }
+                var rows: [(id: String, createdAt: Double)] = []
+                while true {
+                    let rc = sqlite3_step(stmt)
+                    if rc == SQLITE_DONE { break }
+                    guard rc == SQLITE_ROW else { throw lastError(rc) }
+                    rows.append((columnText(stmt, 0), sqlite3_column_double(stmt, 1)))
+                }
+                guard let idx = rows.firstIndex(where: { $0.id == id }), idx > 0 else {
+                    return false
+                }
+                let prev = rows[idx - 1]
+                let newCreatedAt: Double
+                if idx >= 2 {
+                    let beforePrev = rows[idx - 2]
+                    if beforePrev.createdAt < prev.createdAt {
+                        newCreatedAt = (beforePrev.createdAt + prev.createdAt) / 2.0
+                    } else {
+                        newCreatedAt = prev.createdAt - 0.001
+                    }
+                } else {
+                    newCreatedAt = prev.createdAt - 1.0
+                }
+                let upd = try prepare("UPDATE generations SET created_at = ? WHERE id = ? AND status = 'queued';")
+                defer { sqlite3_finalize(upd) }
+                sqlite3_bind_double(upd, 1, newCreatedAt)
+                bindText(upd, 2, id)
+                try stepDone(upd)
+                return sqlite3_changes(db) > 0
+            }
+        }
+    }
+
+    /// Returns project IDs whose title or any contained generation prompt matches `query` (case-insensitive substring).
+    public func projectIDsMatching(query: String) throws -> Set<String> {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let escaped = trimmed
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "%", with: "\\%")
+            .replacingOccurrences(of: "_", with: "\\_")
+        let pattern = "%\(escaped)%"
+        return try withLock {
+            let sql = """
+            SELECT id FROM projects
+            WHERE lower(COALESCE(title, '')) LIKE lower(?) ESCAPE '\\'
+            UNION
+            SELECT DISTINCT project_id FROM generations
+            WHERE lower(prompt) LIKE lower(?) ESCAPE '\\';
+            """
+            let stmt = try prepare(sql)
+            defer { sqlite3_finalize(stmt) }
+            bindText(stmt, 1, pattern)
+            bindText(stmt, 2, pattern)
+            var ids = Set<String>()
+            while true {
+                let rc = sqlite3_step(stmt)
+                if rc == SQLITE_DONE { break }
+                guard rc == SQLITE_ROW else { throw lastError(rc) }
+                ids.insert(columnText(stmt, 0))
+            }
+            return ids
+        }
+    }
+
     /// Updates the `seeds` JSON array for a generation.
     @discardableResult
     public func updateGenerationSeeds(id: String, seeds: [Int64]) throws -> Generation {

@@ -259,4 +259,44 @@ final class StoreTests: XCTestCase {
         // Deleting non-existent project returns false
         XCTAssertFalse(try store.deleteProject(id: "does-not-exist"))
     }
+
+    func testSearchProjectsAndQueueReorderAndActiveListing() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("qis-store-ui-queries-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try Store(paths: Paths(root: dir))
+        let p1 = try store.createProject(title: "Synthwave")
+        let p2 = try store.createProject(title: "Landscapes")
+        _ = try store.appendGeneration(
+            id: "g1", projectID: p1.id, prompt: "Tokyo night bridge neon",
+            modelID: "krea-2-turbo", width: 1024, height: 1024, steps: 8, seeds: [1], createdAt: 101
+        )
+        _ = try store.appendGeneration(
+            id: "g2", projectID: p2.id, prompt: "Alpine lake at sunrise",
+            modelID: "krea-2-turbo", width: 1024, height: 1024, steps: 8, seeds: [2], createdAt: 201
+        )
+        _ = try store.appendGeneration(
+            id: "g3", projectID: p2.id, prompt: "Desert dunes at dusk",
+            modelID: "krea-2-turbo", width: 1024, height: 1024, steps: 8, seeds: [3], createdAt: 202
+        )
+
+        // Search by title and by prompt text
+        XCTAssertEqual(try store.projectIDsMatching(query: "synth"), Set([p1.id]))
+        XCTAssertEqual(try store.projectIDsMatching(query: "tokyo"), Set([p1.id]))
+        XCTAssertEqual(try store.projectIDsMatching(query: "sunrise"), Set([p2.id]))
+        XCTAssertEqual(try store.projectIDsMatching(query: "nomatch"), Set())
+
+        // Transition g1 to running; active list puts running first, then queued FIFO
+        _ = try store.transitionGeneration(id: "g1", to: .running, now: 300)
+        XCTAssertEqual(try store.listActiveGenerations().map(\.id), ["g1", "g2", "g3"])
+
+        // Move g3 up ahead of g2
+        XCTAssertTrue(try store.moveQueuedGenerationUp(id: "g3"))
+        XCTAssertEqual(try store.listQueuedGenerations().map(\.id), ["g3", "g2"])
+        XCTAssertEqual(try store.listActiveGenerations().map(\.id), ["g1", "g3", "g2"])
+
+        // Moving the first queued item up is a no-op
+        XCTAssertFalse(try store.moveQueuedGenerationUp(id: "g3"))
+    }
 }
