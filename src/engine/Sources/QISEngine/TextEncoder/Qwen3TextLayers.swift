@@ -30,12 +30,14 @@ final class Qwen3TextRotaryEmbedding {
     let dim: Int
     let base: Float
     let scalingFactor: Float
+    let outputFloat32: Bool
     let invFreq: MLXArray
 
-    init(dim: Int, base: Float = 5_000_000.0, scalingFactor: Float = 1.0) {
+    init(dim: Int, base: Float = 5_000_000.0, scalingFactor: Float = 1.0, outputFloat32: Bool = false) {
         self.dim = dim
         self.base = base
         self.scalingFactor = scalingFactor
+        self.outputFloat32 = outputFloat32
         self.invFreq = ropeInverseFrequencies(base: Double(base), dim: dim)
     }
 
@@ -45,8 +47,11 @@ final class Qwen3TextRotaryEmbedding {
         let pos3D = pos2D.asType(.float32).expandedDimensions(axis: -1)  // [B, L, 1]
         let freqs = pos3D * invFreq3D  // [B, L, dim/2]
         let emb = concatenated([freqs, freqs], axis: -1)  // [B, L, dim]
-        let cosVal = cos(emb) * scalingFactor
-        let sinVal = sin(emb) * scalingFactor
+        let cosVal = scalingFactor == 1.0 ? cos(emb) : cos(emb) * scalingFactor
+        let sinVal = scalingFactor == 1.0 ? sin(emb) : sin(emb) * scalingFactor
+        if outputFloat32 {
+            return (cosVal, sinVal)
+        }
         return (cosVal.asType(x.dtype), sinVal.asType(x.dtype))
     }
 }

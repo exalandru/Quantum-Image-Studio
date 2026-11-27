@@ -228,7 +228,7 @@ final class QISEngineServerTests: XCTestCase {
         XCTAssertEqual(ready["protocol"] as? Int, 1)
         XCTAssertNotNil(ready["pid"] as? Int)
         let families = try XCTUnwrap(ready["families"] as? [String])
-        XCTAssertEqual(Set(families), Set(["krea2", "ideogram4", "h3image"]))
+        XCTAssertEqual(Set(families), Set(["krea2", "ideogram4", "h3image", "qwen21"]))
 
         try engine.sendRaw("this is not json\n")
         let err = try XCTUnwrap(try engine.nextEvent(timeout: 5.0))
@@ -855,6 +855,146 @@ final class QISEngineServerTests: XCTestCase {
             }
         }
         XCTAssertTrue(FileManager.default.fileExists(atPath: outAfterCancel.path))
+
+        try engine.sendJSON(["cmd": "quit"])
+        XCTAssertEqual(engine.waitForExit(timeout: 5.0), 0)
+    }
+
+    /// Protocol validation tests for `qwen21`, `negativePrompt`, `guidance`, and multiple-of-32 size rules.
+    func testQwen21ProtocolValidation() throws {
+        let exe = try engineExecutableURL()
+        let engine = try EngineProcess(executableURL: exe)
+        defer { engine.terminateAndWait() }
+
+        let ready = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ready["event"] as? String, "ready")
+
+        let outPath = tempDir.appendingPathComponent("q21.png").path
+        let missingRoot = tempDir.appendingPathComponent("missing-q21").path
+
+        // 1. negativePrompt rejected on non-qwen21 family (krea2)
+        try engine.sendJSON([
+            "cmd": "generate",
+            "id": "v1",
+            "family": "krea2",
+            "weights": ["root": missingRoot],
+            "prompt": "test",
+            "negativePrompt": "blurry",
+            "width": 512,
+            "height": 512,
+            "images": [["seed": 1, "out": outPath]],
+        ])
+        let ev1 = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ev1["event"] as? String, "error")
+        XCTAssertEqual(ev1["id"] as? String, "v1")
+        XCTAssertEqual(ev1["code"] as? String, "invalid")
+
+        // 2. guidance rejected on non-qwen21 family (ideogram4)
+        try engine.sendJSON([
+            "cmd": "generate",
+            "id": "v2",
+            "family": "ideogram4",
+            "weights": ["root": missingRoot],
+            "prompt": "test",
+            "guidance": 4.0,
+            "width": 512,
+            "height": 512,
+            "images": [["seed": 1, "out": outPath]],
+        ])
+        let ev2 = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ev2["event"] as? String, "error")
+        XCTAssertEqual(ev2["id"] as? String, "v2")
+        XCTAssertEqual(ev2["code"] as? String, "invalid")
+
+        // 3. guidance rejected on h3image
+        try engine.sendJSON([
+            "cmd": "generate",
+            "id": "v3",
+            "family": "h3image",
+            "weights": ["root": missingRoot],
+            "prompt": "test",
+            "guidance": 1.0,
+            "width": 512,
+            "height": 512,
+            "images": [["seed": 1, "out": outPath]],
+        ])
+        let ev3 = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ev3["event"] as? String, "error")
+        XCTAssertEqual(ev3["id"] as? String, "v3")
+        XCTAssertEqual(ev3["code"] as? String, "invalid")
+
+        // 4. qwen21 dimensions must be multiples of 32 and >= 32
+        for (reqId, w, h) in [("v4a", 500, 512), ("v4b", 512, 500), ("v4c", 16, 512), ("v4d", 0, 512)] {
+            try engine.sendJSON([
+                "cmd": "generate",
+                "id": reqId,
+                "family": "qwen21",
+                "weights": ["root": missingRoot],
+                "prompt": "test",
+                "width": w,
+                "height": h,
+                "images": [["seed": 1, "out": outPath]],
+            ])
+            let ev = try XCTUnwrap(try engine.nextEvent())
+            XCTAssertEqual(ev["event"] as? String, "error", "expected error for \(reqId)")
+            XCTAssertEqual(ev["id"] as? String, reqId)
+            XCTAssertEqual(ev["code"] as? String, "invalid", "expected invalid for \(reqId)")
+        }
+
+        // 5. qwen21 rejects non-string negativePrompt
+        try engine.sendJSON([
+            "cmd": "generate",
+            "id": "v5",
+            "family": "qwen21",
+            "weights": ["root": missingRoot],
+            "prompt": "test",
+            "negativePrompt": 123,
+            "width": 512,
+            "height": 512,
+            "images": [["seed": 1, "out": outPath]],
+        ])
+        let ev5 = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ev5["event"] as? String, "error")
+        XCTAssertEqual(ev5["id"] as? String, "v5")
+        XCTAssertEqual(ev5["code"] as? String, "invalid")
+
+        // 6. qwen21 rejects negative guidance and boolean guidance
+        for (reqId, badGuidance) in [("v6a", -1.0 as Any), ("v6b", true as Any), ("v6c", "4.0" as Any)] {
+            try engine.sendJSON([
+                "cmd": "generate",
+                "id": reqId,
+                "family": "qwen21",
+                "weights": ["root": missingRoot],
+                "prompt": "test",
+                "guidance": badGuidance,
+                "width": 512,
+                "height": 512,
+                "images": [["seed": 1, "out": outPath]],
+            ])
+            let ev = try XCTUnwrap(try engine.nextEvent())
+            XCTAssertEqual(ev["event"] as? String, "error", "expected error for \(reqId)")
+            XCTAssertEqual(ev["id"] as? String, reqId)
+            XCTAssertEqual(ev["code"] as? String, "invalid", "expected invalid for \(reqId)")
+        }
+
+        // 7. Valid qwen21 fields with missing weights directory -> code: "weights" (proves parameter validation passed)
+        try engine.sendJSON([
+            "cmd": "generate",
+            "id": "v7",
+            "family": "qwen21",
+            "weights": ["root": missingRoot],
+            "prompt": "a red fox",
+            "negativePrompt": "blurry",
+            "guidance": 4.0,
+            "steps": 8,
+            "width": 512,
+            "height": 512,
+            "images": [["seed": 42, "out": outPath]],
+        ])
+        let ev7 = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ev7["event"] as? String, "error")
+        XCTAssertEqual(ev7["id"] as? String, "v7")
+        XCTAssertEqual(ev7["code"] as? String, "weights")
 
         try engine.sendJSON(["cmd": "quit"])
         XCTAssertEqual(engine.waitForExit(timeout: 5.0), 0)

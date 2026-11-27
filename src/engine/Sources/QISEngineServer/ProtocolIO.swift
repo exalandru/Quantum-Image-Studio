@@ -14,6 +14,7 @@ enum EngineFamily: String, CaseIterable {
     case krea2 = "krea2"
     case ideogram4 = "ideogram4"
     case h3image = "h3image"
+    case qwen21 = "qwen21"
 
     static let allNames: [String] = allCases.map(\.rawValue)
 }
@@ -31,6 +32,7 @@ struct GenerateRequest {
     let weightsRoot: String
     let textEncoderPath: String?
     let prompt: String
+    let negativePrompt: String?
     let width: Int
     let height: Int
     let images: [ImageTarget]
@@ -38,6 +40,7 @@ struct GenerateRequest {
     let sampler: Krea2SchedulerKind
     let preset: String
     let minArea: Int
+    let guidance: Float
 }
 
 /// Validation failure mapped to a protocol `error` event.
@@ -204,6 +207,14 @@ private func parseStrictUInt64(_ value: Any?) -> UInt64? {
     return num.uint64Value
 }
 
+private func parseStrictDouble(_ value: Any?) -> Double? {
+    guard let num = value as? NSNumber else { return nil }
+    if CFGetTypeID(num) == CFBooleanGetTypeID() { return nil }
+    let d = num.doubleValue
+    guard d.isFinite else { return nil }
+    return d
+}
+
 // MARK: - Request parsing & validation
 
 enum RequestValidator {
@@ -307,10 +318,29 @@ enum RequestValidator {
         }
 
         // Family-specific parameter & dimension validation (derived from each pipeline/latent creator).
-        var steps = 8
+        var steps = family == .qwen21 ? Qwen21Constants.defaultSteps : 8
         var sampler: Krea2SchedulerKind = .erSDE
         var preset = "V4_DEFAULT_20"
         var minArea = H3ImageConstants.defaultMinGenerationArea
+        var negativePrompt: String? = nil
+        var guidance: Float = Qwen21Constants.defaultGuidance
+
+        if family != .qwen21 {
+            if obj["negativePrompt"] != nil {
+                throw RequestValidationError(
+                    id: id,
+                    code: .invalid,
+                    message: "'negativePrompt' is only supported for family 'qwen21'"
+                )
+            }
+            if obj["guidance"] != nil {
+                throw RequestValidationError(
+                    id: id,
+                    code: .invalid,
+                    message: "'guidance' is only supported for family 'qwen21'"
+                )
+            }
+        }
 
         switch family {
         case .krea2:
@@ -369,6 +399,31 @@ enum RequestValidator {
                 }
                 minArea = parsedMinArea
             }
+
+        case .qwen21:
+            do {
+                try Qwen21LatentCreator.validateDimensions(width: width, height: height)
+            } catch {
+                throw RequestValidationError(id: id, code: .invalid, message: "\(error)")
+            }
+            if let rawSteps = obj["steps"] {
+                guard let parsedSteps = parseStrictInt(rawSteps), parsedSteps >= 1 else {
+                    throw RequestValidationError(id: id, code: .invalid, message: "qwen21 steps must be an integer >= 1")
+                }
+                steps = parsedSteps
+            }
+            if let rawNeg = obj["negativePrompt"] {
+                guard let neg = rawNeg as? String else {
+                    throw RequestValidationError(id: id, code: .invalid, message: "qwen21 negativePrompt must be a string")
+                }
+                negativePrompt = neg
+            }
+            if let rawGuidance = obj["guidance"] {
+                guard let parsedGuidance = parseStrictDouble(rawGuidance), parsedGuidance >= 0.0 else {
+                    throw RequestValidationError(id: id, code: .invalid, message: "qwen21 guidance must be a finite number >= 0")
+                }
+                guidance = Float(parsedGuidance)
+            }
         }
 
         // Validate weights directory and required files before loading anything.
@@ -380,13 +435,15 @@ enum RequestValidator {
             weightsRoot: root,
             textEncoderPath: textEncoderPath,
             prompt: prompt,
+            negativePrompt: negativePrompt,
             width: width,
             height: height,
             images: images,
             steps: steps,
             sampler: sampler,
             preset: preset,
-            minArea: minArea
+            minArea: minArea,
+            guidance: guidance
         )
     }
 
@@ -472,6 +529,37 @@ enum RequestValidator {
             }
             guard fileExists(teIndex) || fileExists(teSingle) || fileExists(teShard1) else {
                 throw RequestValidationError(id: id, code: .weights, message: "missing h3image text_encoder weights in: \(paths.textEncoderDirectory.path)")
+            }
+
+        case .qwen21:
+            let paths = Qwen21ModelPaths(snapshotRoot: rootURL)
+            guard isDirectory(paths.transformerDirectory.path) else {
+                throw RequestValidationError(id: id, code: .weights, message: "missing qwen21 transformer directory: \(paths.transformerDirectory.path)")
+            }
+            let trIndex = paths.transformerDirectory.appendingPathComponent("diffusion_pytorch_model.safetensors.index.json").path
+            let trSingle = paths.transformerDirectory.appendingPathComponent("diffusion_pytorch_model.safetensors").path
+            if let missing = missingShards(indexPath: trIndex) {
+                throw RequestValidationError(id: id, code: .weights, message: "missing qwen21 transformer shards: \(missing.joined(separator: ", "))")
+            }
+            guard fileExists(trIndex) || fileExists(trSingle) else {
+                throw RequestValidationError(id: id, code: .weights, message: "missing qwen21 transformer weights in: \(paths.transformerDirectory.path)")
+            }
+            guard isDirectory(paths.textEncoderDirectory.path) else {
+                throw RequestValidationError(id: id, code: .weights, message: "missing qwen21 text_encoder directory: \(paths.textEncoderDirectory.path)")
+            }
+            let teIndex = paths.textEncoderDirectory.appendingPathComponent("model.safetensors.index.json").path
+            let teSingle = paths.textEncoderDirectory.appendingPathComponent("model.safetensors").path
+            if let missing = missingShards(indexPath: teIndex) {
+                throw RequestValidationError(id: id, code: .weights, message: "missing qwen21 text_encoder shards: \(missing.joined(separator: ", "))")
+            }
+            guard fileExists(teIndex) || fileExists(teSingle) else {
+                throw RequestValidationError(id: id, code: .weights, message: "missing qwen21 text_encoder weights in: \(paths.textEncoderDirectory.path)")
+            }
+            guard fileExists(paths.processorDirectory.appendingPathComponent("tokenizer.json").path) else {
+                throw RequestValidationError(id: id, code: .weights, message: "missing qwen21 processor tokenizer.json in: \(paths.processorDirectory.path)")
+            }
+            guard fileExists(paths.vaeURL.path) else {
+                throw RequestValidationError(id: id, code: .weights, message: "missing qwen21 vae weights: \(paths.vaeURL.path)")
             }
         }
     }

@@ -14,6 +14,7 @@ public struct Qwen3TextConfig: Sendable, Equatable {
     public let headDim: Int
     public let useFP8Linear: Bool
     public let loadFinalNorm: Bool
+    public let ropeOutputFloat32: Bool
 
     public init(
         vocabSize: Int = 151_936,
@@ -26,7 +27,8 @@ public struct Qwen3TextConfig: Sendable, Equatable {
         rmsNormEps: Float = 1e-6,
         headDim: Int = 128,
         useFP8Linear: Bool = false,
-        loadFinalNorm: Bool = true
+        loadFinalNorm: Bool = true,
+        ropeOutputFloat32: Bool = false
     ) {
         self.vocabSize = vocabSize
         self.hiddenSize = hiddenSize
@@ -39,6 +41,7 @@ public struct Qwen3TextConfig: Sendable, Equatable {
         self.headDim = headDim
         self.useFP8Linear = useFP8Linear
         self.loadFinalNorm = loadFinalNorm
+        self.ropeOutputFloat32 = ropeOutputFloat32
     }
 
     public static let krea2 = Qwen3TextConfig()
@@ -72,5 +75,23 @@ public struct Qwen3TextConfig: Sendable, Equatable {
         headDim: 128,
         useFP8Linear: false,
         loadFinalNorm: false
+    )
+
+    /// Qwen-Image 2.1 conditioner: Qwen3-VL 8B (36 × 4096, bf16), tapped at the final decoder layer
+    /// before the final RMSNorm (`hidden_states[36]`). Uses float32 RoPE cos/sin matching
+    /// `qds/qwen21/conditioner.py`'s `_TextRotaryEmbedding`.
+    public static let qwen21 = Qwen3TextConfig(
+        vocabSize: 151_936,
+        hiddenSize: 4096,
+        numHiddenLayers: 36,
+        numAttentionHeads: 32,
+        numKeyValueHeads: 8,
+        intermediateSize: 12288,
+        ropeTheta: 5_000_000.0,
+        rmsNormEps: 1e-6,
+        headDim: 128,
+        useFP8Linear: false,
+        loadFinalNorm: false,
+        ropeOutputFloat32: true
     )
 }

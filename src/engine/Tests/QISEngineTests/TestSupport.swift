@@ -146,6 +146,37 @@ enum TestPaths {
         return p
     }
 
+    static let qwen21SnapshotRoot = URL(
+        fileURLWithPath: ProcessInfo.processInfo.environment["QIS_QWEN21_SNAPSHOT"]
+            ?? "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--Qwen--Qwen-Image-2.1/snapshots/d26bb61231c349cf6b7896fa83353113880e1ba3",
+        isDirectory: true
+    )
+
+    static var qwen21Paths: Qwen21ModelPaths {
+        Qwen21ModelPaths(snapshotRoot: qwen21SnapshotRoot)
+    }
+
+    static func requireQwen21Paths() throws -> Qwen21ModelPaths {
+        let p = qwen21Paths
+        try XCTSkipUnless(
+            FileManager.default.fileExists(atPath: p.transformerDirectory.appendingPathComponent("diffusion_pytorch_model.safetensors.index.json").path),
+            "Qwen21 transformer weights missing: \(p.transformerDirectory.path)"
+        )
+        try XCTSkipUnless(
+            FileManager.default.fileExists(atPath: p.textEncoderDirectory.appendingPathComponent("model.safetensors.index.json").path),
+            "Qwen21 text encoder weights missing: \(p.textEncoderDirectory.path)"
+        )
+        try XCTSkipUnless(
+            FileManager.default.fileExists(atPath: p.processorDirectory.appendingPathComponent("tokenizer.json").path),
+            "Qwen21 processor missing: \(p.processorDirectory.path)"
+        )
+        try XCTSkipUnless(
+            FileManager.default.fileExists(atPath: p.vaeURL.path),
+            "Qwen21 VAE weights missing: \(p.vaeURL.path)"
+        )
+        return p
+    }
+
     static func loadGolden(_ relativePath: String) throws -> [String: MLXArray] {
         do {
             return try Goldens.load(relativePath)

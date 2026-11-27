@@ -8,6 +8,7 @@ final class EngineRunner {
         case krea2(root: String, pipeline: Krea2Pipeline)
         case ideogram4(root: String, pipeline: Ideogram4Pipeline)
         case h3image(root: String, textEncoder: String?, pipeline: H3ImagePipeline)
+        case qwen21(root: String, pipeline: Qwen21Pipeline)
     }
 
     private var resident: Resident?
@@ -119,6 +120,24 @@ final class EngineRunner {
                         try writeH3ImageUInt8PNG(imageU8, to: partURL, outputWidth: req.width, outputHeight: req.height)
                     }
                 }
+
+            case .qwen21:
+                let pipeline = acquireQwen21(root: req.weightsRoot)
+                try pipeline.generate(
+                    prompt: req.prompt,
+                    negativePrompt: req.negativePrompt,
+                    width: req.width,
+                    height: req.height,
+                    steps: req.steps,
+                    guidance: req.guidance,
+                    seeds: seeds,
+                    shouldCancel: shouldCancel,
+                    onEvent: onEvent
+                ) { index, seed, decoded, imageSeconds in
+                    try finishImage(index: index, seed: seed, seconds: imageSeconds) { partURL in
+                        try writeQwen21PNG(decoded, to: partURL)
+                    }
+                }
             }
 
             let wallSeconds = CFAbsoluteTimeGetCurrent() - reqStart
@@ -194,6 +213,20 @@ final class EngineRunner {
         )
         let pipeline = H3ImagePipeline(paths: paths, quantize8Bit: true)
         resident = .h3image(root: root, textEncoder: textEncoder, pipeline: pipeline)
+        return pipeline
+    }
+
+    private func acquireQwen21(root: String) -> Qwen21Pipeline {
+        if case .qwen21(let existingRoot, let pipeline) = resident, existingRoot == root {
+            return pipeline
+        }
+        if resident != nil {
+            resident = nil
+            Memory.clearCache()
+        }
+        let paths = Qwen21ModelPaths(snapshotRoot: URL(fileURLWithPath: root, isDirectory: true))
+        let pipeline = Qwen21Pipeline(paths: paths, quantize8Bit: true)
+        resident = .qwen21(root: root, pipeline: pipeline)
         return pipeline
     }
 

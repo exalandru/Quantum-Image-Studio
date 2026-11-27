@@ -56,3 +56,42 @@ def install() -> None:
         self.inv_freq = inverse_frequencies(self.base, dim)
 
     qwen3_text_rope.Qwen3TextRotaryEmbedding.__init__ = text_init_exact
+
+    # QDS's Qwen-Image 2.1 RoPE classes (only present when PYTHONPATH includes src/server).
+    try:
+        from qds.qwen21 import conditioner as qwen21_cond
+        from qds.qwen21 import transformer as qwen21_tr
+    except ImportError:
+        return
+
+    q21_text_init = qwen21_cond._TextRotaryEmbedding.__init__
+
+    def q21_text_init_exact(self, dim, *args, **kwargs):
+        q21_text_init(self, dim, *args, **kwargs)
+        self._inv_freq = inverse_frequencies(self.base, dim)
+
+    qwen21_cond._TextRotaryEmbedding.__init__ = q21_text_init_exact
+
+    q21_vis_init = qwen21_cond._NonParamVisionRotary.__init__
+
+    def q21_vis_init_exact(self, dim, theta=10000.0):
+        q21_vis_init(self, dim, theta=theta)
+        self._inv_freq = inverse_frequencies(theta, dim)
+
+    qwen21_cond._NonParamVisionRotary.__init__ = q21_vis_init_exact
+
+    def q21_rope_init_exact(self, theta=10000, axes_dim=(16, 56, 56)):
+        self.theta = theta
+        self.axes_dim = axes_dim
+        pos_index = mx.arange(8192)
+        neg_index = mx.arange(1024)[::-1] * -1 - 1
+        all_indices = mx.concatenate([pos_index, neg_index], axis=0)
+        self.cos_tables = []
+        self.sin_tables = []
+        for dim in axes_dim:
+            scale = inverse_frequencies(theta, dim)
+            angles = mx.outer(all_indices.astype(mx.float32), scale)
+            self.cos_tables.append(mx.cos(angles))
+            self.sin_tables.append(mx.sin(angles))
+
+    qwen21_tr.Qwen21Rope.__init__ = q21_rope_init_exact

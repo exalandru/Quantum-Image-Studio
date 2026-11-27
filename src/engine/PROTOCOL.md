@@ -27,15 +27,17 @@ line goes to stderr (the host redirects it to `logs/engine.log`).
 | Field | Type | Required | Notes |
 |---|---|---|---|
 | `id` | string | yes | Echoed on every event of this request. |
-| `family` | `"krea2"` \| `"ideogram4"` \| `"h3image"` | yes | |
+| `family` | `"krea2"` \| `"ideogram4"` \| `"h3image"` \| `"qwen21"` | yes | |
 | `weights` | object | yes | `{"root": <snapshot dir>}`; H3 also `"textEncoder": <dir>`. Paths are absolute; the engine never downloads. |
 | `prompt` | string | yes | Ideogram 4: a JSON caption or plain text, as its pipeline accepts. |
-| `width`, `height` | int | yes | Validated per family (multiples, bounds); invalid → `error` `code: "invalid"`. |
+| `width`, `height` | int | yes | Validated per family (multiples, bounds; `qwen21` requires >= 32 and multiples of 32); invalid → `error` `code: "invalid"`. |
 | `images` | array of `{"seed": uint64, "out": string}` | yes | 1..16 entries. Seeds are always concrete (the app draws them). `out` is an absolute `.png` path, written atomically (`<out>.part` then rename). The prompt is encoded **once** for all entries. |
-| `steps` | int | no | Krea 2 only (default 8). |
+| `steps` | int | no | Krea 2 (default 8) or Qwen-Image 2.1 (default 40). |
 | `sampler` | `"er_sde"` \| `"euler"` | no | Krea 2 only (default `er_sde`). |
 | `preset` | string | no | Ideogram 4 only (`V4_TURBO_12`, `V4_DEFAULT_20`, `V4_QUALITY_48`; default `V4_DEFAULT_20`). |
 | `minArea` | int | no | H3-Image only (default as the pipeline). |
+| `negativePrompt` | string | no | Qwen-Image 2.1 only (rejected for other families). Used for true CFG when `guidance > 1.0` and non-empty. |
+| `guidance` | float | no | Qwen-Image 2.1 only (rejected for other families; finite float >= 0, default 1.0). |
 
 ## Events (stdout)
 

@@ -62,7 +62,8 @@ public final class Qwen3TextEncoder {
 
         self.rotaryEmb = Qwen3TextRotaryEmbedding(
             dim: config.headDim,
-            base: config.ropeTheta
+            base: config.ropeTheta,
+            outputFloat32: config.ropeOutputFloat32
         )
 
         for entry in Self.skippedKeyPrefixes {
