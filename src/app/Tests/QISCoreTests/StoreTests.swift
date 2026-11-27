@@ -99,9 +99,15 @@ final class StoreTests: XCTestCase {
         let gCancDone = try store.transitionGeneration(id: gCanc.id, to: .cancelled, now: 212)
         XCTAssertEqual(gCancDone.status, .cancelled)
 
-        // Forbidden from queued: completed, failed, cancelled, queued
+        // Valid: queued -> cancelled directly (cancel before running)
+        let gCancQueued = try newGen()
+        let gCancQueuedDone = try store.transitionGeneration(id: gCancQueued.id, to: .cancelled, now: 213)
+        XCTAssertEqual(gCancQueuedDone.status, .cancelled)
+        XCTAssertEqual(gCancQueuedDone.finishedAt, 213)
+
+        // Forbidden from queued: completed, failed, queued
         let gQ = try newGen()
-        for bad: GenerationStatus in [.completed, .failed, .cancelled, .queued] {
+        for bad: GenerationStatus in [.completed, .failed, .queued] {
             XCTAssertThrowsError(try store.transitionGeneration(id: gQ.id, to: bad)) { err in
                 XCTAssertEqual(err as? StoreError, .invalidStatusTransition(from: .queued, to: bad))
             }

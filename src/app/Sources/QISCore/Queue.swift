@@ -1,0 +1,716 @@
+import CoreGraphics
+import Foundation
+import ImageIO
+import UniformTypeIdentifiers
+
+// MARK: - Thumbnail Generator
+
+/// Generates gallery thumbnails natively via ImageIO.
+/// Format: JPEG (`.jpg`, quality 0.85), longest edge 512 px (matching QDS `THUMBNAIL_EDGE = 512`).
+public enum ThumbnailGenerator {
+    public static let longestEdge: Int = 512
+    public static let jpegQuality: Double = 0.85
+
+    @discardableResult
+    public static func generate(
+        from sourceURL: URL,
+        to destinationURL: URL,
+        maxPixelSize: Int = longestEdge
+    ) throws -> Bool {
+        guard let source = CGImageSourceCreateWithURL(sourceURL as CFURL, nil) else {
+            return false
+        }
+        let thumbOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary) else {
+            return false
+        }
+
+        let dir = destinationURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        let tmpURL = dir.appendingPathComponent(".\(destinationURL.lastPathComponent).\(UUID().uuidString.prefix(8)).tmp")
+        guard let dest = CGImageDestinationCreateWithURL(
+            tmpURL as CFURL,
+            UTType.jpeg.identifier as CFString,
+            1,
+            nil
+        ) else {
+            try? FileManager.default.removeItem(at: tmpURL)
+            return false
+        }
+
+        let destOptions: [CFString: Any] = [
+            kCGImageDestinationLossyCompressionQuality: jpegQuality,
+        ]
+        CGImageDestinationAddImage(dest, cgImage, destOptions as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else {
+            try? FileManager.default.removeItem(at: tmpURL)
+            return false
+        }
+
+        if rename(tmpURL.path, destinationURL.path) != 0 {
+            let err = errno
+            try? FileManager.default.removeItem(at: tmpURL)
+            throw NSError(
+                domain: NSPOSIXErrorDomain,
+                code: Int(err),
+                userInfo: [NSLocalizedDescriptionKey: "rename thumbnail failed: \(String(cString: strerror(err)))"]
+            )
+        }
+        return true
+    }
+}
+
+// MARK: - Queue Progress
+
+public struct QueueProgress: Equatable, Sendable {
+    public var generationID: String
+    /// 0-based index of the image currently being generated within the batch.
+    public var imageIndex: Int
+    /// Total images `n` in this generation batch.
+    public var imageCount: Int
+    /// 1-based denoising step within the current image (0 before denoising starts).
+    public var step: Int
+    /// Total denoising steps per image.
+    public var steps: Int
+    public var stage: EngineStage?
+    public var loadingComponent: EngineComponent?
+    /// Estimated remaining seconds derived from measured step durations.
+    public var etaSeconds: Double?
+
+    /// 1-based image number (`1...imageCount`).
+    public var imageNumber: Int {
+        min(imageCount, imageIndex + 1)
+    }
+
+    public init(
+        generationID: String,
+        imageIndex: Int,
+        imageCount: Int,
+        step: Int,
+        steps: Int,
+        stage: EngineStage?,
+        loadingComponent: EngineComponent?,
+        etaSeconds: Double?
+    ) {
+        self.generationID = generationID
+        self.imageIndex = imageIndex
+        self.imageCount = imageCount
+        self.step = step
+        self.steps = steps
+        self.stage = stage
+        self.loadingComponent = loadingComponent
+        self.etaSeconds = etaSeconds
+    }
+}
+
+// MARK: - Generation Queue
+
+/// FIFO GPU generation queue backed directly by `Store`.
+///
+/// A `queued` generation row in SQLite IS the job; the queue holds no separate job list in memory.
+/// Runs strictly one GPU job at a time. `n > 1` is sent as a single `PROTOCOL.md` `generate` request
+/// with concrete seeds `seed, seed+1, ...` so the prompt is encoded once.
+public final class GenerationQueue: @unchecked Sendable {
+    public let store: Store
+    public let engine: EngineHost
+    public let paths: Paths
+
+    public var clock: @Sendable () -> Date = { Date() }
+    public var seedGenerator: @Sendable () -> UInt64 = {
+        UInt64.random(in: 1...UInt64(Int64.max - 1024))
+    }
+    /// Optional override for loading settings (defaults to reading `paths.settingsURL`).
+    public var settingsProvider: (@Sendable () -> Settings)?
+
+    private let lock = NSLock()
+    private var started = false
+    private var paused: Bool
+    private var shuttingDown = false
+    private var workerTask: Task<Void, Never>?
+    private var activeGenerationID: String?
+    private var progress: QueueProgress?
+    private var progressObservers: [UUID: @Sendable (QueueProgress?) -> Void] = [:]
+    private var generationObservers: [UUID: @Sendable (Generation) -> Void] = [:]
+    private var idleContinuations: [CheckedContinuation<Void, Never>] = []
+
+    public init(store: Store, engine: EngineHost, paths: Paths? = nil) {
+        self.store = store
+        self.engine = engine
+        self.paths = paths ?? store.paths
+        let loaded = (try? Settings.load(from: self.paths.settingsURL)) ?? Settings()
+        self.paused = loaded.queuePaused
+    }
+
+    // MARK: - State & Observers
+
+    public var isPaused: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return paused
+    }
+
+    public var currentGenerationID: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return activeGenerationID
+    }
+
+    public var currentProgress: QueueProgress? {
+        lock.lock()
+        defer { lock.unlock() }
+        return progress
+    }
+
+    @discardableResult
+    public func addProgressObserver(_ observer: @escaping @Sendable (QueueProgress?) -> Void) -> UUID {
+        let token = UUID()
+        lock.lock()
+        progressObservers[token] = observer
+        lock.unlock()
+        return token
+    }
+
+    public func removeProgressObserver(_ token: UUID) {
+        lock.lock()
+        progressObservers.removeValue(forKey: token)
+        lock.unlock()
+    }
+
+    @discardableResult
+    public func addGenerationObserver(_ observer: @escaping @Sendable (Generation) -> Void) -> UUID {
+        let token = UUID()
+        lock.lock()
+        generationObservers[token] = observer
+        lock.unlock()
+        return token
+    }
+
+    public func removeGenerationObserver(_ token: UUID) {
+        lock.lock()
+        generationObservers.removeValue(forKey: token)
+        lock.unlock()
+    }
+
+    // MARK: - Control
+
+    /// Marks any leftover `queued`/`running` rows as interrupted (default) and starts the FIFO queue.
+    @discardableResult
+    public func start(markInterrupted: Bool = true) throws -> Int {
+        var interrupted = 0
+        if markInterrupted {
+            interrupted = try store.markInterrupted(now: clock().timeIntervalSince1970)
+        }
+        lock.lock()
+        started = true
+        shuttingDown = false
+        let shouldWake = !paused
+        lock.unlock()
+        if shouldWake {
+            wakeWorker()
+        }
+        return interrupted
+    }
+
+    /// Enqueues a generation into `Store` (if not already present), resolves its `n` concrete seeds,
+    /// and wakes the queue if running and not paused.
+    @discardableResult
+    public func enqueue(_ generation: Generation) throws -> Generation {
+        let concreteSeeds = resolveSeeds(existing: generation.seeds, count: max(1, generation.n))
+        let stored: Generation
+        if let existing = try store.getGeneration(id: generation.id) {
+            if existing.seeds != concreteSeeds {
+                stored = try store.updateGenerationSeeds(id: existing.id, seeds: concreteSeeds)
+            } else {
+                stored = existing
+            }
+        } else {
+            stored = try store.appendGeneration(
+                id: generation.id,
+                projectID: generation.projectID,
+                groupID: generation.groupID == generation.id ? nil : generation.groupID,
+                prompt: generation.prompt,
+                negativePrompt: generation.negativePrompt,
+                rewrittenPrompt: generation.rewrittenPrompt,
+                rewriteError: generation.rewriteError,
+                modelID: generation.modelID,
+                kind: generation.kind,
+                n: max(1, generation.n),
+                width: generation.width,
+                height: generation.height,
+                steps: generation.steps,
+                params: generation.params,
+                seeds: concreteSeeds,
+                contextImage: generation.contextImage,
+                createdAt: generation.createdAt
+            )
+        }
+
+        notifyGeneration(stored)
+        wakeWorker()
+        return stored
+    }
+
+    /// Cancels a generation: `queued` -> `cancelled` immediately; `running` -> engine `cancel`.
+    public func cancel(id: String) throws {
+        guard let gen = try store.getGeneration(id: id) else { return }
+        switch gen.status {
+        case .queued:
+            do {
+                let updated = try store.transitionGeneration(
+                    id: id,
+                    to: .cancelled,
+                    now: clock().timeIntervalSince1970
+                )
+                notifyGeneration(updated)
+            } catch StoreError.invalidStatusTransition {
+                // Race: transitioned to running right before our cancel; forward to engine.
+                engine.cancel(id: id)
+            }
+        case .running:
+            engine.cancel(id: id)
+        case .completed, .failed, .cancelled:
+            break
+        }
+    }
+
+    /// Pauses the queue: lets any running job finish, starts nothing new. Persisted in `Settings`.
+    public func pause() throws {
+        lock.lock()
+        paused = true
+        lock.unlock()
+        var settings = loadSettings()
+        settings.queuePaused = true
+        try settings.save(to: paths.settingsURL)
+    }
+
+    /// Resumes the queue and wakes the worker. Persisted in `Settings`.
+    public func resume() throws {
+        lock.lock()
+        paused = false
+        lock.unlock()
+        var settings = loadSettings()
+        settings.queuePaused = false
+        try settings.save(to: paths.settingsURL)
+        wakeWorker()
+    }
+
+    /// Waits until no job is currently running and (either queue is paused or no queued rows remain).
+    public func waitUntilIdle() async {
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            let isIdle: Bool = lock.withLock {
+                let hasQueued = !paused && ((try? store.nextQueuedGeneration()) != nil)
+                if workerTask == nil && activeGenerationID == nil && (!started || paused || !hasQueued) {
+                    return true
+                }
+                idleContinuations.append(cont)
+                return false
+            }
+            if isIdle {
+                cont.resume()
+            }
+        }
+    }
+
+    /// Stops starting new jobs, awaits the current job if any, and stops the engine host.
+    public func shutdown() async {
+        let task: Task<Void, Never>? = lock.withLock {
+            shuttingDown = true
+            return workerTask
+        }
+        await task?.value
+        await engine.stopAndWait(reason: .requested)
+    }
+
+    // MARK: - Worker Loop
+
+    private func wakeWorker() {
+        lock.withLock {
+            guard started, !paused, !shuttingDown, workerTask == nil else {
+                return
+            }
+            workerTask = Task { [weak self] in
+                await self?.runLoop()
+            }
+        }
+    }
+
+    private func runLoop() async {
+        while true {
+            let shouldStop = lock.withLock { paused || shuttingDown }
+            if shouldStop { break }
+
+            let nextJob: Generation?
+            do {
+                nextJob = try store.nextQueuedGeneration()
+            } catch {
+                break
+            }
+            guard let job = nextJob else { break }
+            await execute(job)
+        }
+
+        let (shouldRestart, waiters): (Bool, [CheckedContinuation<Void, Never>]) = lock.withLock {
+            workerTask = nil
+            activeGenerationID = nil
+            let moreWork = started && !paused && !shuttingDown && ((try? store.nextQueuedGeneration()) != nil)
+            if moreWork {
+                return (true, [])
+            }
+            let list = idleContinuations
+            idleContinuations.removeAll()
+            return (false, list)
+        }
+
+        if shouldRestart {
+            wakeWorker()
+        } else {
+            for w in waiters {
+                w.resume()
+            }
+        }
+    }
+
+    private func execute(_ initialJob: Generation) async {
+        let now = clock().timeIntervalSince1970
+        let runningJob: Generation
+        do {
+            runningJob = try store.transitionGeneration(id: initialJob.id, to: .running, now: now)
+        } catch {
+            // Cancelled or deleted before we could transition it.
+            return
+        }
+
+        lock.withLock {
+            activeGenerationID = runningJob.id
+        }
+        notifyGeneration(runningJob)
+
+        defer {
+            lock.withLock {
+                activeGenerationID = nil
+                progress = nil
+            }
+            publishProgress(nil)
+        }
+
+        // 1. Validate model in catalogue
+        guard let model = Catalogue.model(id: runningJob.modelID) else {
+            finish(id: runningJob.id, status: .failed, error: "Unknown model '\(runningJob.modelID)'")
+            return
+        }
+        guard model.status == .available else {
+            finish(
+                id: runningJob.id,
+                status: .failed,
+                error: "Model '\(model.label)' is not runnable (status: \(model.status.rawValue))"
+            )
+            return
+        }
+
+        // 2. Verify weights on disk (never auto-download)
+        let settings = loadSettings()
+        let resolvedWeights = WeightsResolver.resolve(model: model, settings: settings)
+        guard resolvedWeights.allFilesPresent, let weightPaths = resolvedWeights.weightPaths else {
+            let missingList = resolvedWeights.missingFiles.map(\.relativePath)
+            let detail = missingList.isEmpty
+                ? "snapshot directory missing"
+                : missingList.joined(separator: ", ")
+            finish(
+                id: runningJob.id,
+                status: .failed,
+                error: "code: weights — Missing weight files for \(model.label): \(detail)"
+            )
+            return
+        }
+
+        // 3. Ensure concrete seeds (seed, seed+1, ...) are persisted
+        let count = max(1, runningJob.n)
+        let concreteSeeds = resolveSeeds(existing: runningJob.seeds, count: count)
+        if runningJob.seeds != concreteSeeds {
+            _ = try? store.updateGenerationSeeds(id: runningJob.id, seeds: concreteSeeds)
+        }
+
+        // 4. Allocate images/<uuid>.png targets for the single batch request
+        do {
+            try paths.ensureDirectories()
+        } catch {
+            finish(id: runningJob.id, status: .failed, error: "Cannot prepare output directory: \(error.localizedDescription)")
+            return
+        }
+
+        var targets: [EngineGenerateImageTarget] = []
+        targets.reserveCapacity(count)
+        for seed in concreteSeeds {
+            let filename = "\(UUID().uuidString.lowercased()).png"
+            let outURL = paths.imageURL(filename)
+            targets.append(EngineGenerateImageTarget(seed: UInt64(bitPattern: seed), out: outURL.path))
+        }
+
+        // 5. Build single PROTOCOL.md generate request
+        let genParams: GenerationParameters
+        switch model.family {
+        case .krea2:
+            genParams = GenerationParameters(
+                requestID: runningJob.id,
+                prompt: runningJob.prompt,
+                negativePrompt: runningJob.negativePrompt,
+                width: runningJob.width,
+                height: runningJob.height,
+                steps: runningJob.steps,
+                sampler: runningJob.params.sampler
+            )
+        case .ideogram4:
+            genParams = GenerationParameters(
+                requestID: runningJob.id,
+                prompt: runningJob.prompt,
+                negativePrompt: runningJob.negativePrompt,
+                width: runningJob.width,
+                height: runningJob.height,
+                preset: runningJob.params.preset
+            )
+        case .h3image:
+            genParams = GenerationParameters(
+                requestID: runningJob.id,
+                prompt: runningJob.prompt,
+                negativePrompt: runningJob.negativePrompt,
+                width: runningJob.width,
+                height: runningJob.height,
+                minArea: runningJob.params.minArea
+            )
+        default:
+            genParams = GenerationParameters(
+                requestID: runningJob.id,
+                prompt: runningJob.prompt,
+                negativePrompt: runningJob.negativePrompt,
+                width: runningJob.width,
+                height: runningJob.height
+            )
+        }
+
+        let request: EngineGenerateRequest
+        do {
+            request = try Catalogue.buildGenerateRequest(
+                model: model,
+                parameters: genParams,
+                weights: weightPaths,
+                images: targets
+            )
+        } catch {
+            finish(id: runningJob.id, status: .failed, error: error.localizedDescription)
+            return
+        }
+
+        // Initial progress state
+        let initialProgress = QueueProgress(
+            generationID: runningJob.id,
+            imageIndex: 0,
+            imageCount: count,
+            step: 0,
+            steps: runningJob.steps,
+            stage: nil,
+            loadingComponent: nil,
+            etaSeconds: nil
+        )
+        updateProgress(initialProgress)
+
+        // Track measured step durations for ETA
+        let tracker = ProgressTracker(
+            generationID: runningJob.id,
+            imageCount: count,
+            defaultSteps: runningJob.steps
+        )
+
+        // 6. Execute via EngineHost
+        let outcome: EngineGenerateOutcome
+        do {
+            outcome = try await engine.generate(request) { [weak self] event in
+                guard let self else { return }
+                self.handleEngineEvent(event, job: runningJob, tracker: tracker)
+            }
+        } catch {
+            finish(id: runningJob.id, status: .failed, error: error.localizedDescription)
+            return
+        }
+
+        // 7. Record terminal status
+        switch outcome {
+        case .done:
+            finish(id: runningJob.id, status: .completed, error: nil)
+        case .cancelled:
+            finish(id: runningJob.id, status: .cancelled, error: nil)
+        case .error(let code, let message, _):
+            finish(id: runningJob.id, status: .failed, error: "code: \(code.rawValue) — \(message)")
+        case .died(let message, _, _):
+            finish(id: runningJob.id, status: .failed, error: message)
+        }
+    }
+
+    private func handleEngineEvent(_ event: EngineEvent, job: Generation, tracker: ProgressTracker) {
+        switch event {
+        case .loading(_, let component):
+            let updated = tracker.setLoading(component)
+            updateProgress(updated)
+
+        case .loaded:
+            let updated = tracker.clearLoading()
+            updateProgress(updated)
+
+        case .stage(_, let stage):
+            let updated = tracker.setStage(stage)
+            updateProgress(updated)
+
+        case .step(_, let image, let step, let steps, let seconds):
+            let updated = tracker.recordStep(image: image, step: step, steps: steps, seconds: seconds)
+            updateProgress(updated)
+
+        case .image(_, let imageIndex, let seed, let outPath, _):
+            let outURL = URL(fileURLWithPath: outPath)
+            let filename = outURL.lastPathComponent
+            _ = try? store.addImage(
+                generationID: job.id,
+                position: imageIndex,
+                filename: filename,
+                seed: Int64(bitPattern: seed),
+                width: job.width,
+                height: job.height,
+                now: clock().timeIntervalSince1970
+            )
+            _ = try? ThumbnailGenerator.generate(
+                from: outURL,
+                to: paths.thumbnailURL(filename)
+            )
+            if let refreshed = try? store.getGeneration(id: job.id) {
+                notifyGeneration(refreshed)
+            }
+
+        case .ready, .done, .cancelled, .error, .unloaded:
+            break
+        }
+    }
+
+    private func finish(id: String, status: GenerationStatus, error: String?) {
+        if let updated = try? store.transitionGeneration(
+            id: id,
+            to: status,
+            error: error,
+            now: clock().timeIntervalSince1970
+        ) {
+            notifyGeneration(updated)
+        }
+    }
+
+    private func updateProgress(_ value: QueueProgress) {
+        lock.lock()
+        progress = value
+        lock.unlock()
+        publishProgress(value)
+    }
+
+    private func publishProgress(_ value: QueueProgress?) {
+        lock.lock()
+        let observers = Array(progressObservers.values)
+        lock.unlock()
+        for obs in observers {
+            obs(value)
+        }
+    }
+
+    private func notifyGeneration(_ generation: Generation) {
+        lock.lock()
+        let observers = Array(generationObservers.values)
+        lock.unlock()
+        for obs in observers {
+            obs(generation)
+        }
+    }
+
+    private func loadSettings() -> Settings {
+        if let provider = settingsProvider {
+            return provider()
+        }
+        return (try? Settings.load(from: paths.settingsURL)) ?? Settings()
+    }
+
+    private func resolveSeeds(existing: [Int64], count: Int) -> [Int64] {
+        guard count > 0 else { return [] }
+        if existing.count == count {
+            return existing
+        }
+        let base: Int64
+        if let first = existing.first {
+            base = first
+        } else {
+            let raw = seedGenerator()
+            base = Int64(raw & 0x7FFF_FFFF_FFFF_0000)
+        }
+        return (0..<count).map { base &+ Int64($0) }
+    }
+}
+
+private final class ProgressTracker: @unchecked Sendable {
+    private let lock = NSLock()
+    private var state: QueueProgress
+    private var stepSeconds: [Double] = []
+
+    init(generationID: String, imageCount: Int, defaultSteps: Int) {
+        self.state = QueueProgress(
+            generationID: generationID,
+            imageIndex: 0,
+            imageCount: imageCount,
+            step: 0,
+            steps: defaultSteps,
+            stage: nil,
+            loadingComponent: nil,
+            etaSeconds: nil
+        )
+    }
+
+    func setLoading(_ component: EngineComponent) -> QueueProgress {
+        lock.lock()
+        defer { lock.unlock() }
+        state.loadingComponent = component
+        return state
+    }
+
+    func clearLoading() -> QueueProgress {
+        lock.lock()
+        defer { lock.unlock() }
+        state.loadingComponent = nil
+        return state
+    }
+
+    func setStage(_ stage: EngineStage) -> QueueProgress {
+        lock.lock()
+        defer { lock.unlock() }
+        state.stage = stage
+        return state
+    }
+
+    func recordStep(image: Int, step: Int, steps: Int, seconds: Double) -> QueueProgress {
+        lock.lock()
+        defer { lock.unlock() }
+        if seconds.isFinite && seconds >= 0 {
+            stepSeconds.append(seconds)
+        }
+        state.imageIndex = image
+        state.step = step
+        state.steps = steps
+        state.stage = .denoise
+        state.loadingComponent = nil
+
+        if !stepSeconds.isEmpty {
+            let avg = stepSeconds.reduce(0, +) / Double(stepSeconds.count)
+            let remainingInCurrent = max(0, steps - step)
+            let remainingImages = max(0, state.imageCount - 1 - image)
+            let totalRemainingSteps = remainingInCurrent + remainingImages * max(1, steps)
+            state.etaSeconds = Double(totalRemainingSteps) * avg
+        }
+        return state
+    }
+}

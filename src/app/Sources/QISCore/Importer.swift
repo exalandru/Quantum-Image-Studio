@@ -124,7 +124,7 @@ public enum Importer {
             let thumbName = "\(filename).webp"
             let srcThumb = sourceThumbsDir.appendingPathComponent(thumbName, isDirectory: false)
             if fm.fileExists(atPath: srcThumb.path) {
-                let dstThumb = store.paths.thumbnailURL(filename)
+                let dstThumb = store.paths.legacyWebPThumbnailURL(filename)
                 if fm.fileExists(atPath: dstThumb.path) {
                     thumbnailsSkipped += 1
                 } else {

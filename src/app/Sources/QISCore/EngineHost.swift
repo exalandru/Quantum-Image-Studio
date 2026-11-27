@@ -1,0 +1,904 @@
+import Darwin
+import Foundation
+
+// MARK: - Protocol Event Types (PROTOCOL.md v1)
+
+public enum EngineComponent: String, Codable, Equatable, Sendable {
+    case textEncoder = "text_encoder"
+    case transformer = "transformer"
+    case vae = "vae"
+}
+
+public enum EngineStage: String, Codable, Equatable, Sendable {
+    case encode = "encode"
+    case denoise = "denoise"
+    case decode = "decode"
+}
+
+public enum EngineErrorCode: String, Codable, Equatable, Sendable {
+    case busy = "busy"
+    case invalid = "invalid"
+    case weights = "weights"
+    case `internal` = "internal"
+}
+
+/// Every event defined by `src/engine/PROTOCOL.md`.
+public enum EngineEvent: Equatable, Sendable {
+    case ready(protocolVersion: Int, pid: Int32, families: [String])
+    case loading(id: String, component: EngineComponent)
+    case loaded(id: String, component: EngineComponent, seconds: Double)
+    case stage(id: String, stage: EngineStage)
+    case step(id: String, image: Int, step: Int, steps: Int, seconds: Double)
+    case image(id: String, image: Int, seed: UInt64, out: String, seconds: Double)
+    case done(id: String, width: Int, height: Int, seconds: Double, peakMemoryGB: Double)
+    case cancelled(id: String, completed: [Int])
+    case error(id: String?, code: EngineErrorCode, message: String, completed: [Int])
+    case unloaded
+}
+
+public enum EngineEventParser {
+    public static func parse(_ line: String) -> EngineEvent? {
+        guard line.hasPrefix("{"),
+              let data = line.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let eventName = obj["event"] as? String
+        else {
+            return nil
+        }
+
+        switch eventName {
+        case "ready":
+            guard let proto = intValue(obj["protocol"]),
+                  let pid = intValue(obj["pid"]),
+                  let families = obj["families"] as? [String]
+            else { return nil }
+            return .ready(protocolVersion: proto, pid: Int32(pid), families: families)
+
+        case "loading":
+            guard let id = obj["id"] as? String,
+                  let compRaw = obj["component"] as? String,
+                  let comp = EngineComponent(rawValue: compRaw)
+            else { return nil }
+            return .loading(id: id, component: comp)
+
+        case "loaded":
+            guard let id = obj["id"] as? String,
+                  let compRaw = obj["component"] as? String,
+                  let comp = EngineComponent(rawValue: compRaw),
+                  let seconds = doubleValue(obj["seconds"])
+            else { return nil }
+            return .loaded(id: id, component: comp, seconds: seconds)
+
+        case "stage":
+            guard let id = obj["id"] as? String,
+                  let stageRaw = obj["stage"] as? String,
+                  let stage = EngineStage(rawValue: stageRaw)
+            else { return nil }
+            return .stage(id: id, stage: stage)
+
+        case "step":
+            guard let id = obj["id"] as? String,
+                  let image = intValue(obj["image"]),
+                  let step = intValue(obj["step"]),
+                  let steps = intValue(obj["steps"]),
+                  let seconds = doubleValue(obj["seconds"])
+            else { return nil }
+            return .step(id: id, image: image, step: step, steps: steps, seconds: seconds)
+
+        case "image":
+            guard let id = obj["id"] as? String,
+                  let image = intValue(obj["image"]),
+                  let seed = uint64Value(obj["seed"]),
+                  let out = obj["out"] as? String,
+                  let seconds = doubleValue(obj["seconds"])
+            else { return nil }
+            return .image(id: id, image: image, seed: seed, out: out, seconds: seconds)
+
+        case "done":
+            guard let id = obj["id"] as? String,
+                  let width = intValue(obj["width"]),
+                  let height = intValue(obj["height"]),
+                  let seconds = doubleValue(obj["seconds"]),
+                  let peakMemoryGB = doubleValue(obj["peakMemoryGB"])
+            else { return nil }
+            return .done(id: id, width: width, height: height, seconds: seconds, peakMemoryGB: peakMemoryGB)
+
+        case "cancelled":
+            guard let id = obj["id"] as? String else { return nil }
+            let completed = intArrayValue(obj["completed"]) ?? []
+            return .cancelled(id: id, completed: completed)
+
+        case "error":
+            guard let codeRaw = obj["code"] as? String,
+                  let code = EngineErrorCode(rawValue: codeRaw),
+                  let message = obj["message"] as? String
+            else { return nil }
+            let id = obj["id"] as? String
+            let completed = intArrayValue(obj["completed"]) ?? []
+            return .error(id: id, code: code, message: message, completed: completed)
+
+        case "unloaded":
+            return .unloaded
+
+        default:
+            return nil
+        }
+    }
+
+    private static func intValue(_ raw: Any?) -> Int? {
+        guard let num = raw as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() else { return nil }
+        return num.intValue
+    }
+
+    private static func uint64Value(_ raw: Any?) -> UInt64? {
+        guard let num = raw as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() else { return nil }
+        return num.uint64Value
+    }
+
+    private static func doubleValue(_ raw: Any?) -> Double? {
+        guard let num = raw as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() else { return nil }
+        return num.doubleValue
+    }
+
+    private static func intArrayValue(_ raw: Any?) -> [Int]? {
+        guard let arr = raw as? [Any] else { return nil }
+        return arr.compactMap { intValue($0) }
+    }
+}
+
+// MARK: - Outcome & Errors
+
+public enum EngineStopReason: String, Equatable, Sendable {
+    case requested
+    case idle
+    case died
+}
+
+public enum EngineGenerateOutcome: Equatable, Sendable {
+    case done(width: Int, height: Int, seconds: Double, peakMemoryGB: Double)
+    case cancelled(completed: [Int])
+    case error(code: EngineErrorCode, message: String, completed: [Int])
+    case died(message: String, exitCode: Int32, signal: Int32?)
+}
+
+public enum EngineHostError: Error, LocalizedError, Equatable {
+    case pipeFailed(errno: Int32)
+    case spawnFailed(path: String, errno: Int32, message: String)
+    case readyTimeout(seconds: Double)
+    case exitedBeforeReady(message: String)
+    case writeFailed(message: String)
+    case busy
+    case protocolError(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .pipeFailed(let err):
+            return "pipe() failed: \(String(cString: strerror(err)))"
+        case .spawnFailed(let path, _, let message):
+            return "Cannot start engine (\(message)): \(path)"
+        case .readyTimeout(let seconds):
+            return "The engine did not become ready within \(String(format: "%.1f", seconds)) s"
+        case .exitedBeforeReady(let message):
+            return message
+        case .writeFailed(let message):
+            return message
+        case .busy:
+            return "The engine is already running a request"
+        case .protocolError(let message):
+            return message
+        }
+    }
+}
+
+// MARK: - EngineHost
+
+/// Persistent `qis-engine --serve` host process (QVU `MLXServer` pattern).
+///
+/// Spawns the engine in its own process group (`POSIX_SPAWN_SETPGROUP`), speaks JSON lines on stdin/stdout,
+/// appends stderr to `logs/engine.log`, waits for `ready`, serialises one request at a time, stops on idle,
+/// lazily respawns on the next request after a death, and escalates `stop()` via
+/// `quit` -> `quitGraceSeconds` (3 s) -> `killpg SIGTERM` -> `termGraceSeconds` (10 s) -> `killpg SIGKILL`.
+public final class EngineHost: @unchecked Sendable {
+    public struct Config: Sendable {
+        public var executable: URL
+        public var arguments: [String]
+        public var logURL: URL?
+        public var environment: [String: String]
+        public var idleSeconds: Double
+        public var idleCheckInterval: Double
+        public var readyTimeoutSeconds: Double
+        public var quitGraceSeconds: Double
+        public var termGraceSeconds: Double
+
+        public init(
+            executable: URL,
+            arguments: [String] = ["--serve"],
+            logURL: URL? = nil,
+            environment: [String: String] = [:],
+            idleSeconds: Double = Double(Settings.defaultEngineIdleSeconds),
+            idleCheckInterval: Double = 5.0,
+            readyTimeoutSeconds: Double = 30.0,
+            quitGraceSeconds: Double = 3.0,
+            termGraceSeconds: Double = 10.0
+        ) {
+            self.executable = executable
+            self.arguments = arguments
+            self.logURL = logURL
+            self.environment = environment
+            self.idleSeconds = idleSeconds
+            self.idleCheckInterval = idleCheckInterval
+            self.readyTimeoutSeconds = readyTimeoutSeconds
+            self.quitGraceSeconds = quitGraceSeconds
+            self.termGraceSeconds = termGraceSeconds
+        }
+    }
+
+    private final class ChildSession: @unchecked Sendable {
+        let pid: pid_t
+        var stdinFD: Int32
+        var isReady = false
+        var families: [String] = []
+        var stopRequested = false
+        var stopReason: EngineStopReason = .died
+        var readyWaiters: [CheckedContinuation<Void, Error>] = []
+
+        let exitCondition = NSCondition()
+        var exited = false
+        var waitStatus: Int32 = 0
+
+        init(pid: pid_t, stdinFD: Int32) {
+            self.pid = pid
+            self.stdinFD = stdinFD
+        }
+
+        func markExited(status: Int32) {
+            exitCondition.lock()
+            self.waitStatus = status
+            self.exited = true
+            exitCondition.broadcast()
+            exitCondition.unlock()
+        }
+
+        func waitForExit(timeout: TimeInterval) -> Bool {
+            let deadline = Date().addingTimeInterval(timeout)
+            exitCondition.lock()
+            defer { exitCondition.unlock() }
+            while !exited {
+                if !exitCondition.wait(until: deadline) {
+                    return exited
+                }
+            }
+            return true
+        }
+
+        func waitForExitIndefinitely() {
+            exitCondition.lock()
+            defer { exitCondition.unlock() }
+            while !exited {
+                exitCondition.wait()
+            }
+        }
+    }
+
+    private struct ActiveGenerate {
+        let id: String
+        let onEvent: (@Sendable (EngineEvent) -> Void)?
+        let finish: (EngineGenerateOutcome) -> Void
+    }
+
+    private struct ActiveUnload {
+        let finish: (Result<Void, Error>) -> Void
+    }
+
+    public let config: Config
+    public var clock: @Sendable () -> Date = { Date() }
+    /// Optional dynamic provider for idle timeout (e.g., reading `Settings.engineIdleSeconds`).
+    public var idleSecondsProvider: (@Sendable () -> Double)?
+    /// Called on a background thread when the child process terminates.
+    public var onStop: (@Sendable (EngineStopReason) -> Void)?
+
+    private let lock = NSLock()
+    private var session: ChildSession?
+    private var activeGenerate: ActiveGenerate?
+    private var activeUnload: ActiveUnload?
+    private var lastUse: Date = Date()
+    private var idleTimer: DispatchSourceTimer?
+    private var spawnCount = 0
+
+    public init(config: Config) {
+        self.config = config
+    }
+
+    deinit {
+        stop(reason: .requested)
+    }
+
+    // MARK: - State
+
+    public var isRunning: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return session != nil
+    }
+
+    public var processID: pid_t? {
+        lock.lock()
+        defer { lock.unlock() }
+        return session?.pid
+    }
+
+    public var isBusy: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return activeGenerate != nil || activeUnload != nil
+    }
+
+    public var starts: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return spawnCount
+    }
+
+    public var readyFamilies: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return session?.families ?? []
+    }
+
+    // MARK: - Lifecycle
+
+    /// Ensures the engine process is running and has emitted its `ready` event.
+    public func startIfNeeded() async throws {
+        let (currentSession, alreadyReady): (ChildSession, Bool) = try lock.withLock {
+            if let existing = session {
+                return (existing, existing.isReady)
+            }
+            let spawned = try spawnLocked()
+            return (spawned, false)
+        }
+
+        if alreadyReady {
+            return
+        }
+
+        let timeout = config.readyTimeoutSeconds
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            enum Action {
+                case ready
+                case failed(Error)
+                case wait
+            }
+            let action: Action = lock.withLock {
+                if currentSession.isReady {
+                    return .ready
+                }
+                if session !== currentSession {
+                    if currentSession.exited {
+                        let desc = Self.describeUnexpectedExit(waitStatus: currentSession.waitStatus)
+                        return .failed(EngineHostError.exitedBeforeReady(message: desc.message))
+                    } else {
+                        return .failed(EngineHostError.exitedBeforeReady(message: "The engine stopped before becoming ready"))
+                    }
+                }
+                currentSession.readyWaiters.append(cont)
+                return .wait
+            }
+            switch action {
+            case .ready:
+                cont.resume()
+                return
+            case .failed(let err):
+                cont.resume(throwing: err)
+                return
+            case .wait:
+                break
+            }
+
+            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { [weak self, weak currentSession] in
+                guard let self, let currentSession else { return }
+                let timedOutWaiters: [CheckedContinuation<Void, Error>] = self.lock.withLock {
+                    if self.session === currentSession && !currentSession.isReady && !currentSession.readyWaiters.isEmpty {
+                        let list = currentSession.readyWaiters
+                        currentSession.readyWaiters.removeAll()
+                        return list
+                    }
+                    return []
+                }
+                if !timedOutWaiters.isEmpty {
+                    self.stop(reason: .requested)
+                    for w in timedOutWaiters {
+                        w.resume(throwing: EngineHostError.readyTimeout(seconds: timeout))
+                    }
+                }
+            }
+        }
+    }
+
+    /// Sends one `generate` request and awaits its terminal outcome (`done`, `cancelled`, `error`, or `died`).
+    public func generate(
+        _ request: EngineGenerateRequest,
+        onEvent: (@Sendable (EngineEvent) -> Void)? = nil
+    ) async throws -> EngineGenerateOutcome {
+        try await startIfNeeded()
+        let wireData = try request.toJSONData()
+
+        return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<EngineGenerateOutcome, Error>) in
+            let fdResult: Result<Int32, Error> = lock.withLock {
+                guard let activeSession = session, activeSession.isReady else {
+                    return .failure(EngineHostError.writeFailed(message: "Engine is not running"))
+                }
+                guard activeGenerate == nil, activeUnload == nil else {
+                    return .failure(EngineHostError.busy)
+                }
+                lastUse = clock()
+                activeGenerate = ActiveGenerate(id: request.id, onEvent: onEvent) { outcome in
+                    cont.resume(returning: outcome)
+                }
+                return .success(activeSession.stdinFD)
+            }
+            switch fdResult {
+            case .failure(let err):
+                cont.resume(throwing: err)
+            case .success(let fd):
+                if !writeLine(wireData, to: fd) {
+                    let pending: ActiveGenerate? = lock.withLock {
+                        let p = activeGenerate
+                        activeGenerate = nil
+                        lastUse = clock()
+                        return p
+                    }
+                    pending?.finish(.died(message: "Failed to write request to engine stdin", exitCode: -1, signal: nil))
+                }
+            }
+        }
+    }
+
+    /// Sends cooperative `cancel` for the given request ID.
+    public func cancel(id: String) {
+        let fd = lock.withLock { session?.stdinFD ?? -1 }
+        guard fd >= 0,
+              let data = try? JSONSerialization.data(withJSONObject: ["cmd": "cancel", "id": id])
+        else { return }
+        _ = writeLine(data, to: fd)
+    }
+
+    /// Sends `unload` to release all resident models and awaits `unloaded`.
+    public func unload() async throws {
+        enum PreCheck {
+            case notRunning
+            case busy
+            case proceed
+        }
+        let pre: PreCheck = lock.withLock {
+            guard let activeSession = session, activeSession.isReady else { return .notRunning }
+            guard activeGenerate == nil, activeUnload == nil else { return .busy }
+            return .proceed
+        }
+        switch pre {
+        case .notRunning: return
+        case .busy: throw EngineHostError.busy
+        case .proceed: break
+        }
+
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            enum StartUnload {
+                case notRunning
+                case busy
+                case writeFD(Int32)
+            }
+            let action: StartUnload = lock.withLock {
+                guard let activeSession = session, activeSession.isReady else { return .notRunning }
+                guard activeGenerate == nil, activeUnload == nil else { return .busy }
+                lastUse = clock()
+                activeUnload = ActiveUnload { result in
+                    cont.resume(with: result)
+                }
+                return .writeFD(activeSession.stdinFD)
+            }
+            switch action {
+            case .notRunning:
+                cont.resume()
+            case .busy:
+                cont.resume(throwing: EngineHostError.busy)
+            case .writeFD(let fd):
+                let data = Data("{\"cmd\":\"unload\"}".utf8)
+                if !writeLine(data, to: fd) {
+                    let pending: ActiveUnload? = lock.withLock {
+                        let p = activeUnload
+                        activeUnload = nil
+                        lastUse = clock()
+                        return p
+                    }
+                    pending?.finish(.failure(EngineHostError.writeFailed(message: "Failed to write unload to engine stdin")))
+                }
+            }
+        }
+    }
+
+    /// Stops the engine with `quit` -> `quitGraceSeconds` (3 s) -> `killpg SIGTERM` -> `termGraceSeconds` (10 s) -> `killpg SIGKILL`.
+    public func stop(reason: EngineStopReason = .requested) {
+        guard let stoppingSession = detachForStop(reason: reason) else { return }
+        DispatchQueue.global().async { [config] in
+            Self.escalateTermination(session: stoppingSession, config: config)
+        }
+    }
+
+    /// Stops the engine and awaits full process reaping (`waitpid`).
+    public func stopAndWait(reason: EngineStopReason = .requested) async {
+        guard let stoppingSession = detachForStop(reason: reason) else { return }
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            DispatchQueue.global().async { [config] in
+                Self.escalateTermination(session: stoppingSession, config: config)
+                cont.resume()
+            }
+        }
+    }
+
+    /// Evaluates idle timeout (called periodically by timer and directly by tests with a fake clock).
+    public func checkIdle() {
+        let limit = idleSecondsProvider?() ?? config.idleSeconds
+        guard limit > 0 else { return }
+        lock.lock()
+        let shouldStop = session != nil
+            && activeGenerate == nil
+            && activeUnload == nil
+            && clock().timeIntervalSince(lastUse) >= limit
+        lock.unlock()
+        if shouldStop {
+            stop(reason: .idle)
+        }
+    }
+
+    // MARK: - Honest Death Labels
+
+    /// Translates a POSIX `waitpid` status into a plain-English failure message.
+    public static func describeUnexpectedExit(waitStatus: Int32) -> (message: String, exitCode: Int32, signal: Int32?) {
+        let sig = waitStatus & 0x7f
+        if sig == 0 {
+            let code = (waitStatus >> 8) & 0xff
+            return ("The engine exited unexpectedly (exit status \(code))", code, nil)
+        } else {
+            let code = 128 + sig
+            let message: String
+            switch sig {
+            case SIGKILL:
+                message = "The engine was killed by the system (out of memory?)"
+            case SIGSEGV:
+                message = "The engine crashed (segmentation fault, SIGSEGV)"
+            case SIGABRT:
+                message = "The engine aborted unexpectedly (SIGABRT)"
+            case SIGBUS:
+                message = "The engine crashed (bus error, SIGBUS)"
+            case SIGTERM:
+                message = "The engine was terminated externally (SIGTERM)"
+            default:
+                message = "The engine was terminated by signal \(sig)"
+            }
+            return (message, code, sig)
+        }
+    }
+
+    // MARK: - Internals
+
+    private func detachForStop(reason: EngineStopReason) -> ChildSession? {
+        lock.lock()
+        guard let activeSession = session else {
+            lock.unlock()
+            return nil
+        }
+        activeSession.stopRequested = true
+        activeSession.stopReason = reason
+        let fd = activeSession.stdinFD
+        activeSession.stdinFD = -1
+        session = nil
+        idleTimer?.cancel()
+        idleTimer = nil
+
+        let waiters = activeSession.readyWaiters
+        activeSession.readyWaiters.removeAll()
+        let gen = activeGenerate
+        activeGenerate = nil
+        let unl = activeUnload
+        activeUnload = nil
+        lock.unlock()
+
+        if fd >= 0 {
+            let quit = Data("{\"cmd\":\"quit\"}\n".utf8)
+            _ = quit.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return 0 }
+                return Darwin.write(fd, base, quit.count)
+            }
+            Darwin.close(fd)
+        }
+
+        for w in waiters {
+            w.resume(throwing: EngineHostError.exitedBeforeReady(message: "The engine was stopped"))
+        }
+        gen?.finish(.died(message: "The engine was stopped", exitCode: 0, signal: nil))
+        unl?.finish(.failure(EngineHostError.writeFailed(message: "The engine was stopped")))
+        onStop?(reason)
+        return activeSession
+    }
+
+    private static func escalateTermination(session: ChildSession, config: Config) {
+        if session.waitForExit(timeout: config.quitGraceSeconds) {
+            return
+        }
+        _ = killpg(session.pid, SIGTERM)
+        if session.waitForExit(timeout: config.termGraceSeconds) {
+            return
+        }
+        _ = killpg(session.pid, SIGKILL)
+        session.waitForExitIndefinitely()
+    }
+
+    private func spawnLocked() throws -> ChildSession {
+        var inPipe: [Int32] = [0, 0]
+        var outPipe: [Int32] = [0, 0]
+        guard pipe(&inPipe) == 0 else {
+            throw EngineHostError.pipeFailed(errno: errno)
+        }
+        guard pipe(&outPipe) == 0 else {
+            let err = errno
+            Darwin.close(inPipe[0])
+            Darwin.close(inPipe[1])
+            throw EngineHostError.pipeFailed(errno: err)
+        }
+
+        // Prevent SIGPIPE from terminating the host when writing to a crashed child's stdin.
+        _ = fcntl(inPipe[1], F_SETNOSIGPIPE, 1)
+
+        var fa: posix_spawn_file_actions_t? = nil
+        posix_spawn_file_actions_init(&fa)
+        defer { posix_spawn_file_actions_destroy(&fa) }
+        posix_spawn_file_actions_adddup2(&fa, inPipe[0], STDIN_FILENO)
+        posix_spawn_file_actions_adddup2(&fa, outPipe[1], STDOUT_FILENO)
+        for fd in inPipe + outPipe {
+            posix_spawn_file_actions_addclose(&fa, fd)
+        }
+
+        if let logURL = config.logURL {
+            try? FileManager.default.createDirectory(
+                at: logURL.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            posix_spawn_file_actions_addopen(&fa, STDERR_FILENO, logURL.path, O_WRONLY | O_CREAT | O_APPEND, 0o644)
+        }
+
+        var attr: posix_spawnattr_t? = nil
+        posix_spawnattr_init(&attr)
+        defer { posix_spawnattr_destroy(&attr) }
+        posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETPGROUP))
+        posix_spawnattr_setpgroup(&attr, 0)
+
+        var env = ProcessInfo.processInfo.environment
+        env["MLX_CONV_WINOGRAD"] = env["MLX_CONV_WINOGRAD"] ?? "0"
+        for (k, v) in config.environment {
+            env[k] = v
+        }
+
+        let args = [config.executable.path] + config.arguments
+        let cArgs = args.map { strdup($0) } + [nil]
+        let cEnv = env.map { strdup("\($0.key)=\($0.value)") } + [nil]
+        defer {
+            cArgs.forEach { free($0) }
+            cEnv.forEach { free($0) }
+        }
+
+        var child: pid_t = 0
+        let rc = posix_spawn(&child, config.executable.path, &fa, &attr, cArgs, cEnv)
+        Darwin.close(inPipe[0])
+        Darwin.close(outPipe[1])
+
+        guard rc == 0 else {
+            Darwin.close(inPipe[1])
+            Darwin.close(outPipe[0])
+            throw EngineHostError.spawnFailed(
+                path: config.executable.path,
+                errno: rc,
+                message: String(cString: strerror(rc))
+            )
+        }
+
+        let newSession = ChildSession(pid: child, stdinFD: inPipe[1])
+        self.session = newSession
+        self.spawnCount += 1
+        self.lastUse = clock()
+
+        let timer = DispatchSource.makeTimerSource(queue: .global())
+        timer.schedule(deadline: .now() + config.idleCheckInterval, repeating: config.idleCheckInterval)
+        timer.setEventHandler { [weak self] in
+            self?.checkIdle()
+        }
+        self.idleTimer = timer
+        timer.resume()
+
+        let readFD = outPipe[0]
+        Thread.detachNewThread { [weak self] in
+            var buffer = Data()
+            let chunkSize = 65536
+            let chunk = UnsafeMutablePointer<UInt8>.allocate(capacity: chunkSize)
+            defer { chunk.deallocate() }
+
+            while true {
+                let n = Darwin.read(readFD, chunk, chunkSize)
+                if n < 0 {
+                    if errno == EINTR { continue }
+                    break
+                }
+                if n == 0 { break }
+                buffer.append(chunk, count: n)
+                while let nl = buffer.firstIndex(of: 0x0A) {
+                    let line = String(decoding: buffer[buffer.startIndex..<nl], as: UTF8.self)
+                    buffer.removeSubrange(buffer.startIndex...nl)
+                    self?.handleLine(line, from: newSession)
+                }
+            }
+            if !buffer.isEmpty {
+                let tail = String(decoding: buffer, as: UTF8.self)
+                buffer.removeAll()
+                self?.handleLine(tail, from: newSession)
+            }
+            Darwin.close(readFD)
+
+            var status: Int32 = 0
+            while waitpid(child, &status, 0) < 0 && errno == EINTR {}
+            newSession.markExited(status: status)
+            self?.handleProcessExit(session: newSession, status: status)
+        }
+
+        return newSession
+    }
+
+    private func handleLine(_ line: String, from sourceSession: ChildSession) {
+        guard let event = EngineEventParser.parse(line) else { return }
+
+        switch event {
+        case .ready(_, _, let families):
+            lock.lock()
+            let waiters: [CheckedContinuation<Void, Error>]
+            if session === sourceSession {
+                sourceSession.isReady = true
+                sourceSession.families = families
+                lastUse = clock()
+                waiters = sourceSession.readyWaiters
+                sourceSession.readyWaiters.removeAll()
+            } else {
+                waiters = []
+            }
+            lock.unlock()
+            for w in waiters {
+                w.resume()
+            }
+
+        case .unloaded:
+            lock.lock()
+            guard session === sourceSession else { lock.unlock(); return }
+            let pending = activeUnload
+            activeUnload = nil
+            lastUse = clock()
+            lock.unlock()
+            pending?.finish(.success(()))
+
+        case .loading(let id, _),
+             .loaded(let id, _, _),
+             .stage(let id, _),
+             .step(let id, _, _, _, _),
+             .image(let id, _, _, _, _):
+            lock.lock()
+            guard session === sourceSession, let pending = activeGenerate, pending.id == id else {
+                lock.unlock()
+                return
+            }
+            lock.unlock()
+            pending.onEvent?(event)
+
+        case .done(let id, let width, let height, let seconds, let peakMemoryGB):
+            lock.lock()
+            guard session === sourceSession, let pending = activeGenerate, pending.id == id else {
+                lock.unlock()
+                return
+            }
+            activeGenerate = nil
+            lastUse = clock()
+            lock.unlock()
+            pending.onEvent?(event)
+            pending.finish(.done(width: width, height: height, seconds: seconds, peakMemoryGB: peakMemoryGB))
+
+        case .cancelled(let id, let completed):
+            lock.lock()
+            guard session === sourceSession, let pending = activeGenerate, pending.id == id else {
+                lock.unlock()
+                return
+            }
+            activeGenerate = nil
+            lastUse = clock()
+            lock.unlock()
+            pending.onEvent?(event)
+            pending.finish(.cancelled(completed: completed))
+
+        case .error(let id, let code, let message, let completed):
+            lock.lock()
+            guard session === sourceSession else { lock.unlock(); return }
+            if let id, let pending = activeGenerate, pending.id == id {
+                activeGenerate = nil
+                lastUse = clock()
+                lock.unlock()
+                pending.onEvent?(event)
+                pending.finish(.error(code: code, message: message, completed: completed))
+            } else if id == nil, let unloadPending = activeUnload {
+                activeUnload = nil
+                lastUse = clock()
+                lock.unlock()
+                unloadPending.finish(.failure(EngineHostError.protocolError("\(code.rawValue): \(message)")))
+            } else {
+                lock.unlock()
+            }
+        }
+    }
+
+    private func handleProcessExit(session exitedSession: ChildSession, status: Int32) {
+        lock.lock()
+        let wasCurrent = (session === exitedSession)
+        let wasStopRequested = exitedSession.stopRequested
+        var fdToClose: Int32 = -1
+        var waiters: [CheckedContinuation<Void, Error>] = []
+        var gen: ActiveGenerate?
+        var unl: ActiveUnload?
+
+        if wasCurrent {
+            session = nil
+            idleTimer?.cancel()
+            idleTimer = nil
+            fdToClose = exitedSession.stdinFD
+            exitedSession.stdinFD = -1
+            waiters = exitedSession.readyWaiters
+            exitedSession.readyWaiters.removeAll()
+            gen = activeGenerate
+            activeGenerate = nil
+            unl = activeUnload
+            activeUnload = nil
+        }
+        lock.unlock()
+
+        if fdToClose >= 0 {
+            Darwin.close(fdToClose)
+        }
+
+        guard wasCurrent else { return }
+
+        let desc = Self.describeUnexpectedExit(waitStatus: status)
+        for w in waiters {
+            w.resume(throwing: EngineHostError.exitedBeforeReady(message: desc.message))
+        }
+        if let gen {
+            gen.finish(.died(message: desc.message, exitCode: desc.exitCode, signal: desc.signal))
+        }
+        if let unl {
+            unl.finish(.failure(EngineHostError.writeFailed(message: desc.message)))
+        }
+        if !wasStopRequested {
+            onStop?(.died)
+        }
+    }
+
+    private func writeLine(_ jsonData: Data, to fd: Int32) -> Bool {
+        guard fd >= 0 else { return false }
+        var payload = jsonData
+        payload.append(0x0A)
+        return payload.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return false }
+            var written = 0
+            while written < payload.count {
+                let n = Darwin.write(fd, base.advanced(by: written), payload.count - written)
+                if n < 0 {
+                    if errno == EINTR { continue }
+                    return false
+                }
+                if n == 0 { return false }
+                written += n
+            }
+            return true
+        }
+    }
+}

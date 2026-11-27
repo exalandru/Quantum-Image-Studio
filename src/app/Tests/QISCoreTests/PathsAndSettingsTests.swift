@@ -34,7 +34,9 @@ final class PathsAndSettingsTests: XCTestCase {
             XCTAssertTrue(fm.fileExists(atPath: dir.path, isDirectory: &isDir) && isDir.boolValue)
         }
         XCTAssertEqual(paths.imageURL("abc.png").lastPathComponent, "abc.png")
-        XCTAssertEqual(paths.thumbnailURL("abc.png").lastPathComponent, "abc.png.webp")
+        XCTAssertEqual(paths.thumbnailURL("abc.png").lastPathComponent, "abc.png.jpg")
+        XCTAssertEqual(paths.legacyWebPThumbnailURL("abc.png").lastPathComponent, "abc.png.webp")
+        XCTAssertEqual(paths.engineLogURL.lastPathComponent, "engine.log")
     }
 
     func testSettingsDefaultsWhenFileAbsent() throws {
@@ -49,6 +51,7 @@ final class PathsAndSettingsTests: XCTestCase {
             "$QUANTUM_DEV_DATA/Projects/QuantumFilmMaker/.models/h3/release/FL2VA/text_encoder"
         )
         XCTAssertEqual(loaded.engineIdleSeconds, 300)
+        XCTAssertFalse(loaded.queuePaused)
         XCTAssertTrue(loaded.unknownFields.isEmpty)
     }
 
@@ -79,9 +82,10 @@ final class PathsAndSettingsTests: XCTestCase {
         XCTAssertEqual(settings.unknownFields["futureFlag"], .bool(true))
         XCTAssertEqual(settings.unknownFields["futureNote"], .string("keep-me"))
 
-        // Modify a known field and rewrite
+        // Modify known fields and rewrite
         settings.engineIdleSeconds = 600
         settings.modelsDirectory = "/tmp/custom-models"
+        settings.queuePaused = true
         try settings.save(to: url)
 
         // Ensure atomic write left no stray temp files
@@ -92,6 +96,7 @@ final class PathsAndSettingsTests: XCTestCase {
         let reloaded = try Settings.load(from: url)
         XCTAssertEqual(reloaded.engineIdleSeconds, 600)
         XCTAssertEqual(reloaded.modelsDirectory, "/tmp/custom-models")
+        XCTAssertTrue(reloaded.queuePaused)
         XCTAssertEqual(reloaded.unknownFields["futureFlag"], .bool(true))
         XCTAssertEqual(reloaded.unknownFields["futureNote"], .string("keep-me"))
         XCTAssertEqual(

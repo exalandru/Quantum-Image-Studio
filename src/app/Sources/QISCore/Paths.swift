@@ -34,12 +34,24 @@ public struct Paths: Sendable, Equatable {
         return Paths(root: root)
     }
 
+    /// Native ImageIO thumbnail format written by QIS (JPEG, longest edge 512 px matching QDS `THUMBNAIL_EDGE`).
+    public static let thumbnailExtension = "jpg"
+
     public func imageURL(_ filename: String) -> URL {
         imagesDir.appendingPathComponent(filename, isDirectory: false)
     }
 
     public func thumbnailURL(_ filename: String) -> URL {
+        thumbnailsDir.appendingPathComponent("\(filename).\(Self.thumbnailExtension)", isDirectory: false)
+    }
+
+    /// Legacy QDS `.webp` thumbnail location (preserved for imported QDS thumbnails and cleaned on delete).
+    public func legacyWebPThumbnailURL(_ filename: String) -> URL {
         thumbnailsDir.appendingPathComponent("\(filename).webp", isDirectory: false)
+    }
+
+    public var engineLogURL: URL {
+        logsDir.appendingPathComponent("engine.log", isDirectory: false)
     }
 
     /// Creates `root`, `images/`, `thumbnails/`, `logs/`, and parent directories of `databaseURL` and `settingsURL`.

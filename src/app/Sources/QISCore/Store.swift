@@ -18,10 +18,10 @@ public enum GenerationStatus: String, Codable, Equatable, Sendable, CaseIterable
         !isActive
     }
 
-    /// Strict lifecycle transitions: `queued -> running -> completed|failed|cancelled`.
+    /// Strict lifecycle transitions: `queued -> running|cancelled`, `running -> completed|failed|cancelled`.
     public func canTransition(to next: GenerationStatus) -> Bool {
         switch (self, next) {
-        case (.queued, .running):
+        case (.queued, .running), (.queued, .cancelled):
             return true
         case (.running, .completed), (.running, .failed), (.running, .cancelled):
             return true
@@ -623,6 +623,82 @@ public final class Store: @unchecked Sendable {
     public func getGeneration(id: String) throws -> Generation? {
         try withLock {
             try fetchGeneration(id: id)
+        }
+    }
+
+    /// Lists all `queued` generations in FIFO order (`created_at ASC, rowid ASC`).
+    public func listQueuedGenerations() throws -> [Generation] {
+        try withLock {
+            let stmt = try prepare(
+                """
+                SELECT
+                    id, project_id, group_id, prompt, negative_prompt,
+                    rewritten_prompt, rewrite_error, model_id, kind, n,
+                    width, height, steps, params, seeds, context_image,
+                    status, error, created_at, started_at, finished_at
+                FROM generations
+                WHERE status = 'queued'
+                ORDER BY created_at ASC, rowid ASC;
+                """
+            )
+            defer { sqlite3_finalize(stmt) }
+            var results: [Generation] = []
+            while true {
+                let rc = sqlite3_step(stmt)
+                if rc == SQLITE_DONE { break }
+                guard rc == SQLITE_ROW else { throw lastError(rc) }
+                results.append(try decodeGenerationRow(stmt))
+            }
+            let imagesByGen = try fetchImages(forGenerationIDs: results.map(\.id))
+            for i in results.indices {
+                results[i].images = imagesByGen[results[i].id] ?? []
+            }
+            return results
+        }
+    }
+
+    /// Returns the oldest `queued` generation in FIFO order, or `nil` if the queue is empty.
+    public func nextQueuedGeneration() throws -> Generation? {
+        try withLock {
+            let stmt = try prepare(
+                """
+                SELECT
+                    id, project_id, group_id, prompt, negative_prompt,
+                    rewritten_prompt, rewrite_error, model_id, kind, n,
+                    width, height, steps, params, seeds, context_image,
+                    status, error, created_at, started_at, finished_at
+                FROM generations
+                WHERE status = 'queued'
+                ORDER BY created_at ASC, rowid ASC
+                LIMIT 1;
+                """
+            )
+            defer { sqlite3_finalize(stmt) }
+            let rc = sqlite3_step(stmt)
+            if rc == SQLITE_DONE { return nil }
+            guard rc == SQLITE_ROW else { throw lastError(rc) }
+            var gen = try decodeGenerationRow(stmt)
+            gen.images = try fetchImages(forGenerationIDs: [gen.id])[gen.id] ?? []
+            return gen
+        }
+    }
+
+    /// Updates the `seeds` JSON array for a generation.
+    @discardableResult
+    public func updateGenerationSeeds(id: String, seeds: [Int64]) throws -> Generation {
+        let seedsJSON = try encodeJSON(seeds)
+        return try withLock {
+            try inTransaction {
+                let stmt = try prepare("UPDATE generations SET seeds = ? WHERE id = ?;")
+                defer { sqlite3_finalize(stmt) }
+                bindText(stmt, 1, seedsJSON)
+                bindText(stmt, 2, id)
+                try stepDone(stmt)
+                guard let updated = try fetchGeneration(id: id) else {
+                    throw StoreError.generationNotFound(id)
+                }
+                return updated
+            }
         }
     }
 
@@ -1293,6 +1369,7 @@ public final class Store: @unchecked Sendable {
         for name in filenames {
             try? fm.removeItem(at: paths.imageURL(name))
             try? fm.removeItem(at: paths.thumbnailURL(name))
+            try? fm.removeItem(at: paths.legacyWebPThumbnailURL(name))
         }
     }
 

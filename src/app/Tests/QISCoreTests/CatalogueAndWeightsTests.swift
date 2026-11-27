@@ -39,11 +39,13 @@ final class CatalogueAndWeightsTests: XCTestCase {
                 requestID: "req-1",
                 prompt: "a lighthouse at dusk",
                 width: 1024,
-                height: 1024,
-                seed: 42
+                height: 1024
             ),
             weights: weights,
-            outPath: "/tmp/out.png"
+            images: [
+                EngineGenerateImageTarget(seed: 42, out: "/tmp/out-0.png"),
+                EngineGenerateImageTarget(seed: 43, out: "/tmp/out-1.png"),
+            ]
         )
         XCTAssertEqual(req.cmd, "generate")
         XCTAssertEqual(req.family, "krea2")
@@ -53,22 +55,75 @@ final class CatalogueAndWeightsTests: XCTestCase {
         XCTAssertNil(req.minArea)
         XCTAssertEqual(req.weights.root, "/models/krea2")
         XCTAssertNil(req.weights.textEncoder)
+        XCTAssertEqual(req.images.count, 2)
+        XCTAssertEqual(req.images[0], EngineGenerateImageTarget(seed: 42, out: "/tmp/out-0.png"))
+        XCTAssertEqual(req.images[1], EngineGenerateImageTarget(seed: 43, out: "/tmp/out-1.png"))
 
         let dict = try req.toJSONDictionary()
         XCTAssertEqual(dict["cmd"] as? String, "generate")
         XCTAssertEqual(dict["family"] as? String, "krea2")
         XCTAssertEqual(dict["steps"] as? Int, 8)
         XCTAssertEqual(dict["sampler"] as? String, "er_sde")
+        XCTAssertNil(dict["seed"])
+        XCTAssertNil(dict["out"])
+        let wireImages = try XCTUnwrap(dict["images"] as? [[String: Any]])
+        XCTAssertEqual(wireImages.count, 2)
+        XCTAssertEqual(wireImages[0]["seed"] as? UInt64, 42)
+        XCTAssertEqual(wireImages[0]["out"] as? String, "/tmp/out-0.png")
+        XCTAssertEqual(wireImages[1]["seed"] as? UInt64, 43)
+        XCTAssertEqual(wireImages[1]["out"] as? String, "/tmp/out-1.png")
+
+        let singleTarget = [EngineGenerateImageTarget(seed: 1, out: "/tmp/out.png")]
+
+        // Empty images array refused
+        XCTAssertThrowsError(
+            try Catalogue.buildGenerateRequest(
+                model: model,
+                parameters: GenerationParameters(requestID: "req-empty", prompt: "hi", width: 1024, height: 1024),
+                weights: weights,
+                images: []
+            )
+        ) { err in
+            XCTAssertEqual(err as? CatalogueRequestError, .invalidImageCount(0))
+        }
+
+        // > 16 images refused
+        let seventeen = (0..<17).map { EngineGenerateImageTarget(seed: UInt64($0), out: "/tmp/out-\($0).png") }
+        XCTAssertThrowsError(
+            try Catalogue.buildGenerateRequest(
+                model: model,
+                parameters: GenerationParameters(requestID: "req-17", prompt: "hi", width: 1024, height: 1024),
+                weights: weights,
+                images: seventeen
+            )
+        ) { err in
+            XCTAssertEqual(err as? CatalogueRequestError, .invalidImageCount(17))
+        }
+
+        // Duplicate output path refused
+        XCTAssertThrowsError(
+            try Catalogue.buildGenerateRequest(
+                model: model,
+                parameters: GenerationParameters(requestID: "req-dup", prompt: "hi", width: 1024, height: 1024),
+                weights: weights,
+                images: [
+                    EngineGenerateImageTarget(seed: 1, out: "/tmp/dup.png"),
+                    EngineGenerateImageTarget(seed: 2, out: "/tmp/dup.png"),
+                ]
+            )
+        ) { err in
+            XCTAssertEqual(err as? CatalogueRequestError, .duplicateOutputPath("/tmp/dup.png"))
+        }
 
         // Invalid sampler
         XCTAssertThrowsError(
             try Catalogue.buildGenerateRequest(
                 model: model,
                 parameters: GenerationParameters(
-                    requestID: "req-2", prompt: "hi", width: 1024, height: 1024, seed: 1, sampler: "ddim"
+                    requestID: "req-2", prompt: "hi", width: 1024, height: 1024, sampler: "ddim"
                 ),
                 weights: weights,
-                outPath: "/tmp/out.png"
+                images: singleTarget
             )
         ) { err in
             XCTAssertEqual(err as? CatalogueRequestError, .invalidSampler("ddim", allowed: ["er_sde", "euler"]))
@@ -79,10 +134,10 @@ final class CatalogueAndWeightsTests: XCTestCase {
             try Catalogue.buildGenerateRequest(
                 model: model,
                 parameters: GenerationParameters(
-                    requestID: "req-3", prompt: "hi", width: 1024, height: 1024, seed: 1, steps: 0
+                    requestID: "req-3", prompt: "hi", width: 1024, height: 1024, steps: 0
                 ),
                 weights: weights,
-                outPath: "/tmp/out.png"
+                images: singleTarget
             )
         ) { err in
             XCTAssertEqual(err as? CatalogueRequestError, .invalidSteps(0, min: 1, max: 50))
@@ -93,10 +148,10 @@ final class CatalogueAndWeightsTests: XCTestCase {
             try Catalogue.buildGenerateRequest(
                 model: model,
                 parameters: GenerationParameters(
-                    requestID: "req-4", prompt: "hi", width: 1024, height: 1024, seed: 1, preset: "V4_DEFAULT_20"
+                    requestID: "req-4", prompt: "hi", width: 1024, height: 1024, preset: "V4_DEFAULT_20"
                 ),
                 weights: weights,
-                outPath: "/tmp/out.png"
+                images: singleTarget
             )
         ) { err in
             XCTAssertEqual(err as? CatalogueRequestError, .unsupportedParameter(parameter: "preset", family: .krea2))
@@ -107,10 +162,10 @@ final class CatalogueAndWeightsTests: XCTestCase {
             try Catalogue.buildGenerateRequest(
                 model: model,
                 parameters: GenerationParameters(
-                    requestID: "req-5", prompt: "hi", negativePrompt: "blurry", width: 1024, height: 1024, seed: 1
+                    requestID: "req-5", prompt: "hi", negativePrompt: "blurry", width: 1024, height: 1024
                 ),
                 weights: weights,
-                outPath: "/tmp/out.png"
+                images: singleTarget
             )
         ) { err in
             XCTAssertEqual(err as? CatalogueRequestError, .negativePromptUnsupported(modelID: "krea-2-turbo"))
@@ -121,10 +176,10 @@ final class CatalogueAndWeightsTests: XCTestCase {
             try Catalogue.buildGenerateRequest(
                 model: model,
                 parameters: GenerationParameters(
-                    requestID: "req-6", prompt: "hi", width: 1024, height: 1024, seed: 1
+                    requestID: "req-6", prompt: "hi", width: 1024, height: 1024
                 ),
                 weights: weights,
-                outPath: "relative.jpg"
+                images: [EngineGenerateImageTarget(seed: 1, out: "relative.jpg")]
             )
         ) { err in
             XCTAssertEqual(err as? CatalogueRequestError, .invalidOutputPath("relative.jpg"))
@@ -134,6 +189,7 @@ final class CatalogueAndWeightsTests: XCTestCase {
     func testBuildGenerateRequestIdeogram4ValidAndInvalid() throws {
         let model = try XCTUnwrap(Catalogue.model(id: "ideogram-4"))
         let weights = ResolvedWeightPaths(root: URL(fileURLWithPath: "/models/ideogram4"))
+        let target = [EngineGenerateImageTarget(seed: 7, out: "/tmp/ideo.png")]
 
         let req = try Catalogue.buildGenerateRequest(
             model: model,
@@ -142,11 +198,10 @@ final class CatalogueAndWeightsTests: XCTestCase {
                 prompt: "a neon sign",
                 width: 1024,
                 height: 1024,
-                seed: 7,
                 preset: "V4_TURBO_12"
             ),
             weights: weights,
-            outPath: "/tmp/ideo.png"
+            images: target
         )
         XCTAssertEqual(req.family, "ideogram4")
         XCTAssertEqual(req.preset, "V4_TURBO_12")
@@ -158,10 +213,10 @@ final class CatalogueAndWeightsTests: XCTestCase {
             try Catalogue.buildGenerateRequest(
                 model: model,
                 parameters: GenerationParameters(
-                    requestID: "ideo-2", prompt: "hi", width: 1024, height: 1024, seed: 1, preset: "FAST"
+                    requestID: "ideo-2", prompt: "hi", width: 1024, height: 1024, preset: "FAST"
                 ),
                 weights: weights,
-                outPath: "/tmp/ideo.png"
+                images: target
             )
         ) { err in
             XCTAssertEqual(
@@ -175,10 +230,10 @@ final class CatalogueAndWeightsTests: XCTestCase {
             try Catalogue.buildGenerateRequest(
                 model: model,
                 parameters: GenerationParameters(
-                    requestID: "ideo-3", prompt: "hi", width: 2560, height: 1024, seed: 1
+                    requestID: "ideo-3", prompt: "hi", width: 2560, height: 1024
                 ),
                 weights: weights,
-                outPath: "/tmp/ideo.png"
+                images: target
             )
         ) { err in
             guard case .invalidDimension = err as? CatalogueRequestError else {
@@ -191,10 +246,10 @@ final class CatalogueAndWeightsTests: XCTestCase {
             try Catalogue.buildGenerateRequest(
                 model: model,
                 parameters: GenerationParameters(
-                    requestID: "ideo-4", prompt: "hi", width: 1024, height: 1024, seed: 1, steps: 20
+                    requestID: "ideo-4", prompt: "hi", width: 1024, height: 1024, steps: 20
                 ),
                 weights: weights,
-                outPath: "/tmp/ideo.png"
+                images: target
             )
         ) { err in
             XCTAssertEqual(err as? CatalogueRequestError, .unsupportedParameter(parameter: "steps", family: .ideogram4))
@@ -207,6 +262,7 @@ final class CatalogueAndWeightsTests: XCTestCase {
             root: URL(fileURLWithPath: "/models/h3"),
             textEncoder: URL(fileURLWithPath: "/models/h3-te")
         )
+        let target = [EngineGenerateImageTarget(seed: 99, out: "/tmp/h3.png")]
 
         let req = try Catalogue.buildGenerateRequest(
             model: model,
@@ -215,11 +271,10 @@ final class CatalogueAndWeightsTests: XCTestCase {
                 prompt: "mountain ridge at dawn",
                 width: 2048,
                 height: 1024,
-                seed: 99,
                 minArea: 1024 * 1024
             ),
             weights: weights,
-            outPath: "/tmp/h3.png"
+            images: target
         )
         XCTAssertEqual(req.family, "h3image")
         XCTAssertEqual(req.weights.root, "/models/h3")
@@ -234,10 +289,10 @@ final class CatalogueAndWeightsTests: XCTestCase {
             try Catalogue.buildGenerateRequest(
                 model: model,
                 parameters: GenerationParameters(
-                    requestID: "h3-2", prompt: "hi", width: 1024, height: 1024, seed: 1
+                    requestID: "h3-2", prompt: "hi", width: 1024, height: 1024
                 ),
                 weights: ResolvedWeightPaths(root: URL(fileURLWithPath: "/models/h3")),
-                outPath: "/tmp/h3.png"
+                images: target
             )
         ) { err in
             XCTAssertEqual(err as? CatalogueRequestError, .missingExternalTextEncoder(modelID: "h3-image"))
@@ -248,10 +303,10 @@ final class CatalogueAndWeightsTests: XCTestCase {
             try Catalogue.buildGenerateRequest(
                 model: model,
                 parameters: GenerationParameters(
-                    requestID: "h3-3", prompt: "hi", width: 1040, height: 1024, seed: 1
+                    requestID: "h3-3", prompt: "hi", width: 1040, height: 1024
                 ),
                 weights: weights,
-                outPath: "/tmp/h3.png"
+                images: target
             )
         ) { err in
             guard case .invalidDimension = err as? CatalogueRequestError else {
@@ -264,10 +319,10 @@ final class CatalogueAndWeightsTests: XCTestCase {
             try Catalogue.buildGenerateRequest(
                 model: model,
                 parameters: GenerationParameters(
-                    requestID: "h3-4", prompt: "hi", width: 1024, height: 1024, seed: 1, minArea: 512
+                    requestID: "h3-4", prompt: "hi", width: 1024, height: 1024, minArea: 512
                 ),
                 weights: weights,
-                outPath: "/tmp/h3.png"
+                images: target
             )
         ) { err in
             XCTAssertEqual(err as? CatalogueRequestError, .invalidMinArea(512, min: 1024))
@@ -278,16 +333,17 @@ final class CatalogueAndWeightsTests: XCTestCase {
         let planned = try XCTUnwrap(Catalogue.model(id: "qwen-image-2.1"))
         let retired = try XCTUnwrap(Catalogue.model(id: "sd35-large"))
         let weights = ResolvedWeightPaths(root: URL(fileURLWithPath: "/models/x"))
-        let params = GenerationParameters(requestID: "r", prompt: "p", width: 1024, height: 1024, seed: 1)
+        let params = GenerationParameters(requestID: "r", prompt: "p", width: 1024, height: 1024)
+        let target = [EngineGenerateImageTarget(seed: 1, out: "/tmp/a.png")]
 
         XCTAssertThrowsError(
-            try Catalogue.buildGenerateRequest(model: planned, parameters: params, weights: weights, outPath: "/tmp/a.png")
+            try Catalogue.buildGenerateRequest(model: planned, parameters: params, weights: weights, images: target)
         ) { err in
             XCTAssertEqual(err as? CatalogueRequestError, .modelNotAvailable(id: "qwen-image-2.1", status: .planned))
         }
 
         XCTAssertThrowsError(
-            try Catalogue.buildGenerateRequest(model: retired, parameters: params, weights: weights, outPath: "/tmp/a.png")
+            try Catalogue.buildGenerateRequest(model: retired, parameters: params, weights: weights, images: target)
         ) { err in
             XCTAssertEqual(err as? CatalogueRequestError, .modelNotAvailable(id: "sd35-large", status: .retired))
         }

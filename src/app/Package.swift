@@ -15,9 +15,14 @@ let package = Package(
             path: "Sources/QISCore",
             swiftSettings: swift5
         ),
+        .executableTarget(
+            name: "FakeQISEngine",
+            path: "Tests/FakeQISEngine",
+            swiftSettings: swift5
+        ),
         .testTarget(
             name: "QISCoreTests",
-            dependencies: ["QISCore"],
+            dependencies: ["QISCore", "FakeQISEngine"],
             path: "Tests/QISCoreTests",
             swiftSettings: swift5
         ),

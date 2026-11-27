@@ -163,7 +163,6 @@ public struct GenerationParameters: Codable, Equatable, Sendable {
     public var negativePrompt: String?
     public var width: Int
     public var height: Int
-    public var seed: UInt64
     public var steps: Int?
     public var sampler: String?
     public var preset: String?
@@ -175,7 +174,6 @@ public struct GenerationParameters: Codable, Equatable, Sendable {
         negativePrompt: String? = nil,
         width: Int,
         height: Int,
-        seed: UInt64,
         steps: Int? = nil,
         sampler: String? = nil,
         preset: String? = nil,
@@ -186,11 +184,20 @@ public struct GenerationParameters: Codable, Equatable, Sendable {
         self.negativePrompt = negativePrompt
         self.width = width
         self.height = height
-        self.seed = seed
         self.steps = steps
         self.sampler = sampler
         self.preset = preset
         self.minArea = minArea
+    }
+}
+
+public struct EngineGenerateImageTarget: Codable, Equatable, Sendable {
+    public var seed: UInt64
+    public var out: String
+
+    public init(seed: UInt64, out: String) {
+        self.seed = seed
+        self.out = out
     }
 }
 
@@ -213,12 +220,11 @@ public struct EngineGenerateRequest: Codable, Equatable, Sendable {
     public var prompt: String
     public var width: Int
     public var height: Int
-    public var seed: UInt64
+    public var images: [EngineGenerateImageTarget]
     public var steps: Int?
     public var sampler: String?
     public var preset: String?
     public var minArea: Int?
-    public var out: String
 
     public func toJSONData() throws -> Data {
         let encoder = JSONEncoder()
@@ -239,7 +245,9 @@ public enum CatalogueRequestError: Error, LocalizedError, Equatable {
     case modelNotAvailable(id: String, status: ModelStatus)
     case emptyRequestID
     case emptyPrompt
+    case invalidImageCount(Int)
     case invalidOutputPath(String)
+    case duplicateOutputPath(String)
     case invalidDimension(String)
     case negativePromptUnsupported(modelID: String)
     case invalidSteps(Int, min: Int, max: Int)
@@ -258,8 +266,12 @@ public enum CatalogueRequestError: Error, LocalizedError, Equatable {
             return "Request id must not be empty"
         case .emptyPrompt:
             return "Prompt must not be empty"
+        case .invalidImageCount(let count):
+            return "images must contain between 1 and 16 entries, got \(count)"
         case .invalidOutputPath(let path):
             return "Output path must be an absolute .png path, got '\(path)'"
+        case .duplicateOutputPath(let path):
+            return "Duplicate output path in images: '\(path)'"
         case .invalidDimension(let msg):
             return msg
         case .negativePromptUnsupported(let modelID):
@@ -614,7 +626,7 @@ public enum Catalogue {
         model: ModelEntry,
         parameters: GenerationParameters,
         weights: ResolvedWeightPaths,
-        outPath: String
+        images: [EngineGenerateImageTarget]
     ) throws -> EngineGenerateRequest {
         guard model.status == .available else {
             throw CatalogueRequestError.modelNotAvailable(id: model.id, status: model.status)
@@ -625,8 +637,21 @@ public enum Catalogue {
         guard !parameters.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw CatalogueRequestError.emptyPrompt
         }
-        guard outPath.hasPrefix("/"), outPath.lowercased().hasSuffix(".png") else {
-            throw CatalogueRequestError.invalidOutputPath(outPath)
+        guard !images.isEmpty, images.count <= 16 else {
+            throw CatalogueRequestError.invalidImageCount(images.count)
+        }
+        var seenOutPaths = Set<String>()
+        for target in images {
+            guard target.out.hasPrefix("/"),
+                  target.out.hasSuffix(".png"),
+                  !target.out.hasSuffix("/.png")
+            else {
+                throw CatalogueRequestError.invalidOutputPath(target.out)
+            }
+            let normalized = URL(fileURLWithPath: target.out).standardizedFileURL.path
+            guard seenOutPaths.insert(normalized).inserted else {
+                throw CatalogueRequestError.duplicateOutputPath(target.out)
+            }
         }
 
         try model.capabilities.sizeRules.validate(width: parameters.width, height: parameters.height)
@@ -715,12 +740,11 @@ public enum Catalogue {
             prompt: parameters.prompt,
             width: parameters.width,
             height: parameters.height,
-            seed: parameters.seed,
+            images: images,
             steps: stepsOut,
             sampler: samplerOut,
             preset: presetOut,
-            minArea: minAreaOut,
-            out: outPath
+            minArea: minAreaOut
         )
     }
 }
