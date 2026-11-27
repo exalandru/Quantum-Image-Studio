@@ -13,7 +13,16 @@ final class EngineRunner {
         case anima(weights: WeightsSpec, pipeline: AnimaPipeline)
     }
 
+    private struct ResidentUpscaler {
+        let model: UpscalerModel
+        let weightsDir: String
+        let net: RRDBNet
+    }
+
     private var resident: Resident?
+    /// Separate second resident slot for Real-ESRGAN (9-34 MB) so `upscale` can run
+    /// while a diffusion model stays resident.
+    private var residentUpscaler: ResidentUpscaler?
     private let writer: EventWriter
 
     init(writer: EventWriter) {
@@ -22,7 +31,89 @@ final class EngineRunner {
 
     func unload() {
         resident = nil
+        residentUpscaler = nil
         Memory.clearCache()
+    }
+
+    func runUpscale(_ req: UpscaleRequest, shouldCancel: @escaping () -> Bool) {
+        let reqStart = CFAbsoluteTimeGetCurrent()
+        let outURL = URL(fileURLWithPath: req.outPath)
+        let partURL = URL(fileURLWithPath: req.outPath + ".part")
+        let inputURL = URL(fileURLWithPath: req.inputPath)
+
+        Memory.peakMemory = 0
+
+        do {
+            if shouldCancel() { throw QISCancelled() }
+
+            let net = try acquireUpscaler(model: req.model, weightsDir: req.weightsDir)
+            if shouldCancel() { throw QISCancelled() }
+
+            let metrics = try UpscalePipeline.upscalePNG(
+                model: net,
+                spec: req.model.spec,
+                inputURL: inputURL,
+                outputURL: partURL,
+                scale: req.scale,
+                shouldCancel: shouldCancel,
+                onTile: { [writer] tile, tiles in
+                    writer.emitUpscaleProgress(id: req.id, tile: tile, tiles: tiles)
+                }
+            )
+
+            if shouldCancel() {
+                try? FileManager.default.removeItem(at: partURL)
+                throw QISCancelled()
+            }
+            try atomicRename(from: partURL, to: outURL)
+
+            let wallSeconds = CFAbsoluteTimeGetCurrent() - reqStart
+            let peakMemoryGB = Double(Memory.peakMemory) / 1e9
+            Memory.clearCache()
+            writer.emitDone(
+                id: req.id,
+                width: metrics.outputWidth,
+                height: metrics.outputHeight,
+                seconds: wallSeconds,
+                peakMemoryGB: peakMemoryGB
+            )
+        } catch is QISCancelled {
+            try? FileManager.default.removeItem(at: partURL)
+            Memory.clearCache()
+            writer.emitCancelled(id: req.id, completed: nil)
+        } catch let err as UpscaleError {
+            try? FileManager.default.removeItem(at: partURL)
+            Memory.clearCache()
+            switch err {
+            case .weightsFileMissing, .tensorMismatch, .shapeMismatch:
+                writer.emitError(id: req.id, code: .weights, message: err.description)
+            case .invalidModel, .invalidScale, .invalidDimensions, .imageReadFailed, .invalidImageShape:
+                writer.emitError(id: req.id, code: .invalid, message: err.description)
+            case .nonFiniteOutput, .imageWriteFailed:
+                writer.emitError(id: req.id, code: .internal, message: err.description)
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: partURL)
+            Memory.clearCache()
+            logError("upscale request \(req.id) failed: \(error)")
+            writer.emitError(id: req.id, code: .internal, message: "\(error)")
+        }
+    }
+
+    private func acquireUpscaler(model: UpscalerModel, weightsDir: String) throws -> RRDBNet {
+        if let existing = residentUpscaler,
+           existing.model == model,
+           existing.weightsDir == weightsDir
+        {
+            return existing.net
+        }
+        residentUpscaler = nil
+        let net = try RRDBNet.load(
+            spec: model.spec,
+            directoryOrFile: URL(fileURLWithPath: weightsDir, isDirectory: true)
+        )
+        residentUpscaler = ResidentUpscaler(model: model, weightsDir: weightsDir, net: net)
+        return net
     }
 
     func runConvert(_ req: ConvertRequest, shouldCancel: @escaping () -> Bool) {

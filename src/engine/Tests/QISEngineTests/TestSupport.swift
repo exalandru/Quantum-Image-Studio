@@ -249,6 +249,28 @@ enum TestPaths {
         return p
     }
 
+    static let esrganPhotoDir = URL(
+        fileURLWithPath: ProcessInfo.processInfo.environment["QIS_ESRGAN_PHOTO_DIR"]
+            ?? "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--mlx-community--Real-ESRGAN-x4plus/snapshots/16c284e716eeec6a5634154c813b9148d35e8ea8",
+        isDirectory: true
+    )
+
+    static let esrganIllustrationDir = URL(
+        fileURLWithPath: ProcessInfo.processInfo.environment["QIS_ESRGAN_ILLUSTRATION_DIR"]
+            ?? "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--mlx-community--Real-ESRGAN-x4plus-anime-6B/snapshots/5fa0cb713afb4daa2c4146c615f10cec886a8759",
+        isDirectory: true
+    )
+
+    static func requireEsrganDir(for model: UpscalerModel) throws -> URL {
+        let dir = model == .photo ? esrganPhotoDir : esrganIllustrationDir
+        let file = model.spec.weightsFileURL(in: dir)
+        try XCTSkipUnless(
+            FileManager.default.fileExists(atPath: file.path),
+            "Real-ESRGAN \(model.rawValue) weights missing: \(file.path)"
+        )
+        return dir
+    }
+
     static func loadGolden(_ relativePath: String) throws -> [String: MLXArray] {
         do {
             return try Goldens.load(relativePath)

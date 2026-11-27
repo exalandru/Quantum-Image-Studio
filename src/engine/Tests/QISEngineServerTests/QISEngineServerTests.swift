@@ -1,4 +1,5 @@
 import Foundation
+import QISEngine
 import XCTest
 
 private final class EngineProcess {
@@ -1604,6 +1605,261 @@ final class QISEngineServerTests: XCTestCase {
         }
         XCTAssertTrue(sawDoneOff)
         XCTAssertEqual(offPreviewCount, 0)
+
+        try engine.sendJSON(["cmd": "quit"])
+        XCTAssertEqual(engine.waitForExit(timeout: 5.0), 0)
+    }
+
+    func testUpscaleProtocolValidation() throws {
+        let exe = try engineExecutableURL()
+        let engine = try EngineProcess(executableURL: exe)
+        defer { engine.terminateAndWait() }
+
+        let ready = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ready["event"] as? String, "ready")
+
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("qis-upscale-val-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let missingDir = tmpDir.appendingPathComponent("missing-weights").path
+        let outPath = tmpDir.appendingPathComponent("out.png").path
+        let validInput = tmpDir.appendingPathComponent("tiny.png")
+        try writePNGImage(RGBImageU8(width: 8, height: 8, rgb: [UInt8](repeating: 128, count: 8 * 8 * 3)), to: validInput)
+
+        // 1. Missing id -> invalid
+        try engine.sendJSON([
+            "cmd": "upscale",
+            "model": "photo",
+            "weights": missingDir,
+            "input": validInput.path,
+            "scale": 4,
+            "out": outPath,
+        ])
+        let ev1 = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ev1["event"] as? String, "error")
+        XCTAssertEqual(ev1["code"] as? String, "invalid")
+
+        // 2. Invalid model -> invalid
+        try engine.sendJSON([
+            "cmd": "upscale",
+            "id": "u2",
+            "model": "cartoon",
+            "weights": missingDir,
+            "input": validInput.path,
+            "scale": 4,
+            "out": outPath,
+        ])
+        let ev2 = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ev2["event"] as? String, "error")
+        XCTAssertEqual(ev2["id"] as? String, "u2")
+        XCTAssertEqual(ev2["code"] as? String, "invalid")
+
+        // 3. Invalid scale (3) -> invalid
+        try engine.sendJSON([
+            "cmd": "upscale",
+            "id": "u3",
+            "model": "photo",
+            "weights": missingDir,
+            "input": validInput.path,
+            "scale": 3,
+            "out": outPath,
+        ])
+        let ev3 = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ev3["event"] as? String, "error")
+        XCTAssertEqual(ev3["id"] as? String, "u3")
+        XCTAssertEqual(ev3["code"] as? String, "invalid")
+
+        // 4. Relative out path or non-png -> invalid
+        try engine.sendJSON([
+            "cmd": "upscale",
+            "id": "u4",
+            "model": "illustration",
+            "weights": missingDir,
+            "input": validInput.path,
+            "scale": 2,
+            "out": tmpDir.appendingPathComponent("out.jpg").path,
+        ])
+        let ev4 = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ev4["event"] as? String, "error")
+        XCTAssertEqual(ev4["id"] as? String, "u4")
+        XCTAssertEqual(ev4["code"] as? String, "invalid")
+
+        // 5. Missing weights dir -> weights
+        try engine.sendJSON([
+            "cmd": "upscale",
+            "id": "u5",
+            "model": "photo",
+            "weights": missingDir,
+            "input": validInput.path,
+            "scale": 4,
+            "out": outPath,
+        ])
+        let ev5 = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ev5["event"] as? String, "error")
+        XCTAssertEqual(ev5["id"] as? String, "u5")
+        XCTAssertEqual(ev5["code"] as? String, "weights")
+
+        // 6. Existing weights dir without model.safetensors -> weights
+        let emptyWeightsDir = tmpDir.appendingPathComponent("empty-weights", isDirectory: true)
+        try FileManager.default.createDirectory(at: emptyWeightsDir, withIntermediateDirectories: true)
+        try engine.sendJSON([
+            "cmd": "upscale",
+            "id": "u6",
+            "model": "illustration",
+            "weights": emptyWeightsDir.path,
+            "input": validInput.path,
+            "scale": 2,
+            "out": outPath,
+        ])
+        let ev6 = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ev6["event"] as? String, "error")
+        XCTAssertEqual(ev6["id"] as? String, "u6")
+        XCTAssertEqual(ev6["code"] as? String, "weights")
+
+        // 7. Missing input file (with fake model.safetensors present) -> invalid
+        let fakeWeightsFile = emptyWeightsDir.appendingPathComponent("model.safetensors")
+        try Data().write(to: fakeWeightsFile)
+        try engine.sendJSON([
+            "cmd": "upscale",
+            "id": "u7",
+            "model": "illustration",
+            "weights": emptyWeightsDir.path,
+            "input": tmpDir.appendingPathComponent("nope.png").path,
+            "scale": 2,
+            "out": outPath,
+        ])
+        let ev7 = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ev7["event"] as? String, "error")
+        XCTAssertEqual(ev7["id"] as? String, "u7")
+        XCTAssertEqual(ev7["code"] as? String, "invalid")
+
+        try engine.sendJSON(["cmd": "quit"])
+        XCTAssertEqual(engine.waitForExit(timeout: 5.0), 0)
+    }
+
+    func testUpscaleEndToEndBusyAndCancelBetweenTiles() throws {
+        let photoDir = "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--mlx-community--Real-ESRGAN-x4plus/snapshots/16c284e716eeec6a5634154c813b9148d35e8ea8"
+        let illDir = "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--mlx-community--Real-ESRGAN-x4plus-anime-6B/snapshots/5fa0cb713afb4daa2c4146c615f10cec886a8759"
+        let sourcePNG = "$QUANTUM_DEV_DATA/QIS/goldens/esrgan/source_1024x576.png"
+        try XCTSkipUnless(
+            FileManager.default.fileExists(atPath: photoDir + "/model.safetensors")
+                && FileManager.default.fileExists(atPath: illDir + "/model.safetensors")
+                && FileManager.default.fileExists(atPath: sourcePNG),
+            "ESRGAN weights or golden source PNG missing"
+        )
+
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("qis-upscale-srv-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let exe = try engineExecutableURL()
+        let engine = try EngineProcess(executableURL: exe)
+        defer { engine.terminateAndWait() }
+
+        let ready = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ready["event"] as? String, "ready")
+
+        // 1. Full upscale (illustration, x2): verify progress 1..18 and done with 2048x1152.
+        let outX2 = tmpDir.appendingPathComponent("ill_x2.png").path
+        try engine.sendJSON([
+            "cmd": "upscale",
+            "id": "up-1",
+            "model": "illustration",
+            "weights": illDir,
+            "input": sourcePNG,
+            "scale": 2,
+            "out": outX2,
+        ])
+
+        var progressTiles: [Int] = []
+        var sawDone = false
+        while let ev = try engine.nextEvent(timeout: 60.0) {
+            let name = ev["event"] as? String
+            XCTAssertEqual(ev["id"] as? String, "up-1")
+            if name == "progress" {
+                progressTiles.append(ev["tile"] as? Int ?? -1)
+                XCTAssertEqual(ev["tiles"] as? Int, 18)
+            } else if name == "done" {
+                XCTAssertEqual(ev["width"] as? Int, 2048)
+                XCTAssertEqual(ev["height"] as? Int, 1152)
+                XCTAssertGreaterThan(ev["seconds"] as? Double ?? -1, 0)
+                sawDone = true
+                break
+            } else {
+                XCTFail("Unexpected event during upscale: \(ev)")
+                break
+            }
+        }
+        XCTAssertTrue(sawDone)
+        XCTAssertEqual(progressTiles, Array(1 ... 18))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: outX2))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: outX2 + ".part"))
+
+        // 2. Cancel between tiles + busy rejection while upscale (photo, x4, 18 tiles) is running.
+        let outCancel = tmpDir.appendingPathComponent("photo_cancel.png").path
+        try engine.sendJSON([
+            "cmd": "upscale",
+            "id": "up-cancel",
+            "model": "photo",
+            "weights": photoDir,
+            "input": sourcePNG,
+            "scale": 4,
+            "out": outCancel,
+        ])
+
+        // Wait for tile 1, then send a busy upscale + cancel.
+        var sawBusy = false
+        var sawCancelled = false
+        var cancelSent = false
+        var tilesBeforeCancel = 0
+        while let ev = try engine.nextEvent(timeout: 60.0) {
+            let name = ev["event"] as? String
+            let evId = ev["id"] as? String
+            if evId == "up-busy" {
+                XCTAssertEqual(name, "error")
+                XCTAssertEqual(ev["code"] as? String, "busy")
+                sawBusy = true
+                continue
+            }
+            if name == "progress" && evId == "up-cancel" {
+                tilesBeforeCancel = ev["tile"] as? Int ?? 0
+                if !cancelSent {
+                    cancelSent = true
+                    try engine.sendJSON([
+                        "cmd": "upscale",
+                        "id": "up-busy",
+                        "model": "illustration",
+                        "weights": illDir,
+                        "input": sourcePNG,
+                        "scale": 2,
+                        "out": tmpDir.appendingPathComponent("busy.png").path,
+                    ])
+                    try engine.sendJSON(["cmd": "cancel", "id": "up-cancel"])
+                }
+            } else if name == "cancelled" && evId == "up-cancel" {
+                sawCancelled = true
+                break
+            } else if name == "done" && evId == "up-cancel" {
+                XCTFail("upscale finished instead of cancelling between tiles")
+                break
+            } else if name == "error" && evId == "up-cancel" {
+                XCTFail("Unexpected error during cancel test: \(ev)")
+                break
+            }
+        }
+        XCTAssertTrue(sawBusy, "expected busy error while upscale was running")
+        XCTAssertTrue(sawCancelled, "expected cancelled terminal event")
+        XCTAssertLessThan(tilesBeforeCancel, 18, "cancel should stop before completing all 18 tiles")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: outCancel))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: outCancel + ".part"))
+
+        // 3. Unload after upscale succeeds.
+        try engine.sendJSON(["cmd": "unload"])
+        let unloaded = try XCTUnwrap(try engine.nextEvent(timeout: 5.0))
+        XCTAssertEqual(unloaded["event"] as? String, "unloaded")
 
         try engine.sendJSON(["cmd": "quit"])
         XCTAssertEqual(engine.waitForExit(timeout: 5.0), 0)

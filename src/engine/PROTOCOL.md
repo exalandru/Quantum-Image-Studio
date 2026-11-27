@@ -17,10 +17,11 @@ line goes to stderr (the host redirects it to `logs/engine.log`).
 
 | `cmd` | Fields | Meaning |
 |---|---|---|
-| `generate` | see below | Run one prompt for one or more seeds. Rejected with `error` (`code: "busy"`) while another `generate` or `convert` runs. |
-| `convert` | see below | Stream-convert an official snapshot to an MLX affine prequantized directory (`MODEL-FORMAT.md`). Rejected with `error` (`code: "busy"`) while a `generate` or `convert` runs (one GPU job). Unloads any resident model first. |
-| `cancel` | `id` | Cooperative: honoured between load phases, between denoising steps, and between tensors during `convert`. A stale id is ignored. |
-| `unload` | — | Release every loaded model (`Memory.clearCache()`), answer `unloaded`. Rejected while busy. |
+| `generate` | see below | Run one prompt for one or more seeds. Rejected with `error` (`code: "busy"`) while another `generate`, `convert`, or `upscale` runs. |
+| `convert` | see below | Stream-convert an official snapshot to an MLX affine prequantized directory (`MODEL-FORMAT.md`). Rejected with `error` (`code: "busy"`) while a `generate`, `convert`, or `upscale` runs (one GPU job). Unloads any resident model (including any resident upscaler) first. |
+| `upscale` | see below | Upscale a PNG with Real-ESRGAN (`photo` or `illustration`, scale `2` or `4`). May run while a diffusion model stays resident. Rejected with `error` (`code: "busy"`) while a `generate`, `convert`, or `upscale` runs. |
+| `cancel` | `id` | Cooperative: honoured between load phases, between denoising steps, between tensors during `convert`, and between tiles during `upscale`. A stale id is ignored. |
+| `unload` | — | Release every loaded model including any resident upscaler (`Memory.clearCache()`), answer `unloaded`. Rejected while busy. |
 | `quit` | — | Exit after the current step/tensor boundary (a running request ends with `cancelled`). |
 
 `generate` fields:
@@ -53,6 +54,17 @@ line goes to stderr (the host redirects it to `logs/engine.log`).
 | `bits` | `8` \| `6` \| `4` | yes | Target MLX affine bit width (group size 64). `anima` allows **8 and 6 only** (4 is refused with `code: "invalid"`). |
 | `out` | string | yes | Absolute output directory path. Written to `<out>.partial/` and renamed atomically on completion; removed on cancel or error. |
 
+`upscale` fields:
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `id` | string | yes | Echoed on every event of this request. |
+| `model` | `"photo"` \| `"illustration"` | yes | `photo` = `realesrgan-x4plus` (23 RRDB blocks, 33.5 MB); `illustration` = `realesrgan-x4plus-anime` (6 RRDB blocks, 9.0 MB). |
+| `weights` | string | yes | Absolute directory path containing the shipped `model.safetensors` (NHWC, unquantized, no conversion). |
+| `input` | string | yes | Absolute path to the input `.png` file. Refused with `code: "invalid"` if the native ×4 render exceeds `8192 × 8192` pixels (`67,108,864`, checked on rendered pixels regardless of `scale`). |
+| `scale` | `2` \| `4` | yes | Output scale factor. The network always renders at native ×4 (`tile = 192`, `tile_pad = 10`); `scale: 2` resamples the ×4 result down with separable Lanczos-3. |
+| `out` | string | yes | Absolute `.png` output path, written atomically (`<out>.part` then rename); `<out>.part` is removed on cancel or error. |
+
 ## Events (stdout)
 
 Every event has `"event"`. Request events also have `"id"`.
@@ -66,14 +78,15 @@ Every event has `"event"`. Request events also have `"id"`.
 | `step` | `id`, `image` (0-based index in `images`), `step` (1-based), `steps`, `seconds` (this step) | After each denoising step. |
 | `preview` | `id`, `image` (0-based index in `images`), `step` (1-based), `steps`, `path` (absolute `.jpg` path) | After each denoising step when `preview: true` was requested. Files live in a per-request temp dir and are removed before the terminal event. |
 | `image` | `id`, `image`, `seed`, `out`, `seconds` (this image: denoise + decode) | One entry of `images` is written. |
-| `done` | `id`, `width`, `height`, `seconds` (wall, request), `peakMemoryGB` | Every entry of `generate` was written. |
+| `done` | `id`, `width`, `height`, `seconds` (wall, request), `peakMemoryGB` | Every entry of `generate` was written, or `upscale` completed (`width`/`height` are the output PNG dimensions). |
+| `progress` | `id`, `tile` (1-based), `tiles` | After each tile during `upscale`. |
 | `convert_progress` | `id`, `component`, `tensor`, `tensors`, `bytesWritten` | After each tensor/file during `convert`. |
 | `converted` | `id`, `out`, `bytes`, `seconds`, `peakMemoryGB` | `convert` completed and `<out>.partial/` was renamed to `<out>`. |
-| `cancelled` | `id`, `completed` (present for `generate`: indices already written) | After a `cancel` (or `quit`) was honoured. For `generate`, completed files stay; for `convert`, `<out>.partial/` is removed. |
+| `cancelled` | `id`, `completed` (present for `generate`: indices already written) | After a `cancel` (or `quit`) was honoured. For `generate`, completed files stay; for `convert`, `<out>.partial/` is removed; for `upscale`, `<out>.part` is removed. |
 | `error` | `id` (absent for unparseable lines), `code` (`busy` \| `invalid` \| `weights` \| `internal`), `message`, `completed` (indices already written, when any) | Failure. Same file cleanup rule as `cancelled`. |
 | `unloaded` | — | Answer to `unload`. |
 
-Exactly one terminal event (`done` | `cancelled` | `error`) per accepted `generate`, and one
+Exactly one terminal event (`done` | `cancelled` | `error`) per accepted `generate` or `upscale`, and one
 terminal event (`converted` | `cancelled` | `error`) per accepted `convert`.
 
 Why batches: H3-Image cannot keep its conditioner and its DiT resident together on 96 GB, so every
@@ -100,3 +113,11 @@ What stays resident between requests of the same family (emits no `loading` on t
 | `flux3` | `transformer` + `vae` |
 | `anima` | active variant's `transformer` + `vae` (switching `variant` swaps the DiT while keeping `vae` resident) |
 | `h3image` | `vae` only (`transformer` is released after each request so it never coexists with the conditioner on the next request) |
+
+### Upscaler Second Resident Slot & Memory Budget
+
+`upscale` may run while any diffusion model above remains resident — it does **not** unload the resident diffusion model. The upscaler occupies a separate resident slot holding at most one `RRDBNet` (`photo`: 33.5 MB, `illustration`: 9.0 MB; catalogue cap 200 MB).
+
+- **MLX activation peak**: bounded by `tile = 192`, `tile_pad = 10` (~1.5 GB regardless of input resolution); `Memory.clearCache()` runs after each `upscale` to return transient tile buffers to the OS.
+- **Host image buffer**: each tile is quantised to `uint8` as it lands (1 byte per channel = 3 bytes/pixel), capped by `MAX_RENDER_PIXELS = 8192 × 8192` (~201 MB at the limit, ~28 MB at `1024×576 → 4096×2304`, ~99 MB at `1920×1072 → 7680×4288`).
+- `unload` releases both the resident diffusion model and any resident upscaler. `convert` calls `unload` before starting.

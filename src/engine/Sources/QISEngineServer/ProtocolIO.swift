@@ -64,6 +64,16 @@ struct ConvertRequest {
     let outPath: String
 }
 
+/// Validated `upscale` request parameters.
+struct UpscaleRequest {
+    let id: String
+    let model: UpscalerModel
+    let weightsDir: String
+    let inputPath: String
+    let scale: Int
+    let outPath: String
+}
+
 /// Validation failure mapped to a protocol `error` event.
 struct RequestValidationError: Error {
     let id: String?
@@ -251,6 +261,19 @@ final class EventWriter {
             "height": height,
             "seconds": seconds,
             "peakMemoryGB": peakMemoryGB,
+        ])
+    }
+
+    func emitUpscaleProgress(
+        id: String,
+        tile: Int,
+        tiles: Int
+    ) {
+        emit([
+            "event": "progress",
+            "id": id,
+            "tile": tile,
+            "tiles": tiles,
         ])
     }
 }
@@ -719,6 +742,67 @@ enum RequestValidator {
             textEncoderPath: textEncoderPath,
             companionPath: companionPath,
             bits: bits,
+            outPath: outPath
+        )
+    }
+
+    static func parseAndValidateUpscale(_ obj: [String: Any]) throws -> UpscaleRequest {
+        guard let id = obj["id"] as? String, !id.isEmpty else {
+            throw RequestValidationError(
+                id: nil,
+                code: .invalid,
+                message: "upscale requires a non-empty string field 'id'"
+            )
+        }
+
+        guard let modelRaw = obj["model"] as? String else {
+            throw RequestValidationError(id: id, code: .invalid, message: "missing required string field 'model'")
+        }
+        guard let model = UpscalerModel(rawValue: modelRaw) else {
+            throw RequestValidationError(
+                id: id,
+                code: .invalid,
+                message: "unknown upscaler model '\(modelRaw)' (expected 'photo' or 'illustration')"
+            )
+        }
+
+        guard let weightsDir = obj["weights"] as? String, !weightsDir.isEmpty, weightsDir.hasPrefix("/") else {
+            throw RequestValidationError(id: id, code: .invalid, message: "upscale 'weights' must be an absolute directory path")
+        }
+
+        guard let inputPath = obj["input"] as? String, !inputPath.isEmpty, inputPath.hasPrefix("/") else {
+            throw RequestValidationError(id: id, code: .invalid, message: "upscale 'input' must be an absolute file path")
+        }
+
+        guard let scale = parseStrictInt(obj["scale"]), UpscalerSpec.supportedScales.contains(scale) else {
+            throw RequestValidationError(id: id, code: .invalid, message: "upscale 'scale' must be 2 or 4")
+        }
+
+        guard let outPath = obj["out"] as? String,
+              outPath.hasPrefix("/"),
+              outPath.hasSuffix(".png"),
+              !outPath.hasSuffix("/.png")
+        else {
+            throw RequestValidationError(id: id, code: .invalid, message: "upscale 'out' must be an absolute '.png' path")
+        }
+
+        guard isDirectory(weightsDir) else {
+            throw RequestValidationError(id: id, code: .weights, message: "upscaler weights directory not found: \(weightsDir)")
+        }
+        let weightsFile = model.spec.weightsFileURL(in: URL(fileURLWithPath: weightsDir, isDirectory: true))
+        guard fileExists(weightsFile.path) else {
+            throw RequestValidationError(id: id, code: .weights, message: "missing upscaler weights file: \(weightsFile.path)")
+        }
+        guard fileExists(inputPath) else {
+            throw RequestValidationError(id: id, code: .invalid, message: "upscale input file not found: \(inputPath)")
+        }
+
+        return UpscaleRequest(
+            id: id,
+            model: model,
+            weightsDir: weightsDir,
+            inputPath: inputPath,
+            scale: scale,
             outPath: outPath
         )
     }
