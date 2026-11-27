@@ -25,5 +25,5 @@ public enum QISPipelineEvent: Sendable, Equatable {
     case loading(component: QISComponent)
     case loaded(component: QISComponent, seconds: Double)
     case stage(QISStage)
-    case step(step: Int, steps: Int, seconds: Double)
+    case step(image: Int, step: Int, steps: Int, seconds: Double)
 }

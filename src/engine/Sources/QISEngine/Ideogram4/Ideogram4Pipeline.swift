@@ -54,8 +54,10 @@ public final class Ideogram4Pipeline {
         self.vae = vae
     }
 
-    /// Generates a decoded image `(1, 3, H, W)` in `[-1, 1]`.
-    /// `progress` is invoked after each denoise step with `(stepIndex, currentLatents)`.
+    /// Encodes `prompt` once and runs denoise + decode for each seed in `seeds`, invoking `onImage`
+    /// as soon as each decoded image `(1, 3, H, W)` in `[-1, 1]` is ready.
+    /// `progress` is invoked after each denoise step with `(imageIndex, stepIndex, currentLatents)`.
+    @discardableResult
     public func generate(
         prompt: String,
         width: Int = 1024,
@@ -63,46 +65,18 @@ public final class Ideogram4Pipeline {
         preset: String? = nil,
         numInferenceSteps: Int? = nil,
         guidance: Float? = nil,
-        seed: UInt64 = 42,
+        seeds: [UInt64],
         strictCaptionValidation: Bool = false,
         warnOnCaptionIssues: Bool = true,
-        progress: ((Int, MLXArray) -> Void)? = nil,
+        progress: ((Int, Int, MLXArray) -> Void)? = nil,
         shouldCancel: (() -> Bool)? = nil,
-        onEvent: ((QISPipelineEvent) -> Void)? = nil
-    ) throws -> MLXArray {
-        try generateWithMetrics(
-            prompt: prompt,
-            width: width,
-            height: height,
-            preset: preset,
-            numInferenceSteps: numInferenceSteps,
-            guidance: guidance,
-            seed: seed,
-            strictCaptionValidation: strictCaptionValidation,
-            warnOnCaptionIssues: warnOnCaptionIssues,
-            progress: progress,
-            shouldCancel: shouldCancel,
-            onEvent: onEvent
-        ).decoded
-    }
-
-    /// Same as `generate(...)`, also returning timing and `Memory.peakMemory` metrics.
-    public func generateWithMetrics(
-        prompt: String,
-        width: Int = 1024,
-        height: Int = 1024,
-        preset: String? = nil,
-        numInferenceSteps: Int? = nil,
-        guidance: Float? = nil,
-        seed: UInt64 = 42,
-        strictCaptionValidation: Bool = false,
-        warnOnCaptionIssues: Bool = true,
-        progress: ((Int, MLXArray) -> Void)? = nil,
-        shouldCancel: (() -> Bool)? = nil,
-        onEvent: ((QISPipelineEvent) -> Void)? = nil
-    ) throws -> (decoded: MLXArray, metrics: Ideogram4GenerationMetrics) {
+        onEvent: ((QISPipelineEvent) -> Void)? = nil,
+        onImage: (_ imageIndex: Int, _ seed: UInt64, _ decoded: MLXArray, _ seconds: Double) throws -> Void
+    ) throws -> Ideogram4GenerationMetrics {
         let totalStart = CFAbsoluteTimeGetCurrent()
         var loadSeconds = 0.0
+        var stepSeconds: [Double] = []
+        var totalDecodeSeconds = 0.0
 
         let resolvedPrompt = try Ideogram4Caption.resolvePrompt(
             prompt,
@@ -125,7 +99,18 @@ public final class Ideogram4Pipeline {
             guidanceValues = sampler.guidanceSchedule
         }
 
-        // 1. Ensure FP8 Qwen3 prompt encoder is loaded, then tokenize and encode prompt.
+        guard !seeds.isEmpty else {
+            return Ideogram4GenerationMetrics(
+                loadSeconds: 0,
+                encodeSeconds: 0,
+                stepSeconds: [],
+                decodeSeconds: 0,
+                totalSeconds: 0,
+                peakMemoryBytes: Memory.peakMemory
+            )
+        }
+
+        // 1. Ensure FP8 Qwen3 prompt encoder is loaded, then tokenize and encode prompt once.
         if shouldCancel?() == true { throw QISCancelled() }
         let activePromptEncoder: Ideogram4PromptEncoder
         if let existing = promptEncoder {
@@ -185,15 +170,6 @@ public final class Ideogram4Pipeline {
             onEvent?(.loaded(component: .transformer, seconds: dt))
         }
 
-        // 3. Denoise loop.
-        if shouldCancel?() == true { throw QISCancelled() }
-        onEvent?(.stage(.denoise))
-        var z = Ideogram4LatentCreator.createNoise(
-            seed: seed,
-            height: height,
-            width: width,
-            latentDim: condTr.config.inChannels
-        )
         let textZPadding = MLXArray.zeros([1, inputs.maxTextTokens, condTr.config.inChannels], dtype: .float32)
         let negativeInputs = Ideogram4PromptEncoder.negativeInputs(inputs: inputs, llmFeatures: llmFeatures)
         let (tValues, sValues) = try Ideogram4Scheduler.makeTimesteps(
@@ -203,72 +179,85 @@ public final class Ideogram4Pipeline {
             mu: sampler.mu,
             std: sampler.std
         )
-        eval(z)
+        stepSeconds.reserveCapacity(numSteps * seeds.count)
 
-        var stepSeconds: [Double] = []
-        stepSeconds.reserveCapacity(numSteps)
-
-        for stepIndex in 0 ..< numSteps {
+        // 3. Denoise + decode per seed, invoking `onImage` as soon as each image is decoded.
+        for (imageIndex, seed) in seeds.enumerated() {
             if shouldCancel?() == true { throw QISCancelled() }
-            let stepStart = CFAbsoluteTimeGetCurrent()
-            let scheduleIndex = numSteps - 1 - stepIndex
-            let tVal = tValues[scheduleIndex]
-            let sVal = sValues[scheduleIndex]
-            let gVal = guidanceValues[scheduleIndex]
-
-            z = Self.denoiseStep(
-                z: z,
-                tValue: tVal,
-                sValue: sVal,
-                guidanceValue: gVal,
-                textZPadding: textZPadding,
-                llmFeatures: llmFeatures,
-                inputs: inputs,
-                negativeInputs: negativeInputs,
-                conditionalTransformer: condTr,
-                unconditionalTransformer: uncondTr
+            let denoiseStart = CFAbsoluteTimeGetCurrent()
+            onEvent?(.stage(.denoise))
+            var z = Ideogram4LatentCreator.createNoise(
+                seed: seed,
+                height: height,
+                width: width,
+                latentDim: condTr.config.inChannels
             )
             eval(z)
-            let stepDt = CFAbsoluteTimeGetCurrent() - stepStart
-            stepSeconds.append(stepDt)
-            onEvent?(.step(step: stepIndex + 1, steps: numSteps, seconds: stepDt))
-            progress?(stepIndex, z)
-        }
 
-        // 4. Decode latents with FLUX.2 VAE.
-        if shouldCancel?() == true { throw QISCancelled() }
-        let activeVAE: Flux2VAE
-        if let existing = vae {
-            activeVAE = existing
-        } else {
-            onEvent?(.loading(component: .vae))
-            let t0 = CFAbsoluteTimeGetCurrent()
-            let loaded = try Flux2VAE(safetensors: paths.vaeURL)
-            let dt = CFAbsoluteTimeGetCurrent() - t0
-            loadSeconds += dt
-            vae = loaded
-            activeVAE = loaded
-            onEvent?(.loaded(component: .vae, seconds: dt))
-        }
+            for stepIndex in 0 ..< numSteps {
+                if shouldCancel?() == true { throw QISCancelled() }
+                let stepStart = CFAbsoluteTimeGetCurrent()
+                let scheduleIndex = numSteps - 1 - stepIndex
+                let tVal = tValues[scheduleIndex]
+                let sVal = sValues[scheduleIndex]
+                let gVal = guidanceValues[scheduleIndex]
 
-        if shouldCancel?() == true { throw QISCancelled() }
-        onEvent?(.stage(.decode))
-        let decodeStart = CFAbsoluteTimeGetCurrent()
-        let unpacked = Ideogram4LatentCreator.unpackLatents(z, height: height, width: width)
-        let decoded = activeVAE.decode(unpacked)
-        eval(decoded)
-        let decodeSeconds = CFAbsoluteTimeGetCurrent() - decodeStart
+                z = Self.denoiseStep(
+                    z: z,
+                    tValue: tVal,
+                    sValue: sVal,
+                    guidanceValue: gVal,
+                    textZPadding: textZPadding,
+                    llmFeatures: llmFeatures,
+                    inputs: inputs,
+                    negativeInputs: negativeInputs,
+                    conditionalTransformer: condTr,
+                    unconditionalTransformer: uncondTr
+                )
+                eval(z)
+                let stepDt = CFAbsoluteTimeGetCurrent() - stepStart
+                stepSeconds.append(stepDt)
+                onEvent?(.step(image: imageIndex, step: stepIndex + 1, steps: numSteps, seconds: stepDt))
+                progress?(imageIndex, stepIndex, z)
+            }
+            let denoiseSeconds = CFAbsoluteTimeGetCurrent() - denoiseStart
+
+            if shouldCancel?() == true { throw QISCancelled() }
+            let activeVAE: Flux2VAE
+            if let existing = vae {
+                activeVAE = existing
+            } else {
+                onEvent?(.loading(component: .vae))
+                let t0 = CFAbsoluteTimeGetCurrent()
+                let loaded = try Flux2VAE(safetensors: paths.vaeURL)
+                let dt = CFAbsoluteTimeGetCurrent() - t0
+                loadSeconds += dt
+                vae = loaded
+                activeVAE = loaded
+                onEvent?(.loaded(component: .vae, seconds: dt))
+            }
+
+            if shouldCancel?() == true { throw QISCancelled() }
+            onEvent?(.stage(.decode))
+            let decodeStart = CFAbsoluteTimeGetCurrent()
+            let unpacked = Ideogram4LatentCreator.unpackLatents(z, height: height, width: width)
+            let decoded = activeVAE.decode(unpacked)
+            eval(decoded)
+            let decodeSeconds = CFAbsoluteTimeGetCurrent() - decodeStart
+            totalDecodeSeconds += decodeSeconds
+
+            try onImage(imageIndex, seed, decoded, denoiseSeconds + decodeSeconds)
+        }
 
         let totalSeconds = CFAbsoluteTimeGetCurrent() - totalStart
-        let metrics = Ideogram4GenerationMetrics(
+        return Ideogram4GenerationMetrics(
             loadSeconds: loadSeconds,
             encodeSeconds: encodeSeconds,
             stepSeconds: stepSeconds,
-            decodeSeconds: decodeSeconds,
+            decodeSeconds: totalDecodeSeconds,
             totalSeconds: totalSeconds,
             peakMemoryBytes: Memory.peakMemory
         )
-        return (decoded, metrics)
     }
 
     /// Single denoise step matching `Ideogram4._denoise_step` in mflux.

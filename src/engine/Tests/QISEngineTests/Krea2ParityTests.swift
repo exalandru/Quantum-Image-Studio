@@ -168,17 +168,23 @@ final class Krea2ParityTests: XCTestCase {
 
             var recordedSteps: [Int] = []
             var finalLatents: MLXArray?
-            let decoded = try pipeline.generate(
+            var decodedResult: MLXArray?
+            try pipeline.generate(
                 prompt: Self.pLong,
                 width: 512,
                 height: 512,
                 steps: 8,
-                seed: 42,
-                scheduler: scheduler
-            ) { step, latents in
-                recordedSteps.append(step)
-                finalLatents = latents
-            }
+                seeds: [42],
+                scheduler: scheduler,
+                progress: { _, step, latents in
+                    recordedSteps.append(step)
+                    finalLatents = latents
+                },
+                onImage: { _, _, decoded, _ in
+                    decodedResult = decoded
+                }
+            )
+            let decoded = try XCTUnwrap(decodedResult)
             eval(decoded)
 
             XCTAssertEqual(recordedSteps, Array(0 ..< 8))

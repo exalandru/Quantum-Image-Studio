@@ -17,7 +17,7 @@ line goes to stderr (the host redirects it to `logs/engine.log`).
 
 | `cmd` | Fields | Meaning |
 |---|---|---|
-| `generate` | see below | Run one image. Rejected with `error` (`code: "busy"`) while another request runs. |
+| `generate` | see below | Run one prompt for one or more seeds. Rejected with `error` (`code: "busy"`) while another request runs. |
 | `cancel` | `id` | Cooperative: honoured between load phases and between denoising steps. A stale id is ignored. |
 | `unload` | — | Release every loaded model (`Memory.clearCache()`), answer `unloaded`. Rejected while busy. |
 | `quit` | — | Exit after the current step boundary (a running request ends with `cancelled`). |
@@ -31,12 +31,11 @@ line goes to stderr (the host redirects it to `logs/engine.log`).
 | `weights` | object | yes | `{"root": <snapshot dir>}`; H3 also `"textEncoder": <dir>`. Paths are absolute; the engine never downloads. |
 | `prompt` | string | yes | Ideogram 4: a JSON caption or plain text, as its pipeline accepts. |
 | `width`, `height` | int | yes | Validated per family (multiples, bounds); invalid → `error` `code: "invalid"`. |
-| `seed` | uint64 | yes | Always concrete (the app draws it). |
+| `images` | array of `{"seed": uint64, "out": string}` | yes | 1..16 entries. Seeds are always concrete (the app draws them). `out` is an absolute `.png` path, written atomically (`<out>.part` then rename). The prompt is encoded **once** for all entries. |
 | `steps` | int | no | Krea 2 only (default 8). |
 | `sampler` | `"er_sde"` \| `"euler"` | no | Krea 2 only (default `er_sde`). |
 | `preset` | string | no | Ideogram 4 only (`V4_TURBO_12`, `V4_DEFAULT_20`, `V4_QUALITY_48`; default `V4_DEFAULT_20`). |
 | `minArea` | int | no | H3-Image only (default as the pipeline). |
-| `out` | string | yes | Absolute `.png` path. Written atomically (`<out>.part` then rename). |
 
 ## Events (stdout)
 
@@ -48,13 +47,18 @@ Every event has `"event"`. Request events also have `"id"`.
 | `loading` | `id`, `component` (`text_encoder` \| `transformer` \| `vae`) | Before loading a component that is not already resident. |
 | `loaded` | `id`, `component`, `seconds` | After it. |
 | `stage` | `id`, `stage` (`encode` \| `denoise` \| `decode`) | Phase changes. |
-| `step` | `id`, `step` (1-based), `steps`, `seconds` (this step) | After each denoising step. |
-| `done` | `id`, `out`, `width`, `height`, `seed`, `seconds` (wall, request), `peakMemoryGB` | Success; the PNG exists at `out`. |
-| `cancelled` | `id` | After a `cancel` (or `quit`) was honoured; no file at `out`. |
-| `error` | `id` (absent for unparseable lines), `code` (`busy` \| `invalid` \| `weights` \| `internal`), `message` | Failure; no file at `out`. |
+| `step` | `id`, `image` (0-based index in `images`), `step` (1-based), `steps`, `seconds` (this step) | After each denoising step. |
+| `image` | `id`, `image`, `seed`, `out`, `seconds` (this image: denoise + decode) | One entry of `images` is written. |
+| `done` | `id`, `width`, `height`, `seconds` (wall, request), `peakMemoryGB` | Every entry was written. |
+| `cancelled` | `id`, `completed` (indices already written) | After a `cancel` (or `quit`) was honoured. Files of completed entries stay; no file for the others. |
+| `error` | `id` (absent for unparseable lines), `code` (`busy` \| `invalid` \| `weights` \| `internal`), `message`, `completed` (indices already written, when any) | Failure. Same file rule as `cancelled`. |
 | `unloaded` | — | Answer to `unload`. |
 
-Exactly one terminal event (`done` | `cancelled` | `error`) per accepted `generate`.
+Exactly one terminal event (`done` | `cancelled` | `error`) per accepted `generate`, after one `image`
+event per written entry.
+
+Why batches: H3-Image cannot keep its conditioner and its DiT resident together on 96 GB, so every
+request pays ~14 s of encoding and ~20 s of DiT loading; one request for n seeds pays it once.
 
 ## Residency
 

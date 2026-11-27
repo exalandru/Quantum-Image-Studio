@@ -129,48 +129,39 @@ public final class Krea2Pipeline {
         self.vae = vae
     }
 
-    /// Generates a decoded image `(1, 3, 1, H, W)` in `[-1, 1]`.
-    /// `progress` is invoked after each denoise step with `(stepIndex, currentLatents)`.
+    /// Encodes `prompt` once and runs denoise + decode for each seed in `seeds`, invoking `onImage`
+    /// as soon as each decoded image `(1, 3, 1, H, W)` in `[-1, 1]` is ready.
+    /// `progress` is invoked after each denoise step with `(imageIndex, stepIndex, currentLatents)`.
+    @discardableResult
     public func generate(
         prompt: String,
         width: Int = 1024,
         height: Int = 1024,
         steps: Int = 8,
-        seed: UInt64 = 42,
+        seeds: [UInt64],
         scheduler: Krea2SchedulerKind = .erSDE,
-        progress: ((Int, MLXArray) -> Void)? = nil,
+        progress: ((Int, Int, MLXArray) -> Void)? = nil,
         shouldCancel: (() -> Bool)? = nil,
-        onEvent: ((QISPipelineEvent) -> Void)? = nil
-    ) throws -> MLXArray {
-        try generateWithMetrics(
-            prompt: prompt,
-            width: width,
-            height: height,
-            steps: steps,
-            seed: seed,
-            scheduler: scheduler,
-            progress: progress,
-            shouldCancel: shouldCancel,
-            onEvent: onEvent
-        ).decoded
-    }
-
-    /// Same as `generate(...)`, also returning timing and `MLX.GPU.peakMemory` metrics.
-    public func generateWithMetrics(
-        prompt: String,
-        width: Int = 1024,
-        height: Int = 1024,
-        steps: Int = 8,
-        seed: UInt64 = 42,
-        scheduler: Krea2SchedulerKind = .erSDE,
-        progress: ((Int, MLXArray) -> Void)? = nil,
-        shouldCancel: (() -> Bool)? = nil,
-        onEvent: ((QISPipelineEvent) -> Void)? = nil
-    ) throws -> (decoded: MLXArray, metrics: Krea2GenerationMetrics) {
+        onEvent: ((QISPipelineEvent) -> Void)? = nil,
+        onImage: (_ imageIndex: Int, _ seed: UInt64, _ decoded: MLXArray, _ seconds: Double) throws -> Void
+    ) throws -> Krea2GenerationMetrics {
         let totalStart = CFAbsoluteTimeGetCurrent()
         var loadSeconds = 0.0
+        var stepSeconds: [Double] = []
+        var totalDecodeSeconds = 0.0
 
-        // 1. Ensure bf16 text conditioner is loaded, then encode prompt.
+        guard !seeds.isEmpty else {
+            return Krea2GenerationMetrics(
+                loadSeconds: 0,
+                encodeSeconds: 0,
+                stepSeconds: [],
+                decodeSeconds: 0,
+                totalSeconds: 0,
+                peakMemoryBytes: Memory.peakMemory
+            )
+        }
+
+        // 1. Ensure bf16 text conditioner is loaded, then encode prompt once.
         if shouldCancel?() == true { throw QISCancelled() }
         let activeConditioner: Krea2TextConditioner
         if let existing = conditioner {
@@ -212,63 +203,69 @@ public final class Krea2Pipeline {
             onEvent?(.loaded(component: .transformer, seconds: dt))
         }
 
-        // 3. Denoise loop (uncompiled, matching krea2_capture.py goldens).
-        if shouldCancel?() == true { throw QISCancelled() }
-        onEvent?(.stage(.denoise))
         let sigmas = Krea2FlowScheduler.sigmas(steps: steps, width: width, height: height)
-        var latents = Krea2FlowScheduler.createNoise(seed: seed, height: height, width: width)
-        eval(sigmas, latents)
+        eval(sigmas)
+        stepSeconds.reserveCapacity(steps * seeds.count)
 
-        let stepper = Krea2FlowScheduler.makeStepper(scheduler, sigmas: sigmas, seed: seed)
-        var stepSeconds: [Double] = []
-        stepSeconds.reserveCapacity(steps)
-
-        for i in 0 ..< steps {
+        // 3. Denoise + decode per seed, invoking `onImage` as soon as each image is decoded.
+        for (imageIndex, seed) in seeds.enumerated() {
             if shouldCancel?() == true { throw QISCancelled() }
-            let stepStart = CFAbsoluteTimeGetCurrent()
-            let ts = sigmas[i].reshaped(1)
-            let v = activeTransformer(hiddenStates: latents, timestep: ts, context: embeds)
-            let denoised = latents - sigmas[i] * v
-            latents = stepper.step(index: i, x: latents, v: v, denoised: denoised)
+            let denoiseStart = CFAbsoluteTimeGetCurrent()
+            onEvent?(.stage(.denoise))
+            var latents = Krea2FlowScheduler.createNoise(seed: seed, height: height, width: width)
             eval(latents)
-            let stepDt = CFAbsoluteTimeGetCurrent() - stepStart
-            stepSeconds.append(stepDt)
-            onEvent?(.step(step: i + 1, steps: steps, seconds: stepDt))
-            progress?(i, latents)
-        }
 
-        // 4. Decode latents with VAE (float32).
-        if shouldCancel?() == true { throw QISCancelled() }
-        let activeVAE: QwenImageVAE
-        if let existing = vae {
-            activeVAE = existing
-        } else {
-            onEvent?(.loading(component: .vae))
-            let vaeLoadStart = CFAbsoluteTimeGetCurrent()
-            let loaded = try QwenImageVAE(safetensors: paths.vaeURL)
-            let dt = CFAbsoluteTimeGetCurrent() - vaeLoadStart
-            loadSeconds += dt
-            vae = loaded
-            activeVAE = loaded
-            onEvent?(.loaded(component: .vae, seconds: dt))
-        }
+            let stepper = Krea2FlowScheduler.makeStepper(scheduler, sigmas: sigmas, seed: seed)
 
-        if shouldCancel?() == true { throw QISCancelled() }
-        onEvent?(.stage(.decode))
-        let decodeStart = CFAbsoluteTimeGetCurrent()
-        let decoded = activeVAE.decode(latents)
-        eval(decoded)
-        let decodeSeconds = CFAbsoluteTimeGetCurrent() - decodeStart
+            for i in 0 ..< steps {
+                if shouldCancel?() == true { throw QISCancelled() }
+                let stepStart = CFAbsoluteTimeGetCurrent()
+                let ts = sigmas[i].reshaped(1)
+                let v = activeTransformer(hiddenStates: latents, timestep: ts, context: embeds)
+                let denoised = latents - sigmas[i] * v
+                latents = stepper.step(index: i, x: latents, v: v, denoised: denoised)
+                eval(latents)
+                let stepDt = CFAbsoluteTimeGetCurrent() - stepStart
+                stepSeconds.append(stepDt)
+                onEvent?(.step(image: imageIndex, step: i + 1, steps: steps, seconds: stepDt))
+                progress?(imageIndex, i, latents)
+            }
+            let denoiseSeconds = CFAbsoluteTimeGetCurrent() - denoiseStart
+
+            if shouldCancel?() == true { throw QISCancelled() }
+            let activeVAE: QwenImageVAE
+            if let existing = vae {
+                activeVAE = existing
+            } else {
+                onEvent?(.loading(component: .vae))
+                let vaeLoadStart = CFAbsoluteTimeGetCurrent()
+                let loaded = try QwenImageVAE(safetensors: paths.vaeURL)
+                let dt = CFAbsoluteTimeGetCurrent() - vaeLoadStart
+                loadSeconds += dt
+                vae = loaded
+                activeVAE = loaded
+                onEvent?(.loaded(component: .vae, seconds: dt))
+            }
+
+            if shouldCancel?() == true { throw QISCancelled() }
+            onEvent?(.stage(.decode))
+            let decodeStart = CFAbsoluteTimeGetCurrent()
+            let decoded = activeVAE.decode(latents)
+            eval(decoded)
+            let decodeSeconds = CFAbsoluteTimeGetCurrent() - decodeStart
+            totalDecodeSeconds += decodeSeconds
+
+            try onImage(imageIndex, seed, decoded, denoiseSeconds + decodeSeconds)
+        }
 
         let totalSeconds = CFAbsoluteTimeGetCurrent() - totalStart
-        let metrics = Krea2GenerationMetrics(
+        return Krea2GenerationMetrics(
             loadSeconds: loadSeconds,
             encodeSeconds: encodeSeconds,
             stepSeconds: stepSeconds,
-            decodeSeconds: decodeSeconds,
+            decodeSeconds: totalDecodeSeconds,
             totalSeconds: totalSeconds,
             peakMemoryBytes: Memory.peakMemory
         )
-        return (decoded, metrics)
     }
 }

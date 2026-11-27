@@ -18,6 +18,12 @@ enum EngineFamily: String, CaseIterable {
     static let allNames: [String] = allCases.map(\.rawValue)
 }
 
+/// One `(seed, out)` entry in a `generate` request's `images` array.
+struct ImageTarget {
+    let seed: UInt64
+    let outPath: String
+}
+
 /// Validated `generate` request parameters.
 struct GenerateRequest {
     let id: String
@@ -27,12 +33,11 @@ struct GenerateRequest {
     let prompt: String
     let width: Int
     let height: Int
-    let seed: UInt64
+    let images: [ImageTarget]
     let steps: Int
     let sampler: Krea2SchedulerKind
     let preset: String
     let minArea: Int
-    let outPath: String
 }
 
 /// Validation failure mapped to a protocol `error` event.
@@ -77,7 +82,7 @@ final class EventWriter {
         ])
     }
 
-    func emitError(id: String?, code: ProtocolErrorCode, message: String) {
+    func emitError(id: String?, code: ProtocolErrorCode, message: String, completed: [Int] = []) {
         var payload: [String: Any] = [
             "event": "error",
             "code": code.rawValue,
@@ -86,13 +91,17 @@ final class EventWriter {
         if let id {
             payload["id"] = id
         }
+        if !completed.isEmpty {
+            payload["completed"] = completed
+        }
         emit(payload)
     }
 
-    func emitCancelled(id: String) {
+    func emitCancelled(id: String, completed: [Int]) {
         emit([
             "event": "cancelled",
             "id": id,
+            "completed": completed,
         ])
     }
 
@@ -121,10 +130,11 @@ final class EventWriter {
                 "id": id,
                 "stage": stage.rawValue,
             ])
-        case .step(let step, let steps, let seconds):
+        case .step(let image, let step, let steps, let seconds):
             emit([
                 "event": "step",
                 "id": id,
+                "image": image,
                 "step": step,
                 "steps": steps,
                 "seconds": seconds,
@@ -132,22 +142,35 @@ final class EventWriter {
         }
     }
 
+    func emitImage(
+        id: String,
+        image: Int,
+        seed: UInt64,
+        out: String,
+        seconds: Double
+    ) {
+        emit([
+            "event": "image",
+            "id": id,
+            "image": image,
+            "seed": NSNumber(value: seed),
+            "out": out,
+            "seconds": seconds,
+        ])
+    }
+
     func emitDone(
         id: String,
-        out: String,
         width: Int,
         height: Int,
-        seed: UInt64,
         seconds: Double,
         peakMemoryGB: Double
     ) {
         emit([
             "event": "done",
             "id": id,
-            "out": out,
             "width": width,
             "height": height,
-            "seed": NSNumber(value: seed),
             "seconds": seconds,
             "peakMemoryGB": peakMemoryGB,
         ])
@@ -193,6 +216,14 @@ enum RequestValidator {
             )
         }
 
+        if obj["seed"] != nil || obj["out"] != nil {
+            throw RequestValidationError(
+                id: id,
+                code: .invalid,
+                message: "legacy 'seed'/'out' fields are not supported; use 'images'"
+            )
+        }
+
         guard let familyRaw = obj["family"] as? String else {
             throw RequestValidationError(id: id, code: .invalid, message: "missing required string field 'family'")
         }
@@ -232,12 +263,47 @@ enum RequestValidator {
             throw RequestValidationError(id: id, code: .invalid, message: "missing or invalid integer fields 'width'/'height'")
         }
 
-        guard let seed = parseStrictUInt64(obj["seed"]) else {
-            throw RequestValidationError(id: id, code: .invalid, message: "missing or invalid uint64 field 'seed'")
+        guard let rawImages = obj["images"] as? [Any] else {
+            throw RequestValidationError(id: id, code: .invalid, message: "missing or invalid array field 'images'")
+        }
+        guard !rawImages.isEmpty, rawImages.count <= 16 else {
+            throw RequestValidationError(
+                id: id,
+                code: .invalid,
+                message: "images must contain between 1 and 16 entries, got \(rawImages.count)"
+            )
         }
 
-        guard let outPath = obj["out"] as? String, !outPath.isEmpty, outPath.hasPrefix("/") else {
-            throw RequestValidationError(id: id, code: .invalid, message: "missing or non-absolute string field 'out'")
+        var images: [ImageTarget] = []
+        images.reserveCapacity(rawImages.count)
+        var seenOutPaths = Set<String>()
+        for (idx, rawEntry) in rawImages.enumerated() {
+            guard let entry = rawEntry as? [String: Any] else {
+                throw RequestValidationError(id: id, code: .invalid, message: "images[\(idx)] must be an object")
+            }
+            guard let seed = parseStrictUInt64(entry["seed"]) else {
+                throw RequestValidationError(id: id, code: .invalid, message: "images[\(idx)].seed must be a uint64")
+            }
+            guard let outPath = entry["out"] as? String,
+                  outPath.hasPrefix("/"),
+                  outPath.hasSuffix(".png"),
+                  !outPath.hasSuffix("/.png")
+            else {
+                throw RequestValidationError(
+                    id: id,
+                    code: .invalid,
+                    message: "images[\(idx)].out must be an absolute '.png' path"
+                )
+            }
+            let normalized = URL(fileURLWithPath: outPath).standardizedFileURL.path
+            guard seenOutPaths.insert(normalized).inserted else {
+                throw RequestValidationError(
+                    id: id,
+                    code: .invalid,
+                    message: "duplicate output path in images: \(outPath)"
+                )
+            }
+            images.append(ImageTarget(seed: seed, outPath: outPath))
         }
 
         // Family-specific parameter & dimension validation (derived from each pipeline/latent creator).
@@ -316,12 +382,11 @@ enum RequestValidator {
             prompt: prompt,
             width: width,
             height: height,
-            seed: seed,
+            images: images,
             steps: steps,
             sampler: sampler,
             preset: preset,
-            minArea: minArea,
-            outPath: outPath
+            minArea: minArea
         )
     }
 

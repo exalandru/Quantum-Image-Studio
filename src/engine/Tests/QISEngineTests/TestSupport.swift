@@ -70,8 +70,21 @@ enum TestPaths {
     )
 
     static var h3ImagePaths: H3ImageModelPaths {
-        let te = ProcessInfo.processInfo.environment["QIS_H3IMAGE_TEXT_ENCODER"]
-            .map { URL(fileURLWithPath: $0, isDirectory: true) }
+        let te: URL?
+        if let envTE = ProcessInfo.processInfo.environment["QIS_H3IMAGE_TEXT_ENCODER"] {
+            te = URL(fileURLWithPath: envTE, isDirectory: true)
+        } else {
+            let snapshotShard = h3ImageSnapshotRoot
+                .appendingPathComponent("text_encoder/model-00001-of-00014.safetensors").path
+            let devFallback = "$QUANTUM_DEV_DATA/Projects/QuantumFilmMaker/.models/h3/release/FL2VA/text_encoder"
+            if !FileManager.default.fileExists(atPath: snapshotShard),
+               FileManager.default.fileExists(atPath: devFallback + "/model-00001-of-00014.safetensors")
+            {
+                te = URL(fileURLWithPath: devFallback, isDirectory: true)
+            } else {
+                te = nil
+            }
+        }
         return H3ImageModelPaths(snapshotRoot: h3ImageSnapshotRoot, textEncoderDirectory: te)
     }
 

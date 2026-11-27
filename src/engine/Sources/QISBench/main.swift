@@ -95,17 +95,17 @@ private func runKrea2(_ args: [String]) throws {
     Memory.peakMemory = 0
     let paths = Krea2ModelPaths(snapshotRoot: URL(fileURLWithPath: snapshotPath, isDirectory: true))
     let pipeline = Krea2Pipeline(paths: paths)
-    let (decoded, metrics) = try pipeline.generateWithMetrics(
+    let outURL = URL(fileURLWithPath: outPath)
+    let metrics = try pipeline.generate(
         prompt: prompt,
         width: width,
         height: height,
         steps: steps,
-        seed: seed,
+        seeds: [seed],
         scheduler: scheduler
-    )
-
-    let outURL = URL(fileURLWithPath: outPath)
-    try writeKrea2PNG(decoded, to: outURL)
+    ) { _, _, decoded, _ in
+        try writeKrea2PNG(decoded, to: outURL)
+    }
 
     let stepList = metrics.stepSeconds.enumerated()
         .map { String(format: "s%d=%.3fs", $0.offset, $0.element) }
@@ -201,16 +201,16 @@ private func runIdeogram4(_ args: [String]) throws {
     Memory.peakMemory = 0
     let paths = Ideogram4ModelPaths(snapshotRoot: URL(fileURLWithPath: snapshotPath, isDirectory: true))
     let pipeline = Ideogram4Pipeline(paths: paths)
-    let (decoded, metrics) = try pipeline.generateWithMetrics(
+    let outURL = URL(fileURLWithPath: outPath)
+    let metrics = try pipeline.generate(
         prompt: prompt,
         width: width,
         height: height,
         preset: preset,
-        seed: seed
-    )
-
-    let outURL = URL(fileURLWithPath: outPath)
-    try writeKrea2PNG(decoded, to: outURL)
+        seeds: [seed]
+    ) { _, _, decoded, _ in
+        try writeKrea2PNG(decoded, to: outURL)
+    }
 
     let stepList = metrics.stepSeconds.enumerated()
         .map { String(format: "s%d=%.3fs", $0.offset, $0.element) }
@@ -311,16 +311,16 @@ private func runH3Image(_ args: [String]) throws {
         textEncoderDirectory: teURL
     )
     let pipeline = H3ImagePipeline(paths: paths, quantize8Bit: !useBF16)
-    let (_, imageU8, metrics) = try pipeline.generateWithMetrics(
+    let outURL = URL(fileURLWithPath: outPath)
+    let metrics = try pipeline.generate(
         prompt: prompt,
         width: width,
         height: height,
         minGenerationArea: minArea,
-        seed: seed
-    )
-
-    let outURL = URL(fileURLWithPath: outPath)
-    try writeH3ImageUInt8PNG(imageU8, to: outURL, outputWidth: width, outputHeight: height)
+        seeds: [seed]
+    ) { _, _, _, imageU8, _ in
+        try writeH3ImageUInt8PNG(imageU8, to: outURL, outputWidth: width, outputHeight: height)
+    }
 
     let stepList = metrics.stepSeconds.enumerated()
         .map { String(format: "s%d=%.3fs", $0.offset, $0.element) }

@@ -24,13 +24,47 @@ final class EngineRunner {
 
     func run(_ req: GenerateRequest, shouldCancel: @escaping () -> Bool) {
         let reqStart = CFAbsoluteTimeGetCurrent()
-        let outURL = URL(fileURLWithPath: req.outPath)
-        let partURL = URL(fileURLWithPath: req.outPath + ".part")
+        let seeds = req.images.map(\.seed)
+        var completed: [Int] = []
+        var activePartURL: URL?
 
         Memory.peakMemory = 0
 
         let onEvent: (QISPipelineEvent) -> Void = { [writer] event in
             writer.emitPipelineEvent(id: req.id, event: event)
+        }
+
+        func finishImage(
+            index: Int,
+            seed: UInt64,
+            seconds: Double,
+            writeToPart: (URL) throws -> Void
+        ) throws {
+            let target = req.images[index]
+            let outURL = URL(fileURLWithPath: target.outPath)
+            let partURL = URL(fileURLWithPath: target.outPath + ".part")
+            if shouldCancel() { throw QISCancelled() }
+            activePartURL = partURL
+            defer { activePartURL = nil }
+            do {
+                try writeToPart(partURL)
+                if shouldCancel() {
+                    try? FileManager.default.removeItem(at: partURL)
+                    throw QISCancelled()
+                }
+                try atomicRename(from: partURL, to: outURL)
+            } catch {
+                try? FileManager.default.removeItem(at: partURL)
+                throw error
+            }
+            completed.append(index)
+            writer.emitImage(
+                id: req.id,
+                image: index,
+                seed: seed,
+                out: target.outPath,
+                seconds: seconds
+            )
         }
 
         do {
@@ -39,76 +73,79 @@ final class EngineRunner {
             switch req.family {
             case .krea2:
                 let pipeline = acquireKrea2(root: req.weightsRoot)
-                let (decoded, _) = try pipeline.generateWithMetrics(
+                try pipeline.generate(
                     prompt: req.prompt,
                     width: req.width,
                     height: req.height,
                     steps: req.steps,
-                    seed: req.seed,
+                    seeds: seeds,
                     scheduler: req.sampler,
                     shouldCancel: shouldCancel,
                     onEvent: onEvent
-                )
-                if shouldCancel() { throw QISCancelled() }
-                try writeKrea2PNG(decoded, to: partURL)
+                ) { index, seed, decoded, imageSeconds in
+                    try finishImage(index: index, seed: seed, seconds: imageSeconds) { partURL in
+                        try writeKrea2PNG(decoded, to: partURL)
+                    }
+                }
 
             case .ideogram4:
                 let pipeline = acquireIdeogram4(root: req.weightsRoot)
-                let (decoded, _) = try pipeline.generateWithMetrics(
+                try pipeline.generate(
                     prompt: req.prompt,
                     width: req.width,
                     height: req.height,
                     preset: req.preset,
-                    seed: req.seed,
+                    seeds: seeds,
                     shouldCancel: shouldCancel,
                     onEvent: onEvent
-                )
-                if shouldCancel() { throw QISCancelled() }
-                try writeKrea2PNG(decoded, to: partURL)
+                ) { index, seed, decoded, imageSeconds in
+                    try finishImage(index: index, seed: seed, seconds: imageSeconds) { partURL in
+                        try writeKrea2PNG(decoded, to: partURL)
+                    }
+                }
 
             case .h3image:
                 let pipeline = acquireH3Image(root: req.weightsRoot, textEncoder: req.textEncoderPath)
-                let (_, imageU8, _) = try pipeline.generateWithMetrics(
+                try pipeline.generate(
                     prompt: req.prompt,
                     width: req.width,
                     height: req.height,
                     minGenerationArea: req.minArea,
-                    seed: req.seed,
+                    seeds: seeds,
                     shouldCancel: shouldCancel,
                     onEvent: onEvent
-                )
-                if shouldCancel() { throw QISCancelled() }
-                try writeH3ImageUInt8PNG(imageU8, to: partURL, outputWidth: req.width, outputHeight: req.height)
+                ) { index, seed, _, imageU8, imageSeconds in
+                    try finishImage(index: index, seed: seed, seconds: imageSeconds) { partURL in
+                        try writeH3ImageUInt8PNG(imageU8, to: partURL, outputWidth: req.width, outputHeight: req.height)
+                    }
+                }
             }
-
-            if shouldCancel() {
-                try? FileManager.default.removeItem(at: partURL)
-                throw QISCancelled()
-            }
-
-            try atomicRename(from: partURL, to: outURL)
 
             let wallSeconds = CFAbsoluteTimeGetCurrent() - reqStart
             let peakMemoryGB = Double(Memory.peakMemory) / 1e9
             writer.emitDone(
                 id: req.id,
-                out: req.outPath,
                 width: req.width,
                 height: req.height,
-                seed: req.seed,
                 seconds: wallSeconds,
                 peakMemoryGB: peakMemoryGB
             )
         } catch is QISCancelled {
-            try? FileManager.default.removeItem(at: partURL)
-            writer.emitCancelled(id: req.id)
+            if let partURL = activePartURL {
+                try? FileManager.default.removeItem(at: partURL)
+            }
+            writer.emitCancelled(id: req.id, completed: completed)
         } catch let err as RequestValidationError {
-            try? FileManager.default.removeItem(at: partURL)
-            writer.emitError(id: req.id, code: err.code, message: err.message)
+            if let partURL = activePartURL {
+                try? FileManager.default.removeItem(at: partURL)
+            }
+            writer.emitError(id: req.id, code: err.code, message: err.message, completed: completed)
         } catch {
-            try? FileManager.default.removeItem(at: partURL)
+            if let partURL = activePartURL {
+                try? FileManager.default.removeItem(at: partURL)
+            }
             logError("request \(req.id) failed: \(error)")
-            writer.emitError(id: req.id, code: .internal, message: "\(error)")
+            writer.emitError(id: req.id, code: .internal, message: "\(error)", completed: completed)
         }
     }
 

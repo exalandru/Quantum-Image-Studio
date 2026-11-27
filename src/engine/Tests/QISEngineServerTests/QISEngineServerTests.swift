@@ -261,8 +261,7 @@ final class QISEngineServerTests: XCTestCase {
             "prompt": "hello",
             "width": 512,
             "height": 512,
-            "seed": 1,
-            "out": outBadFamily,
+            "images": [["seed": 1, "out": outBadFamily]],
         ])
         let errFamily = try XCTUnwrap(try engine.nextEvent(timeout: 5.0))
         XCTAssertEqual(errFamily["event"] as? String, "error")
@@ -280,8 +279,7 @@ final class QISEngineServerTests: XCTestCase {
             "prompt": "hello",
             "width": 100,
             "height": 512,
-            "seed": 2,
-            "out": outBadSize,
+            "images": [["seed": 2, "out": outBadSize]],
         ])
         let errSizeI4 = try XCTUnwrap(try engine.nextEvent(timeout: 5.0))
         XCTAssertEqual(errSizeI4["event"] as? String, "error")
@@ -298,8 +296,7 @@ final class QISEngineServerTests: XCTestCase {
             "prompt": "hello",
             "width": 510,
             "height": 512,
-            "seed": 3,
-            "out": outBadSize,
+            "images": [["seed": 3, "out": outBadSize]],
         ])
         let errSizeK2 = try XCTUnwrap(try engine.nextEvent(timeout: 5.0))
         XCTAssertEqual(errSizeK2["event"] as? String, "error")
@@ -318,14 +315,86 @@ final class QISEngineServerTests: XCTestCase {
             "prompt": "hello",
             "width": 512,
             "height": 512,
-            "seed": 4,
-            "out": outMissingWeights,
+            "images": [["seed": 4, "out": outMissingWeights]],
         ])
         let errWeights = try XCTUnwrap(try engine.nextEvent(timeout: 5.0))
         XCTAssertEqual(errWeights["event"] as? String, "error")
         XCTAssertEqual(errWeights["id"] as? String, "req-weights")
         XCTAssertEqual(errWeights["code"] as? String, "weights")
         XCTAssertFalse(FileManager.default.fileExists(atPath: outMissingWeights))
+
+        try engine.sendJSON(["cmd": "quit"])
+        XCTAssertEqual(engine.waitForExit(timeout: 5.0), 0)
+    }
+
+    func testImagesValidationErrors() throws {
+        let engine = try EngineProcess(executableURL: try engineExecutableURL())
+        defer { engine.terminateAndWait() }
+
+        let ready = try XCTUnwrap(try engine.nextEvent(timeout: 5.0))
+        XCTAssertEqual(ready["event"] as? String, "ready")
+
+        func expectInvalid(id: String, extra: [String: Any]) throws {
+            var req: [String: Any] = [
+                "cmd": "generate",
+                "id": id,
+                "family": "krea2",
+                "weights": ["root": tempDir.path],
+                "prompt": "hello",
+                "width": 512,
+                "height": 512,
+            ]
+            for (k, v) in extra {
+                req[k] = v
+            }
+            try engine.sendJSON(req)
+            let err = try XCTUnwrap(try engine.nextEvent(timeout: 5.0))
+            XCTAssertEqual(err["event"] as? String, "error", "case \(id)")
+            XCTAssertEqual(err["id"] as? String, id, "case \(id)")
+            XCTAssertEqual(err["code"] as? String, "invalid", "case \(id)")
+            XCTAssertNil(err["completed"], "validation error \(id) should not include completed")
+        }
+
+        // Empty images array
+        try expectInvalid(id: "img-empty", extra: ["images": []])
+
+        // > 16 entries (17)
+        let seventeen = (0 ..< 17).map { i in
+            ["seed": i + 1, "out": tempDir.appendingPathComponent("img-\(i).png").path] as [String: Any]
+        }
+        try expectInvalid(id: "img-too-many", extra: ["images": seventeen])
+
+        // Duplicate out path
+        let dupPath = tempDir.appendingPathComponent("dup.png").path
+        try expectInvalid(id: "img-dup", extra: [
+            "images": [
+                ["seed": 1, "out": dupPath],
+                ["seed": 2, "out": dupPath],
+            ],
+        ])
+
+        // Relative out path
+        try expectInvalid(id: "img-relative", extra: [
+            "images": [["seed": 1, "out": "relative/out.png"]],
+        ])
+
+        // Non-.png out path
+        let jpgPath = tempDir.appendingPathComponent("not-png.jpg").path
+        try expectInvalid(id: "img-not-png", extra: [
+            "images": [["seed": 1, "out": jpgPath]],
+        ])
+
+        // Legacy seed/out fields without images
+        try expectInvalid(id: "img-legacy-only", extra: [
+            "seed": 42,
+            "out": tempDir.appendingPathComponent("legacy.png").path,
+        ])
+
+        // Legacy seed field alongside valid images
+        try expectInvalid(id: "img-legacy-mixed", extra: [
+            "seed": 42,
+            "images": [["seed": 1, "out": tempDir.appendingPathComponent("mixed.png").path]],
+        ])
 
         try engine.sendJSON(["cmd": "quit"])
         XCTAssertEqual(engine.waitForExit(timeout: 5.0), 0)
@@ -452,17 +521,24 @@ final class QISEngineServerTests: XCTestCase {
             "width": 512,
             "height": 512,
             "steps": 4,
-            "seed": 12345,
             "sampler": "er_sde",
-            "out": out1.path,
+            "images": [["seed": 12345, "out": out1.path]],
         ])
         let (events1, done1) = try collectUntilTerminal(id: "k1")
         XCTAssertEqual(done1["event"] as? String, "done", "stderr: \(engine.stderrText())")
+        XCTAssertNil(done1["out"])
+        XCTAssertNil(done1["seed"])
         let sec1 = try XCTUnwrap(done1["seconds"] as? Double)
         let peak1 = try XCTUnwrap(done1["peakMemoryGB"] as? Double)
         XCTAssertGreaterThan(peak1, 0.0)
         XCTAssertTrue(events1.contains { ($0["event"] as? String) == "loading" })
-        XCTAssertEqual(events1.filter { ($0["event"] as? String) == "step" }.count, 4)
+        let steps1 = events1.filter { ($0["event"] as? String) == "step" }
+        XCTAssertEqual(steps1.count, 4)
+        XCTAssertTrue(steps1.allSatisfy { ($0["image"] as? Int) == 0 })
+        let images1 = events1.filter { ($0["event"] as? String) == "image" }
+        XCTAssertEqual(images1.count, 1)
+        XCTAssertEqual(images1[0]["image"] as? Int, 0)
+        XCTAssertEqual(images1[0]["out"] as? String, out1.path)
 
         // 2. Warm Krea 2 512x512 4-step request with the same seed
         try engine.sendJSON([
@@ -474,9 +550,8 @@ final class QISEngineServerTests: XCTestCase {
             "width": 512,
             "height": 512,
             "steps": 4,
-            "seed": 12345,
             "sampler": "er_sde",
-            "out": out2.path,
+            "images": [["seed": 12345, "out": out2.path]],
         ])
         let (events2, done2) = try collectUntilTerminal(id: "k2")
         XCTAssertEqual(done2["event"] as? String, "done")
@@ -505,9 +580,8 @@ final class QISEngineServerTests: XCTestCase {
             "width": 512,
             "height": 512,
             "steps": 1,
-            "seed": 99,
             "sampler": "euler",
-            "out": out3.path,
+            "images": [["seed": 99, "out": out3.path]],
         ])
         let (events3, done3) = try collectUntilTerminal(id: "k3")
         XCTAssertEqual(done3["event"] as? String, "done")
@@ -515,6 +589,144 @@ final class QISEngineServerTests: XCTestCase {
             events3.contains { ($0["event"] as? String) == "loading" },
             "request after unload must emit loading again"
         )
+
+        try engine.sendJSON(["cmd": "quit"])
+        XCTAssertEqual(engine.waitForExit(timeout: 5.0), 0)
+    }
+
+    func testHeavyKrea2BatchedSeedsParityAndMidBatchCancel() throws {
+        let root = try krea2SnapshotRoot()
+        let engine = try EngineProcess(executableURL: try engineExecutableURL())
+        defer { engine.terminateAndWait() }
+
+        let ready = try XCTUnwrap(try engine.nextEvent(timeout: 5.0))
+        XCTAssertEqual(ready["event"] as? String, "ready")
+
+        let prompt = "a brass compass on a weathered nautical chart, soft daylight"
+        let outA = tempDir.appendingPathComponent("batch-a.png")
+        let outB = tempDir.appendingPathComponent("batch-b.png")
+        let outC = tempDir.appendingPathComponent("batch-c.png")
+        let outLoneB = tempDir.appendingPathComponent("lone-b.png")
+
+        // 1. Batched request with 3 seeds -> 3 image events then done, only one stage: encode.
+        try engine.sendJSON([
+            "cmd": "generate",
+            "id": "batch-1",
+            "family": "krea2",
+            "weights": ["root": root.path],
+            "prompt": prompt,
+            "width": 512,
+            "height": 512,
+            "steps": 4,
+            "sampler": "er_sde",
+            "images": [
+                ["seed": 101, "out": outA.path],
+                ["seed": 202, "out": outB.path],
+                ["seed": 303, "out": outC.path],
+            ],
+        ])
+
+        var batchEvents: [[String: Any]] = []
+        var batchDone: [String: Any]?
+        while batchDone == nil {
+            let ev = try XCTUnwrap(try engine.nextEvent(timeout: 180.0))
+            batchEvents.append(ev)
+            let kind = ev["event"] as? String
+            if kind == "done" || kind == "cancelled" || kind == "error" {
+                batchDone = ev
+            }
+        }
+        XCTAssertEqual(batchDone?["event"] as? String, "done", "stderr: \(engine.stderrText())")
+        XCTAssertEqual(batchDone?["id"] as? String, "batch-1")
+
+        let encodeStages = batchEvents.filter {
+            ($0["event"] as? String) == "stage" && ($0["stage"] as? String) == "encode"
+        }
+        XCTAssertEqual(encodeStages.count, 1, "batched request must encode the prompt exactly once")
+
+        let imageEvents = batchEvents.filter { ($0["event"] as? String) == "image" }
+        XCTAssertEqual(imageEvents.count, 3)
+        XCTAssertEqual(imageEvents.compactMap { $0["image"] as? Int }, [0, 1, 2])
+        XCTAssertEqual(imageEvents.compactMap { ($0["seed"] as? NSNumber)?.uint64Value }, [101, 202, 303])
+        XCTAssertEqual(imageEvents.compactMap { $0["out"] as? String }, [outA.path, outB.path, outC.path])
+
+        let stepEvents = batchEvents.filter { ($0["event"] as? String) == "step" }
+        XCTAssertEqual(stepEvents.count, 12)
+        XCTAssertEqual(stepEvents.filter { ($0["image"] as? Int) == 0 }.count, 4)
+        XCTAssertEqual(stepEvents.filter { ($0["image"] as? Int) == 1 }.count, 4)
+        XCTAssertEqual(stepEvents.filter { ($0["image"] as? Int) == 2 }.count, 4)
+
+        // 2. Lone request with seed B (202) -> byte-identical PNG to batch-b.png.
+        try engine.sendJSON([
+            "cmd": "generate",
+            "id": "lone-b",
+            "family": "krea2",
+            "weights": ["root": root.path],
+            "prompt": prompt,
+            "width": 512,
+            "height": 512,
+            "steps": 4,
+            "sampler": "er_sde",
+            "images": [["seed": 202, "out": outLoneB.path]],
+        ])
+        var loneDone: [String: Any]?
+        while loneDone == nil {
+            let ev = try XCTUnwrap(try engine.nextEvent(timeout: 180.0))
+            let kind = ev["event"] as? String
+            if kind == "done" || kind == "cancelled" || kind == "error" {
+                loneDone = ev
+            }
+        }
+        XCTAssertEqual(loneDone?["event"] as? String, "done")
+        let batchBData = try Data(contentsOf: outB)
+        let loneBData = try Data(contentsOf: outLoneB)
+        XCTAssertEqual(batchBData, loneBData, "batched seed B PNG must be byte-identical to lone seed B PNG")
+
+        // 3. Cancel during the second image (image == 1) -> cancelled with completed: [0],
+        //    file 0 present, files 1-2 absent, no .part left behind.
+        let cancelOut0 = tempDir.appendingPathComponent("cancel-0.png")
+        let cancelOut1 = tempDir.appendingPathComponent("cancel-1.png")
+        let cancelOut2 = tempDir.appendingPathComponent("cancel-2.png")
+
+        try engine.sendJSON([
+            "cmd": "generate",
+            "id": "batch-cancel",
+            "family": "krea2",
+            "weights": ["root": root.path],
+            "prompt": prompt,
+            "width": 512,
+            "height": 512,
+            "steps": 4,
+            "sampler": "er_sde",
+            "images": [
+                ["seed": 401, "out": cancelOut0.path],
+                ["seed": 402, "out": cancelOut1.path],
+                ["seed": 403, "out": cancelOut2.path],
+            ],
+        ])
+
+        var sentCancel = false
+        var cancelTerminal: [String: Any]?
+        while cancelTerminal == nil {
+            let ev = try XCTUnwrap(try engine.nextEvent(timeout: 180.0))
+            let kind = ev["event"] as? String
+            if kind == "step", (ev["image"] as? Int) == 1, !sentCancel {
+                sentCancel = true
+                try engine.sendJSON(["cmd": "cancel", "id": "batch-cancel"])
+            } else if kind == "cancelled" || kind == "done" || kind == "error" {
+                cancelTerminal = ev
+            }
+        }
+        XCTAssertEqual(cancelTerminal?["event"] as? String, "cancelled")
+        XCTAssertEqual(cancelTerminal?["id"] as? String, "batch-cancel")
+        XCTAssertEqual(cancelTerminal?["completed"] as? [Int], [0])
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: cancelOut0.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cancelOut1.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cancelOut2.path))
+        for url in [cancelOut0, cancelOut1, cancelOut2] {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: url.path + ".part"))
+        }
 
         try engine.sendJSON(["cmd": "quit"])
         XCTAssertEqual(engine.waitForExit(timeout: 5.0), 0)
@@ -543,8 +755,7 @@ final class QISEngineServerTests: XCTestCase {
             "width": 512,
             "height": 512,
             "steps": 4,
-            "seed": 7,
-            "out": outBusy1.path,
+            "images": [["seed": 7, "out": outBusy1.path]],
         ])
 
         var sentSecond = false
@@ -567,8 +778,7 @@ final class QISEngineServerTests: XCTestCase {
                     "width": 512,
                     "height": 512,
                     "steps": 4,
-                    "seed": 8,
-                    "out": outBusy2.path,
+                    "images": [["seed": 8, "out": outBusy2.path]],
                 ])
             }
 
@@ -587,7 +797,7 @@ final class QISEngineServerTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: outBusy1.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: outBusy2.path))
 
-        // 2. Cancel after first step -> cancelled, no file at out
+        // 2. Cancel after first step -> cancelled with completed: [], no file at out
         try engine.sendJSON([
             "cmd": "generate",
             "id": "c1",
@@ -597,8 +807,7 @@ final class QISEngineServerTests: XCTestCase {
             "width": 512,
             "height": 512,
             "steps": 8,
-            "seed": 11,
-            "out": outCancelled.path,
+            "images": [["seed": 11, "out": outCancelled.path]],
         ])
 
         var sentCancel = false
@@ -611,6 +820,7 @@ final class QISEngineServerTests: XCTestCase {
                 try engine.sendJSON(["cmd": "cancel", "id": "c1"])
             } else if kind == "cancelled" {
                 XCTAssertEqual(ev["id"] as? String, "c1")
+                XCTAssertEqual(ev["completed"] as? [Int], [])
                 sawCancelled = true
             } else if kind == "done" || kind == "error" {
                 XCTFail("expected cancelled for c1, got \(ev)")
@@ -630,8 +840,7 @@ final class QISEngineServerTests: XCTestCase {
             "width": 512,
             "height": 512,
             "steps": 2,
-            "seed": 12,
-            "out": outAfterCancel.path,
+            "images": [["seed": 12, "out": outAfterCancel.path]],
         ])
         var c2Done = false
         while !c2Done {
