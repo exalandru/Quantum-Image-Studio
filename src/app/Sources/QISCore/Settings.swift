@@ -73,6 +73,8 @@ public struct Settings: Codable, Equatable, Sendable {
     public var h3TextEncoderDirectory: String
     public var engineIdleSeconds: Int
     public var queuePaused: Bool
+    /// Last active workspace tab per project ID (e.g. `"Prompts"`, `"Gallery"`, `"Light Table"`).
+    public var projectWorkspaces: [String: String]
     public var unknownFields: [String: JSONValue]
 
     public var modelsDirectoryURL: URL {
@@ -88,12 +90,14 @@ public struct Settings: Codable, Equatable, Sendable {
         h3TextEncoderDirectory: String = Settings.defaultH3TextEncoderDirectory,
         engineIdleSeconds: Int = Settings.defaultEngineIdleSeconds,
         queuePaused: Bool = false,
+        projectWorkspaces: [String: String] = [:],
         unknownFields: [String: JSONValue] = [:]
     ) {
         self.modelsDirectory = modelsDirectory
         self.h3TextEncoderDirectory = h3TextEncoderDirectory
         self.engineIdleSeconds = engineIdleSeconds
         self.queuePaused = queuePaused
+        self.projectWorkspaces = projectWorkspaces
         self.unknownFields = unknownFields
     }
 
@@ -102,6 +106,7 @@ public struct Settings: Codable, Equatable, Sendable {
         case h3TextEncoderDirectory
         case engineIdleSeconds
         case queuePaused
+        case projectWorkspaces
     }
 
     public init(from decoder: Decoder) throws {
@@ -128,6 +133,11 @@ public struct Settings: Codable, Equatable, Sendable {
             forKey: DynamicCodingKey(stringValue: KnownKey.queuePaused.rawValue)
         ) ?? false
 
+        self.projectWorkspaces = try container.decodeIfPresent(
+            [String: String].self,
+            forKey: DynamicCodingKey(stringValue: KnownKey.projectWorkspaces.rawValue)
+        ) ?? [:]
+
         var extras: [String: JSONValue] = [:]
         for key in container.allKeys where !knownSet.contains(key.stringValue) {
             extras[key.stringValue] = try container.decode(JSONValue.self, forKey: key)
@@ -146,6 +156,9 @@ public struct Settings: Codable, Equatable, Sendable {
         try container.encode(h3TextEncoderDirectory, forKey: DynamicCodingKey(stringValue: KnownKey.h3TextEncoderDirectory.rawValue))
         try container.encode(engineIdleSeconds, forKey: DynamicCodingKey(stringValue: KnownKey.engineIdleSeconds.rawValue))
         try container.encode(queuePaused, forKey: DynamicCodingKey(stringValue: KnownKey.queuePaused.rawValue))
+        if !projectWorkspaces.isEmpty {
+            try container.encode(projectWorkspaces, forKey: DynamicCodingKey(stringValue: KnownKey.projectWorkspaces.rawValue))
+        }
     }
 
     /// Loads settings from `url`, returning defaults if the file does not exist.

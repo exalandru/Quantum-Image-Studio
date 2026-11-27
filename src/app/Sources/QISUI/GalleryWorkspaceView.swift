@@ -1,0 +1,182 @@
+import QISCore
+import SwiftUI
+
+struct GalleryWorkspaceView: View {
+    @Bindable var app: AppModel
+
+    private let gap: Double = 8
+
+    var body: some View {
+        GeometryReader { geo in
+            let tiles = app.galleryTiles
+            ScrollView {
+                if tiles.isEmpty {
+                    emptyState
+                } else {
+                    let contentW = Double(max(240, geo.size.width - 2 * Theme.s4))
+                    let targetH = max(180, min(300, contentW / 5.0))
+                    let rows = Justify.justifyRows(
+                        tiles,
+                        options: JustifyOptions(
+                            containerWidth: contentW,
+                            targetHeight: targetH,
+                            gap: gap
+                        )
+                    )
+                    LazyVStack(alignment: .leading, spacing: gap) {
+                        ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                            HStack(spacing: gap) {
+                                ForEach(row.items) { tile in
+                                    let tileW = max(48, floor(tile.aspect * row.height))
+                                    let tileH = max(48, floor(row.height))
+                                    tileView(tile, width: tileW, height: tileH)
+                                }
+                            }
+                        }
+                    }
+                    .padding(.top, Theme.s4)
+                    .padding(.horizontal, Theme.s4)
+                    .padding(.bottom, 190)
+                }
+            }
+        }
+        .background(Theme.bg)
+    }
+
+    @ViewBuilder
+    private func tileView(_ tile: GalleryTile, width: Double, height: Double) -> some View {
+        switch tile {
+        case .image(let item):
+            GalleryImageTile(app: app, item: item, width: width, height: height)
+        case .pending(let slot):
+            if slot.live {
+                RunningSlotView(
+                    app: app,
+                    generation: slot.generation,
+                    imageIndex: slot.index,
+                    imageCount: slot.generation.n,
+                    width: width,
+                    height: height
+                )
+            } else {
+                WaitingSlotView(
+                    imageIndex: slot.index,
+                    imageCount: slot.generation.n,
+                    width: width,
+                    height: height
+                )
+            }
+        }
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: Theme.s2) {
+            Image(systemName: "photo.on.rectangle")
+                .font(.system(size: 32))
+                .foregroundStyle(Theme.faint)
+            Text("Nothing generated in this project yet")
+                .font(Theme.fontMD(.medium))
+                .foregroundStyle(Theme.muted)
+            Text("Type a prompt below and press ⌘↩ to generate.")
+                .font(Theme.fontSM())
+                .foregroundStyle(Theme.faint)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 80)
+    }
+}
+
+private struct GalleryImageTile: View {
+    @Bindable var app: AppModel
+    let item: ProjectGroupImage
+    let width: Double
+    let height: Double
+    @State private var hover = false
+
+    var body: some View {
+        ZStack {
+            Group {
+                if let nsImg = ImageCache.thumbnail(for: item.storedImage.filename, paths: app.paths) {
+                    Image(nsImage: nsImg)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    Theme.sunken
+                }
+            }
+            .frame(width: width, height: height)
+            .clipped()
+
+            // Hover gradient + top-right S actions + bottom-left seed tag
+            ZStack {
+                LinearGradient(
+                    colors: [.black.opacity(0.35), .clear, .clear, .black.opacity(0.55)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .allowsHitTesting(false)
+
+                VStack {
+                    HStack(spacing: 4) {
+                        Spacer()
+                        OverlayIconButton(
+                            symbol: "arrow.clockwise",
+                            help: "Vary (same settings, new seed)"
+                        ) {
+                            app.vary(from: item.generation, rootPrompt: item.root.prompt)
+                        }
+                        .accessibilityIdentifier("gallery.tileAction.vary")
+                        .trackControlFrame("gallery.tileAction.vary")
+
+                        OverlayIconButton(
+                            symbol: "folder",
+                            help: "Show in Finder"
+                        ) {
+                            app.showInFinder(filename: item.storedImage.filename)
+                        }
+                        .accessibilityIdentifier("gallery.tileAction.finder")
+                        .trackControlFrame("gallery.tileAction.finder")
+
+                        OverlayIconButton(
+                            symbol: "trash",
+                            help: "Delete",
+                            danger: true
+                        ) {
+                            app.confirmDeleteImage(item)
+                        }
+                        .accessibilityIdentifier("gallery.tileAction.delete")
+                        .trackControlFrame("gallery.tileAction.delete")
+                    }
+                    .padding(.top, Theme.s1 + 2)
+                    .padding(.trailing, Theme.s1 + 2)
+
+                    Spacer()
+
+                    HStack {
+                        Text("seed \(item.storedImage.seed)")
+                            .font(Theme.mono)
+                            .foregroundStyle(Theme.muted)
+                            .lineLimit(1)
+                            .padding(.horizontal, 9)
+                            .frame(height: Theme.tagH)
+                            .background(Capsule().fill(Theme.bg.opacity(0.75)))
+                            .fixedSize()
+                        Spacer()
+                    }
+                    .padding(.leading, Theme.s2)
+                    .padding(.bottom, Theme.s2 - 1)
+                }
+            }
+            .opacity(hover ? 1 : 0)
+            .allowsHitTesting(hover)
+            .animation(.easeOut(duration: 0.15), value: hover)
+        }
+        .frame(width: width, height: height)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.radius))
+        .contentShape(RoundedRectangle(cornerRadius: Theme.radius))
+        .onHover { hover = $0 }
+        .onTapGesture {
+            app.openLightTable(filename: item.storedImage.filename)
+        }
+    }
+}

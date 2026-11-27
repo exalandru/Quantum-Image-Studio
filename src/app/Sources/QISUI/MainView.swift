@@ -3,8 +3,9 @@ import Combine
 import QISCore
 import SwiftUI
 
-struct WindowConfigurator: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView {
+public struct WindowConfigurator: NSViewRepresentable {
+    public init() {}
+    public func makeNSView(context: Context) -> NSView {
         let view = NSView()
         DispatchQueue.main.async {
             guard let w = view.window else { return }
@@ -30,7 +31,7 @@ struct WindowConfigurator: NSViewRepresentable {
     }
 
     /// Re-centres the traffic lights vertically inside the 52 pt title-bar row.
-    @MainActor static func centreLights(_ w: NSWindow) {
+    @MainActor public static func centreLights(_ w: NSWindow) {
         guard let close = w.standardWindowButton(.closeButton), let bar = close.superview else { return }
         let targetY = bar.bounds.height - (Theme.toolbarH / 2.0)
         for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
@@ -39,7 +40,7 @@ struct WindowConfigurator: NSViewRepresentable {
         }
     }
 
-    func updateNSView(_ nsView: NSView, context: Context) {}
+    public func updateNSView(_ nsView: NSView, context: Context) {}
 }
 
 struct TitleBarDoubleClick: NSViewRepresentable {
@@ -60,11 +61,15 @@ struct TitleBarDoubleClick: NSViewRepresentable {
     }
 }
 
-struct MainView: View {
+public struct MainView: View {
     @Bindable var app: AppModel
     @State private var statusTimer = Timer.publish(every: 10, on: .main, in: .common).autoconnect()
 
-    var body: some View {
+    public init(app: AppModel) {
+        self.app = app
+    }
+
+    public var body: some View {
         ZStack {
             VStack(spacing: 0) {
                 HStack(spacing: 0) {
@@ -80,7 +85,17 @@ struct MainView: View {
                             ToolbarView(app: app)
 
                             ZStack(alignment: .bottom) {
-                                PromptsWorkspaceView(app: app)
+                                Group {
+                                    switch app.activeTab {
+                                    case .prompts:
+                                        PromptsWorkspaceView(app: app)
+                                    case .gallery:
+                                        GalleryWorkspaceView(app: app)
+                                    case .lightTable:
+                                        LightTableWorkspaceView(app: app)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                                 // Dismiss popovers when clicking outside
                                 if app.showModelMenu || app.showSettingsPopover || app.showQueuePopover {
@@ -94,7 +109,8 @@ struct MainView: View {
                                 }
 
                                 ComposerView(app: app)
-                                    .padding(.horizontal, Theme.s4)
+                                    .padding(.leading, app.activeTab == .lightTable ? Theme.s3 : Theme.s4)
+                                    .padding(.trailing, app.activeTab == .lightTable ? (300 + Theme.s3 * 2) : Theme.s4)
                                     .padding(.bottom, Theme.s3)
                             }
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -137,11 +153,6 @@ struct MainView: View {
 
                 StatusBarView(app: app)
             }
-
-            if app.viewerIndex != nil {
-                FullWindowViewer(app: app)
-                    .zIndex(50)
-            }
         }
         .background(Theme.bg)
         .background(WindowConfigurator())
@@ -169,6 +180,23 @@ struct MainView: View {
         } message: { summary in
             let title = summary.project.title ?? "Untitled project"
             Text("Delete “\(title)” and all \(summary.imageCount) images in it? This cannot be undone.")
+        }
+        .alert(
+            "Delete image?",
+            isPresented: Binding(
+                get: { app.imagePendingDelete != nil },
+                set: { if !$0 { app.imagePendingDelete = nil } }
+            ),
+            presenting: app.imagePendingDelete
+        ) { item in
+            Button("Delete", role: .destructive) {
+                app.performDeleteImage(item)
+            }
+            Button("Cancel", role: .cancel) {
+                app.imagePendingDelete = nil
+            }
+        } message: { item in
+            Text("Delete this \(item.width)×\(item.height) image (seed \(item.storedImage.seed))? This cannot be undone.")
         }
     }
 }

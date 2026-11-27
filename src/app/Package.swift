@@ -8,7 +8,9 @@ let package = Package(
     platforms: [.macOS(.v14)],
     products: [
         .library(name: "QISCore", targets: ["QISCore"]),
+        .library(name: "QISUI", targets: ["QISUI"]),
         .executable(name: "QIS", targets: ["QIS"]),
+        .executable(name: "qis-verify", targets: ["QISVerify"]),
     ],
     targets: [
         .target(
@@ -16,10 +18,22 @@ let package = Package(
             path: "Sources/QISCore",
             swiftSettings: swift5
         ),
+        .target(
+            name: "QISUI",
+            dependencies: ["QISCore"],
+            path: "Sources/QISUI",
+            swiftSettings: swift5
+        ),
         .executableTarget(
             name: "QIS",
-            dependencies: ["QISCore"],
+            dependencies: ["QISCore", "QISUI"],
             path: "Sources/QIS",
+            swiftSettings: swift5
+        ),
+        .executableTarget(
+            name: "QISVerify",
+            dependencies: ["QISCore", "QISUI"],
+            path: "Sources/QISVerify",
             swiftSettings: swift5
         ),
         .executableTarget(

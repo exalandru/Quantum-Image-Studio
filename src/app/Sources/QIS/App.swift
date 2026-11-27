@@ -1,21 +1,8 @@
 import AppKit
+import QISUI
 import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    func applicationDidFinishLaunching(_ notification: Notification) {
-        let args = CommandLine.arguments
-        if let idx = args.firstIndex(of: "--verify-e2e"), idx + 1 < args.count {
-            let outDir = URL(fileURLWithPath: args[idx + 1], isDirectory: true)
-            Task { @MainActor in
-                await QISVerifyHarness.run(app: AppModel.shared, outputDir: outDir)
-            }
-        } else if args.contains("--measure-only") {
-            Task { @MainActor in
-                await QISVerifyHarness.measureOnly()
-            }
-        }
-    }
-
     func applicationWillTerminate(_ notification: Notification) {
         MainActor.assumeIsolated {
             AppModel.shared.shutdownOnQuit()

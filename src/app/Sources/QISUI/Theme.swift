@@ -14,11 +14,11 @@ extension Color {
     }
 }
 
-/// Lightweight runtime registry used by `--measure-only` / `--verify-e2e` to record exact rendered frames.
+/// Lightweight runtime registry used by `qis-verify` to record exact rendered frames.
 @MainActor
-final class ControlFrameRegistry {
-    static let shared = ControlFrameRegistry()
-    var frames: [String: CGRect] = [:]
+public final class ControlFrameRegistry {
+    public static let shared = ControlFrameRegistry()
+    public var frames: [String: CGRect] = [:]
 }
 
 extension View {
@@ -213,6 +213,7 @@ struct QISButtonStyle: ButtonStyle {
     var size: Size = .l
     var iconOnly: Bool = false
     var fill: Bool = false
+    var leading: Bool = false
 
     func makeBody(configuration: Configuration) -> some View {
         QISButtonBody(
@@ -220,7 +221,8 @@ struct QISButtonStyle: ButtonStyle {
             kind: kind,
             size: size,
             iconOnly: iconOnly,
-            fill: fill
+            fill: fill,
+            leading: leading
         )
     }
 }
@@ -231,6 +233,7 @@ private struct QISButtonBody: View {
     let size: QISButtonStyle.Size
     let iconOnly: Bool
     let fill: Bool
+    let leading: Bool
     @State private var hover = false
 
     private var height: CGFloat { size == .l ? Theme.controlH : Theme.controlSm }
@@ -245,7 +248,7 @@ private struct QISButtonBody: View {
             .foregroundStyle(fg)
             .padding(.horizontal, hPad)
             .frame(width: iconOnly ? height : nil, height: height)
-            .frame(maxWidth: fill ? .infinity : nil)
+            .frame(maxWidth: fill ? .infinity : nil, alignment: leading ? .leading : .center)
             .background(RoundedRectangle(cornerRadius: Theme.radius).fill(bg))
             .overlay(
                 RoundedRectangle(cornerRadius: Theme.radius)
@@ -288,28 +291,53 @@ private struct QISButtonBody: View {
     }
 }
 
-/// Overlay S-size (28×28) icon button for hover actions on cards, project rows, queue rows, and tiles.
+/// Overlay icon button for hover actions on cards/tiles (S = 28×28) or stage nav/zoom (L = 32×32).
 struct OverlayIconButton: View {
     let symbol: String
     var help: String
+    var size: QISButtonStyle.Size = .s
     var danger: Bool = false
+    var active: Bool = false
+    var disabled: Bool = false
     let action: () -> Void
     @State private var hover = false
+
+    private var dim: CGFloat { size == .l ? Theme.controlH : Theme.controlSm }
+    private var iconSize: CGFloat { size == .l ? Theme.icon : Theme.iconSm }
 
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: Theme.iconSm, weight: .regular))
-                .foregroundStyle(danger && hover ? Color(hex: 0x1a0606) : Theme.text)
-                .frame(width: Theme.controlSm, height: Theme.controlSm)
+                .font(.system(size: iconSize, weight: .regular))
+                .foregroundStyle(fg)
+                .frame(width: dim, height: dim)
                 .background(
                     RoundedRectangle(cornerRadius: Theme.radius)
-                        .fill(danger && hover ? Theme.down : (hover ? Theme.raised : Theme.bg.opacity(0.78)))
+                        .fill(bg)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: Theme.radius)
+                        .stroke(active ? Theme.accentLine : .clear, lineWidth: active ? 1 : 0)
                 )
         }
         .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.35 : 1.0)
         .onHover { hover = $0 }
         .help(help)
+    }
+
+    private var fg: Color {
+        if danger && hover && !disabled { return Color(hex: 0x1a0606) }
+        if active { return Theme.accent }
+        return Theme.text
+    }
+
+    private var bg: Color {
+        if danger && hover && !disabled { return Theme.down }
+        if active { return Theme.accentTint }
+        if hover && !disabled { return Theme.raised }
+        return Theme.bg.opacity(0.78)
     }
 }
 

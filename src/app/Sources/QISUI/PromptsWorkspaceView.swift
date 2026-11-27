@@ -5,28 +5,6 @@ struct PromptsWorkspaceView: View {
     @Bindable var app: AppModel
     @State private var viewportWidth: CGFloat = 1000
 
-    private var allProjectViewerItems: [ViewerItem] {
-        var items: [ViewerItem] = []
-        for group in app.groups {
-            for gen in group.generations {
-                for img in gen.images {
-                    items.append(
-                        ViewerItem(
-                            id: "\(gen.id)-\(img.position)-\(img.filename)",
-                            filename: img.filename,
-                            seed: img.seed,
-                            width: img.width ?? gen.width,
-                            height: img.height ?? gen.height,
-                            modelID: gen.modelID,
-                            prompt: group.generations.first?.prompt ?? gen.prompt
-                        )
-                    )
-                }
-            }
-        }
-        return items
-    }
-
     var body: some View {
         GeometryReader { geo in
             ScrollViewReader { proxy in
@@ -36,13 +14,11 @@ struct PromptsWorkspaceView: View {
                             emptyState
                         } else {
                             let contentW = max(240, geo.size.width - 2 * Theme.s4)
-                            let viewerList = allProjectViewerItems
                             ForEach(app.groups) { group in
                                 FeedEntryCard(
                                     app: app,
                                     group: group,
-                                    containerWidth: contentW,
-                                    allViewerItems: viewerList
+                                    containerWidth: contentW
                                 )
                                 .id(group.id)
                             }
@@ -127,7 +103,6 @@ private struct FeedEntryCard: View {
     @Bindable var app: AppModel
     let group: GenerationGroup
     let containerWidth: CGFloat
-    let allViewerItems: [ViewerItem]
 
     @State private var expanded = false
     @State private var hover = false
@@ -362,8 +337,7 @@ private struct FeedEntryCard: View {
                 generation: gen,
                 image: img,
                 width: width,
-                height: height,
-                allViewerItems: allViewerItems
+                height: height
             )
         case .running(let gen, let imageIndex, let imageCount, _):
             RunningSlotView(
@@ -391,7 +365,6 @@ private struct ImageTileView: View {
     let image: StoredImage
     let width: Double
     let height: Double
-    let allViewerItems: [ViewerItem]
     @State private var hover = false
 
     var body: some View {
@@ -426,15 +399,12 @@ private struct ImageTileView: View {
         .contentShape(RoundedRectangle(cornerRadius: Theme.radius))
         .onHover { hover = $0 }
         .onTapGesture {
-            let targetID = "\(generation.id)-\(image.position)-\(image.filename)"
-            if let idx = allViewerItems.firstIndex(where: { $0.id == targetID }) {
-                app.openViewer(items: allViewerItems, index: idx)
-            }
+            app.openLightTable(filename: image.filename)
         }
     }
 }
 
-private struct RunningSlotView: View {
+struct RunningSlotView: View {
     @Bindable var app: AppModel
     let generation: Generation
     let imageIndex: Int
@@ -537,7 +507,7 @@ private struct RunningSlotView: View {
     }
 }
 
-private struct WaitingSlotView: View {
+struct WaitingSlotView: View {
     let imageIndex: Int
     let imageCount: Int
     let width: Double

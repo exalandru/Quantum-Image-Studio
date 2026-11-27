@@ -41,7 +41,7 @@ struct ToolbarView: View {
                 .foregroundStyle(Theme.text)
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .frame(maxWidth: 280, alignment: .leading)
+                .layoutPriority(-1)
                 .padding(.leading, 4)
 
             if app.selectedProject != nil {
@@ -50,11 +50,14 @@ struct ToolbarView: View {
 
             Spacer(minLength: Theme.s2)
 
-            // Segmented workspace switcher (Gallery & Light Table hidden until P3-B)
+            // Segmented workspace switcher: Prompts / Gallery / Light Table
             SegmentedPill(
                 options: WorkspaceTab.allCases,
                 label: \.rawValue,
-                selection: $app.activeTab
+                selection: Binding(
+                    get: { app.activeTab },
+                    set: { app.setWorkspaceTab($0) }
+                )
             )
             .accessibilityIdentifier("toolbar.segmented")
             .trackControlFrame("toolbar.segmented")
@@ -73,6 +76,8 @@ struct ToolbarView: View {
                             QISSpinner()
                         }
                         queueSummaryText
+                            .lineLimit(1)
+                            .fixedSize()
                         if let eta = app.progress?.etaSeconds, runningCount > 0 {
                             Tag(text: "est. \(AppModel.formatDuration(eta))", mono: true)
                         }
@@ -98,9 +103,12 @@ struct ToolbarView: View {
                         Image(systemName: app.queuePaused ? "play.fill" : "pause.fill")
                             .font(.system(size: Theme.icon, weight: .regular))
                         Text(app.queuePaused ? "Resume" : "Pause")
+                            .lineLimit(1)
                     }
+                    .fixedSize()
                 }
                 .buttonStyle(QISButtonStyle(kind: app.queuePaused ? .on : .normal, size: .l))
+                .fixedSize()
                 .accessibilityIdentifier("toolbar.pause")
                 .trackControlFrame("toolbar.pause")
                 .help(app.queuePaused ? "Resume queue" : "Pause queue")

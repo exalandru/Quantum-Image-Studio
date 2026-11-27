@@ -11,7 +11,7 @@ final class PathsAndSettingsTests: XCTestCase {
 
     func testStandardPathsUseQISNamespaceNeverQDS() {
         let fakeHome = URL(fileURLWithPath: "/tmp/fake-home", isDirectory: true)
-        let paths = Paths.standard(homeDirectory: fakeHome)
+        let paths = Paths.standard(homeDirectory: fakeHome, environment: [:])
         XCTAssertTrue(paths.root.path.hasSuffix("Library/Application Support/com.exalandru.qis"))
         XCTAssertFalse(paths.root.path.contains("com.exalandru.qds"))
         XCTAssertEqual(paths.databaseURL.lastPathComponent, "qis.db")
@@ -19,6 +19,16 @@ final class PathsAndSettingsTests: XCTestCase {
         XCTAssertEqual(paths.thumbnailsDir.lastPathComponent, "thumbnails")
         XCTAssertEqual(paths.logsDir.lastPathComponent, "logs")
         XCTAssertEqual(paths.settingsURL.lastPathComponent, "settings.json")
+    }
+
+    func testStandardPathsHonorsQISDataRootOverride() {
+        let fakeHome = URL(fileURLWithPath: "/tmp/fake-home", isDirectory: true)
+        let paths = Paths.standard(
+            homeDirectory: fakeHome,
+            environment: ["QIS_DATA_ROOT": "/tmp/qis-dev-root"]
+        )
+        XCTAssertEqual(paths.root.path, "/tmp/qis-dev-root")
+        XCTAssertEqual(paths.databaseURL.path, "/tmp/qis-dev-root/qis.db")
     }
 
     func testPathsEnsureDirectoriesCreatesTree() throws {
@@ -86,6 +96,8 @@ final class PathsAndSettingsTests: XCTestCase {
         settings.engineIdleSeconds = 600
         settings.modelsDirectory = "/tmp/custom-models"
         settings.queuePaused = true
+        settings.projectWorkspaces["proj-1"] = "Gallery"
+        settings.projectWorkspaces["proj-2"] = "Light Table"
         try settings.save(to: url)
 
         // Ensure atomic write left no stray temp files
@@ -97,6 +109,7 @@ final class PathsAndSettingsTests: XCTestCase {
         XCTAssertEqual(reloaded.engineIdleSeconds, 600)
         XCTAssertEqual(reloaded.modelsDirectory, "/tmp/custom-models")
         XCTAssertTrue(reloaded.queuePaused)
+        XCTAssertEqual(reloaded.projectWorkspaces, ["proj-1": "Gallery", "proj-2": "Light Table"])
         XCTAssertEqual(reloaded.unknownFields["futureFlag"], .bool(true))
         XCTAssertEqual(reloaded.unknownFields["futureNote"], .string("keep-me"))
         XCTAssertEqual(

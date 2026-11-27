@@ -27,8 +27,13 @@ public struct Paths: Sendable, Equatable {
     }
 
     public static func standard(
-        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+        environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Paths {
+        if let override = environment["QIS_DATA_ROOT"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !override.isEmpty {
+            return Paths(root: URL(fileURLWithPath: override, isDirectory: true))
+        }
         let root = homeDirectory
             .appendingPathComponent("Library/Application Support/com.exalandru.qis", isDirectory: true)
         return Paths(root: root)

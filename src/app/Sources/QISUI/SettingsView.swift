@@ -2,10 +2,14 @@ import AppKit
 import QISCore
 import SwiftUI
 
-struct SettingsView: View {
+public struct SettingsView: View {
     @Bindable var app: AppModel
 
-    var body: some View {
+    public init(app: AppModel) {
+        self.app = app
+    }
+
+    public var body: some View {
         Form {
             Section("Model Weights") {
                 HStack {

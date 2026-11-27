@@ -43,21 +43,13 @@ enum ImageCache {
     }
 }
 
-struct ViewerItem: Identifiable, Equatable {
-    let id: String
-    let filename: String
-    let seed: Int64
-    let width: Int
-    let height: Int
-    let modelID: String
-    let prompt: String
-}
-
-enum WorkspaceTab: String, CaseIterable, Hashable {
+public enum WorkspaceTab: String, CaseIterable, Hashable {
     case prompts = "Prompts"
+    case gallery = "Gallery"
+    case lightTable = "Light Table"
 }
 
-enum EngineUIState: Equatable {
+public enum EngineUIState: Equatable {
     case stopped
     case loading(modelLabel: String)
     case ready(modelLabel: String?)
@@ -66,41 +58,45 @@ enum EngineUIState: Equatable {
 
 @MainActor
 @Observable
-final class AppModel {
-    static let shared = AppModel()
+public final class AppModel {
+    public static let shared = AppModel()
 
-    let paths: Paths
-    let store: Store
-    let engine: EngineHost
-    let queue: GenerationQueue
-    let downloader: WeightsDownloader
+    public let paths: Paths
+    public let store: Store
+    public let engine: EngineHost
+    public let queue: GenerationQueue
+    public let downloader: WeightsDownloader
 
     // Persisted settings
-    var settings: QISCore.Settings
+    public var settings: QISCore.Settings
 
     // Navigation & rail
-    var projects: [ProjectSummary] = []
-    var selectedProjectID: String?
-    var searchQuery: String = "" {
+    public var projects: [ProjectSummary] = []
+    public var selectedProjectID: String?
+    public var searchQuery: String = "" {
         didSet { updateSearchFilter() }
     }
-    var matchingProjectIDs: Set<String>? = nil
-    var sidebarCollapsed: Bool = false
+    public var matchingProjectIDs: Set<String>? = nil
+    public var sidebarCollapsed: Bool = false
     var searchFocusToken: Int = 0
-    var activeTab: WorkspaceTab = .prompts
+    public var activeTab: WorkspaceTab = .prompts
 
     // Current project feed
-    var groups: [GenerationGroup] = []
+    public var groups: [GenerationGroup] = []
     var scrollToBottomToken: Int = 0
 
+    // Light Table state (view-local per project; resets on project switch)
+    public var lightTableHeldFrameID: String? = nil
+    public var lightTableZoomed: Bool = false
+
     // Active queue
-    var activeGenerations: [Generation] = []
-    var progress: QueueProgress?
-    var queuePaused: Bool = false
+    public var activeGenerations: [Generation] = []
+    public var progress: QueueProgress?
+    public var queuePaused: Bool = false
 
     // Engine & weights status
-    var engineState: EngineUIState = .stopped
-    var loadedModelID: String?
+    public var engineState: EngineUIState = .stopped
+    public var loadedModelID: String?
     var weightsByModelID: [String: ResolvedWeights] = [:]
     var freeDiskGB: Int = 0
 
@@ -110,7 +106,7 @@ final class AppModel {
     private var downloadTask: Task<Void, Never>?
 
     // Composer state
-    var prompt: String = "" {
+    public var prompt: String = "" {
         didSet {
             if promptError && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 promptError = false
@@ -120,27 +116,23 @@ final class AppModel {
     }
     var promptError: Bool = false
     var generateErrorLabel: String?
-    var selectedModelID: String = "krea-2-turbo"
-    var aspect: String = "1:1"
-    var resolutionMP: Double = 1.0
-    var steps: Int = 8
-    var sampler: String = "er_sde"
-    var preset: String = "V4_DEFAULT_20"
-    var seedRandom: Bool = true
-    var seedText: String = ""
-    var imageCount: Int = 1
+    public var selectedModelID: String = "krea-2-turbo"
+    public var aspect: String = "1:1"
+    public var resolutionMP: Double = 1.0
+    public var steps: Int = 8
+    public var sampler: String = "er_sde"
+    public var preset: String = "V4_DEFAULT_20"
+    public var seedRandom: Bool = true
+    public var seedText: String = ""
+    public var imageCount: Int = 1
 
     // Popovers & overlays
-    var showModelMenu: Bool = false
-    var showSettingsPopover: Bool = false
-    var showQueuePopover: Bool = false
-    var toast: String?
+    public var showModelMenu: Bool = false
+    public var showSettingsPopover: Bool = false
+    public var showQueuePopover: Bool = false
+    public var toast: String?
     private var toastTask: Task<Void, Never>?
     private var errorLabelTask: Task<Void, Never>?
-
-    // Simple full-window viewer (until Light Table in P3-B)
-    var viewerItems: [ViewerItem] = []
-    var viewerIndex: Int?
 
     // Settings window import report
     var lastImportReport: String?
@@ -148,6 +140,7 @@ final class AppModel {
 
     // Delete confirmation
     var projectPendingDelete: ProjectSummary?
+    var imagePendingDelete: ProjectGroupImage?
 
     private var progressObserverToken: UUID?
     private var generationObserverToken: UUID?
@@ -155,7 +148,7 @@ final class AppModel {
     static let aspectOptions = ["1:1", "4:3", "3:2", "16:9", "21:9", "9:16", "2:3"]
     static let resolutionOptions: [Double] = [0.25, 1.0, 2.0, 4.0]
 
-    init(paths: Paths = Paths.standard()) {
+    public init(paths: Paths = Paths.standard()) {
         self.paths = paths
         let loadedSettings = (try? QISCore.Settings.load(from: paths.settingsURL)) ?? QISCore.Settings()
         self.settings = loadedSettings
@@ -220,6 +213,7 @@ final class AppModel {
         refreshAll()
         if let first = projects.first {
             selectedProjectID = first.id
+            activeTab = rememberedWorkspace(for: first.id)
             loadSelectedProjectFeed()
         }
         if let initialToast {
@@ -261,7 +255,7 @@ final class AppModel {
 
     // MARK: - Lifecycle
 
-    func shutdownOnQuit() {
+    public func shutdownOnQuit() {
         downloadTask?.cancel()
         downloader.cancel()
         engine.stop(reason: .requested)
@@ -346,17 +340,24 @@ final class AppModel {
         syncEngineState()
         if gen.projectID == selectedProjectID {
             scrollToBottomToken += 1
+            // If the user is viewing a pending frame for this generation in the Light Table
+            // and a new image just landed, switch to the newly arrived image immediately.
+            if let held = lightTableHeldFrameID,
+               held.hasPrefix("pending:\(gen.id):"),
+               let latest = gen.images.last {
+                lightTableHeldFrameID = latest.filename
+            }
         }
     }
 
-    // MARK: - Projects & Search
+    // MARK: - Projects, Workspaces & Search
 
-    var selectedProject: ProjectSummary? {
+    public var selectedProject: ProjectSummary? {
         guard let id = selectedProjectID else { return nil }
         return projects.first(where: { $0.id == id })
     }
 
-    var filteredProjects: [ProjectSummary] {
+    public var filteredProjects: [ProjectSummary] {
         guard let ids = matchingProjectIDs else { return projects }
         return projects.filter { ids.contains($0.id) }
     }
@@ -370,8 +371,28 @@ final class AppModel {
         }
     }
 
-    func selectProject(_ id: String) {
+    func rememberedWorkspace(for projectID: String) -> WorkspaceTab {
+        guard let raw = settings.projectWorkspaces[projectID],
+              let tab = WorkspaceTab(rawValue: raw)
+        else {
+            return .prompts
+        }
+        return tab
+    }
+
+    public func setWorkspaceTab(_ tab: WorkspaceTab) {
+        activeTab = tab
+        if let projectID = selectedProjectID, settings.projectWorkspaces[projectID] != tab.rawValue {
+            settings.projectWorkspaces[projectID] = tab.rawValue
+            try? settings.save(to: paths.settingsURL)
+        }
+    }
+
+    public func selectProject(_ id: String) {
         selectedProjectID = id
+        activeTab = rememberedWorkspace(for: id)
+        lightTableHeldFrameID = nil
+        lightTableZoomed = false
         loadSelectedProjectFeed()
         scrollToBottomToken += 1
     }
@@ -385,10 +406,13 @@ final class AppModel {
     }
 
     @discardableResult
-    func createNewProject(title: String? = nil) -> Project? {
+    public func createNewProject(title: String? = nil) -> Project? {
         guard let proj = try? store.createProject(title: title) else { return nil }
         refreshProjects()
         selectedProjectID = proj.id
+        activeTab = rememberedWorkspace(for: proj.id)
+        lightTableHeldFrameID = nil
+        lightTableZoomed = false
         loadSelectedProjectFeed()
         return proj
     }
@@ -403,26 +427,88 @@ final class AppModel {
         projectPendingDelete = summary
     }
 
-    func performDeleteProject(_ summary: ProjectSummary) {
+    public func performDeleteProject(_ summary: ProjectSummary) {
         projectPendingDelete = nil
         _ = try? store.deleteProject(id: summary.id)
+        if settings.projectWorkspaces.removeValue(forKey: summary.id) != nil {
+            try? settings.save(to: paths.settingsURL)
+        }
         refreshProjects()
         refreshQueue()
+        if let sel = selectedProjectID {
+            activeTab = rememberedWorkspace(for: sel)
+            lightTableHeldFrameID = nil
+            lightTableZoomed = false
+        }
     }
 
-    func toggleSidebar() {
+    public func toggleSidebar() {
         withAnimation(.easeInOut(duration: 0.2)) {
             sidebarCollapsed.toggle()
         }
     }
 
-    func focusSearch() {
+    public func focusSearch() {
         if sidebarCollapsed {
             withAnimation(.easeInOut(duration: 0.2)) {
                 sidebarCollapsed = false
             }
         }
         searchFocusToken += 1
+    }
+
+    // MARK: - Gallery & Light Table projections
+
+    public var projectGroups: [ProjectGroup] {
+        ProjectGroups.groups(from: groups)
+    }
+
+    public var galleryTiles: [GalleryTile] {
+        ProjectGroups.galleryTiles(from: projectGroups, newestFirst: true)
+    }
+
+    public var lightTableFrames: [LightTableFrame] {
+        ProjectGroups.lightTableFrames(from: projectGroups, newestFirst: true)
+    }
+
+    public var currentLightTableIndex: Int? {
+        ProjectGroups.resolveLightTableIndex(frames: lightTableFrames, heldID: lightTableHeldFrameID)
+    }
+
+    public var currentLightTableFrame: LightTableFrame? {
+        let frames = lightTableFrames
+        guard let idx = ProjectGroups.resolveLightTableIndex(frames: frames, heldID: lightTableHeldFrameID),
+              frames.indices.contains(idx)
+        else {
+            return nil
+        }
+        return frames[idx]
+    }
+
+    public func openLightTable(filename: String) {
+        lightTableHeldFrameID = filename
+        lightTableZoomed = false
+        setWorkspaceTab(.lightTable)
+    }
+
+    public func selectLightTableFrame(id: String) {
+        lightTableHeldFrameID = id
+        lightTableZoomed = false
+    }
+
+    public func stepLightTable(_ delta: Int) {
+        let frames = lightTableFrames
+        guard let idx = ProjectGroups.resolveLightTableIndex(frames: frames, heldID: lightTableHeldFrameID) else {
+            return
+        }
+        let target = idx + delta
+        guard frames.indices.contains(target) else { return }
+        lightTableHeldFrameID = frames[target].id
+        lightTableZoomed = false
+    }
+
+    public func toggleLightTableZoom() {
+        lightTableZoomed.toggle()
     }
 
     // MARK: - Catalogue & Composer
@@ -492,7 +578,7 @@ final class AppModel {
         return parts.joined(separator: " · ")
     }
 
-    func selectModel(_ id: String) {
+    public func selectModel(_ id: String) {
         guard let model = Catalogue.model(id: id), model.status == .available else { return }
         selectedModelID = id
         syncComposerDefaults(for: id)
@@ -506,7 +592,7 @@ final class AppModel {
         preset = model.capabilities.defaultPreset ?? "V4_DEFAULT_20"
     }
 
-    func resolvedSize(for model: ModelEntry? = nil) -> (width: Int, height: Int, capped: Bool) {
+    public func resolvedSize(for model: ModelEntry? = nil) -> (width: Int, height: Int, capped: Bool) {
         let m = model ?? selectedModel
         let parts = aspect.split(separator: ":").compactMap { Double($0) }
         let a = parts.count == 2 ? parts[0] : 1.0
@@ -573,7 +659,7 @@ final class AppModel {
         }
     }
 
-    var effectiveStepsForSelectedModel: Int {
+    public var effectiveStepsForSelectedModel: Int {
         switch selectedModel.family {
         case .ideogram4:
             switch preset {
@@ -605,7 +691,7 @@ final class AppModel {
         imageCount = max(1, min(16, imageCount + delta))
     }
 
-    func submitGenerate() {
+    public func submitGenerate() {
         let model = selectedModel
         if installState(for: model) == .notDownloaded {
             startDownload(for: model)
@@ -688,19 +774,27 @@ final class AppModel {
         }
     }
 
-    // MARK: - Feed actions
+    // MARK: - Feed, Gallery & Light Table actions
 
-    func reusePrompt(_ text: String) {
+    public func reusePrompt(_ text: String) {
         prompt = text
         showToast("Prompt copied to composer")
     }
 
-    func reuseSettings(from generation: Generation) {
-        prompt = generation.prompt
-        if let model = Catalogue.model(id: generation.modelID), model.status == .available {
-            selectedModelID = model.id
-            syncComposerDefaults(for: model.id)
+    public func reuseSettings(from generation: Generation) {
+        let resolvedModel = Catalogue.resolveForHistory(modelID: generation.modelID)
+        if resolvedModel.status == .retired {
+            showToast("\(resolvedModel.label) is retired — choose an available model in the composer", duration: 3.5)
+            return
         }
+        if resolvedModel.status == .planned {
+            showToast("\(resolvedModel.label) is not available yet — choose an available model in the composer", duration: 3.5)
+            return
+        }
+
+        prompt = generation.prompt
+        selectedModelID = resolvedModel.id
+        syncComposerDefaults(for: resolvedModel.id)
         if let s = generation.params.sampler { sampler = s }
         if let p = generation.params.preset { preset = p }
         if generation.steps > 0 { steps = generation.steps }
@@ -723,6 +817,112 @@ final class AppModel {
         showToast("Settings loaded into composer")
     }
 
+    @discardableResult
+    public func vary(from generation: Generation, rootPrompt: String? = nil) -> Generation? {
+        let resolvedModel = Catalogue.resolveForHistory(modelID: generation.modelID)
+        if resolvedModel.status == .retired {
+            showToast("\(resolvedModel.label) is retired — choose an available model in the composer", duration: 3.5)
+            return nil
+        }
+        if resolvedModel.status == .planned {
+            showToast("\(resolvedModel.label) is not available yet — choose an available model in the composer", duration: 3.5)
+            return nil
+        }
+        if installState(for: resolvedModel) == .notDownloaded {
+            showToast("\(resolvedModel.label) is not downloaded yet", duration: 3.0)
+            return nil
+        }
+
+        let promptText = (rootPrompt ?? generation.prompt).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !promptText.isEmpty else {
+            showToast("Cannot vary an image with an empty prompt")
+            return nil
+        }
+
+        let genID = UUID().uuidString.lowercased()
+        let stepsToUse = generation.steps > 0 ? generation.steps : resolvedModel.capabilities.defaultSteps
+        let gen = Generation(
+            id: genID,
+            projectID: generation.projectID,
+            groupID: generation.groupID,
+            prompt: promptText,
+            modelID: resolvedModel.id,
+            kind: "txt2img",
+            n: 1,
+            width: generation.width,
+            height: generation.height,
+            steps: stepsToUse,
+            params: generation.params,
+            seeds: [],
+            createdAt: Date().timeIntervalSince1970
+        )
+
+        do {
+            let queued = try queue.enqueue(gen)
+            refreshProjects()
+            refreshQueue()
+            if activeTab == .lightTable && generation.projectID == selectedProjectID {
+                lightTableHeldFrameID = "pending:\(queued.id):1"
+                lightTableZoomed = false
+            }
+            showToast("Variation queued")
+            return queued
+        } catch {
+            showToast("Could not enqueue variation: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    public func showInFinder(filename: String) {
+        let url = paths.imageURL(filename)
+        if FileManager.default.fileExists(atPath: url.path) {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        } else {
+            showToast("Image file not found on disk")
+        }
+    }
+
+    public func copyImageToClipboard(filename: String) {
+        let url = paths.imageURL(filename)
+        guard let nsImg = ImageCache.fullImage(for: filename, paths: paths)
+            ?? ImageCache.thumbnail(for: filename, paths: paths)
+        else {
+            showToast("Could not load image to copy")
+            return
+        }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.writeObjects([nsImg, url as NSURL])
+        showToast("Image copied")
+    }
+
+    public func confirmDeleteImage(_ item: ProjectGroupImage) {
+        imagePendingDelete = item
+    }
+
+    public func performDeleteImage(_ item: ProjectGroupImage) {
+        imagePendingDelete = nil
+        let filename = item.storedImage.filename
+        let framesBefore = lightTableFrames
+        let oldIdx = framesBefore.firstIndex(where: { $0.id == filename })
+
+        _ = try? store.deleteImage(filename: filename)
+        refreshProjects()
+        refreshQueue()
+
+        if lightTableHeldFrameID == filename {
+            let framesAfter = lightTableFrames
+            if let oldIdx, !framesAfter.isEmpty {
+                let nextIdx = min(oldIdx, framesAfter.count - 1)
+                lightTableHeldFrameID = framesAfter[nextIdx].id
+            } else {
+                lightTableHeldFrameID = nil
+            }
+            lightTableZoomed = false
+        }
+        showToast("Image deleted")
+    }
+
     private static func aspectRatio(_ text: String) -> Double {
         let p = text.split(separator: ":").compactMap { Double($0) }
         guard p.count == 2, p[1] > 0 else { return 1.0 }
@@ -740,7 +940,7 @@ final class AppModel {
         refreshQueue()
     }
 
-    func cancelGeneration(id: String) {
+    public func cancelGeneration(id: String) {
         try? queue.cancel(id: id)
         refreshQueue()
         refreshProjects()
@@ -751,7 +951,7 @@ final class AppModel {
         refreshQueue()
     }
 
-    func togglePause() {
+    public func togglePause() {
         do {
             if queuePaused {
                 try queue.resume()
@@ -833,24 +1033,17 @@ final class AppModel {
         }
     }
 
-    // MARK: - Simple Full-Window Viewer
-
-    func openViewer(items: [ViewerItem], index: Int) {
-        guard !items.isEmpty else { return }
-        viewerItems = items
-        viewerIndex = max(0, min(items.count - 1, index))
-    }
-
-    func closeViewer() {
-        viewerIndex = nil
-    }
-
-    func stepViewer(_ delta: Int) {
-        guard let idx = viewerIndex, !viewerItems.isEmpty else { return }
-        viewerIndex = (idx + delta + viewerItems.count) % viewerItems.count
-    }
-
     // MARK: - Toast & Formatting
+
+    private static let createdDateFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd HH:mm"
+        return df
+    }()
+
+    static func formatTimestamp(_ timestamp: Double) -> String {
+        createdDateFormatter.string(from: Date(timeIntervalSince1970: timestamp))
+    }
 
     func showToast(_ message: String, duration: Double = 2.0) {
         toast = message
