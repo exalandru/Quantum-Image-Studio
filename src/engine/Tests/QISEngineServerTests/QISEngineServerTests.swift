@@ -556,9 +556,13 @@ final class QISEngineServerTests: XCTestCase {
         let (events2, done2) = try collectUntilTerminal(id: "k2")
         XCTAssertEqual(done2["event"] as? String, "done")
         let sec2 = try XCTUnwrap(done2["seconds"] as? Double)
-        XCTAssertFalse(
-            events2.contains { ($0["event"] as? String) == "loading" },
-            "second same-family request must not emit loading"
+        let loading2 = events2
+            .filter { ($0["event"] as? String) == "loading" }
+            .compactMap { $0["component"] as? String }
+        XCTAssertEqual(
+            loading2,
+            ["text_encoder"],
+            "second same-family request must keep transformer and vae resident and reload only text_encoder (got \(loading2))"
         )
         XCTAssertLessThan(sec2, sec1, "warm request (\(sec2)s) should be faster than cold (\(sec1)s)")
 

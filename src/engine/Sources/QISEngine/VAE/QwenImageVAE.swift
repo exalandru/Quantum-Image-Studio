@@ -46,6 +46,14 @@ private final class QwenImageRMSNorm {
         }
         return xNormalized * scale * w
     }
+
+    /// Per-pixel RMSNorm on NHWC `[B, H, W, C]` row strips.
+    func callNHWC(_ rows: MLXArray) -> MLXArray {
+        let sumSq = (rows * rows).sum(axis: -1, keepDims: true)
+        let l2Norm = sqrt(sumSq)
+        let denom = maximum(l2Norm, MLXArray(eps, dtype: l2Norm.dtype))
+        return (rows / denom) * scale * weight
+    }
 }
 
 private final class QwenImageCausalConv3D {
@@ -53,6 +61,12 @@ private final class QwenImageCausalConv3D {
     let bias: MLXArray    // [O]
     let stride: (Int, Int, Int)
     let padding: (Int, Int, Int)
+
+    /// For `T = 1` causal 3D convolution with temporal padding `(2*padT, 0)`, only the last temporal
+    /// kernel slice (`kt - 1`) multiplies the single input frame; earlier slices multiply zeros.
+    var weight2DForSingleFrame: MLXArray {
+        weight[0..., weight.dim(1) - 1, 0..., 0..., 0...]
+    }
 
     init(
         store: WeightStore,
@@ -454,6 +468,204 @@ private final class QwenImageDecoder3D {
         h = silu(h)
         return convOut(h)
     }
+
+    /// Row-strip + chunked-attention decode for `T = 1` images in NHWC `[B, H, W, C]`.
+    ///
+    /// `QwenImageRMSNorm` is per-pixel (channel-axis only), so each strip is mathematically identical
+    /// to full-image evaluation with a 1-row halo for 3×3 convolutions and edge-only zero padding.
+    func decodeStripsNHWC(
+        _ zNHWC: MLXArray,
+        stripRows: Int = QwenImageVAE.defaultStripRows,
+        attentionChunk: Int = QwenImageVAE.defaultAttentionChunk
+    ) -> MLXArray {
+        var x = Self.conv3x3Strips(convIn, x: zNHWC, stripRows: stripRows)
+        x = Self.resnetStrips(midBlock.resnet0, x, stripRows: stripRows)
+        x = Self.attentionChunkedNHWC(midBlock.attention, x, chunkSize: attentionChunk)
+        x = Self.resnetStrips(midBlock.resnet1, x, stripRows: stripRows)
+
+        for upBlock in [upBlock0, upBlock1, upBlock2, upBlock3] {
+            for resnet in upBlock.resnets {
+                x = Self.resnetStrips(resnet, x, stripRows: stripRows)
+            }
+            if let upsampler = upBlock.upsampler {
+                x = Self.upsampleStrips(upsampler, x, stripRows: stripRows)
+            }
+        }
+
+        let outNorm = normOut
+        let outW = convOut.weight2DForSingleFrame
+        let outB = convOut.bias
+        x = Self.mapRows(x, stripRows: stripRows) { r0, r1, height in
+            Self.conv3x3Rows(weight: outW, bias: outB, r0: r0, r1: r1, height: height) { a, b in
+                silu(outNorm.callNHWC(x[0..., a ..< b, 0..., 0...]))
+            }
+        }
+        return x.transposed(0, 3, 1, 2).expandedDimensions(axis: 2)
+    }
+
+    private static func conv3x3Strips(_ conv: QwenImageCausalConv3D, x: MLXArray, stripRows: Int) -> MLXArray {
+        let w = conv.weight2DForSingleFrame
+        let b = conv.bias
+        return mapRows(x, stripRows: stripRows) { r0, r1, height in
+            conv3x3Rows(weight: w, bias: b, r0: r0, r1: r1, height: height) { a, end in
+                x[0..., a ..< end, 0..., 0...]
+            }
+        }
+    }
+
+    private static func resnetStrips(_ block: QwenImageResBlock3D, _ x: MLXArray, stripRows: Int) -> MLXArray {
+        let w1 = block.conv1.weight2DForSingleFrame
+        let b1 = block.conv1.bias
+        let h = mapRows(x, stripRows: stripRows) { r0, r1, height in
+            conv3x3Rows(weight: w1, bias: b1, r0: r0, r1: r1, height: height) { a, end in
+                silu(block.norm1.callNHWC(x[0..., a ..< end, 0..., 0...]))
+            }
+        }
+
+        let w2 = block.conv2.weight2DForSingleFrame
+        let b2 = block.conv2.bias
+        let skipW = block.skipConv?.weight2DForSingleFrame
+        let skipB = block.skipConv?.bias
+        return mapRows(h, stripRows: stripRows) { r0, r1, height in
+            let convOut = conv3x3Rows(weight: w2, bias: b2, r0: r0, r1: r1, height: height) { a, end in
+                silu(block.norm2.callNHWC(h[0..., a ..< end, 0..., 0...]))
+            }
+            var residual = x[0..., r0 ..< r1, 0..., 0...]
+            if let skipW, let skipB {
+                residual = conv2d(residual, skipW, stride: IntOrPair(1), padding: IntOrPair(0)) + skipB
+            }
+            return convOut + residual
+        }
+    }
+
+    private static func upsampleStrips(_ block: QwenImageResample3D, _ x: MLXArray, stripRows: Int) -> MLXArray {
+        let lowH = x.dim(1)
+        let height = 2 * lowH
+
+        func nearestRows(_ a: Int, _ b: Int) -> MLXArray {
+            let ia = a / 2
+            let ib = (b + 1) / 2
+            let slice = x[0..., ia ..< ib, 0..., 0...]
+            var rows = repeated(slice, count: 2, axis: 1)
+            rows = repeated(rows, count: 2, axis: 2)
+            let localA = a - 2 * ia
+            let localB = b - 2 * ia
+            return rows[0..., localA ..< localB, 0..., 0...]
+        }
+
+        var parts: [MLXArray] = []
+        var r0 = 0
+        while r0 < height {
+            let r1 = min(r0 + stripRows, height)
+            let strip = conv3x3Rows(
+                weight: block.resampleWeight,
+                bias: block.resampleBias,
+                r0: r0,
+                r1: r1,
+                height: height,
+                source: nearestRows
+            )
+            eval(strip)
+            parts.append(strip)
+            r0 = r1
+        }
+        return joinStrips(parts)
+    }
+
+    private static func attentionChunkedNHWC(
+        _ block: QwenImageAttentionBlock3D,
+        _ x: MLXArray,
+        chunkSize: Int
+    ) -> MLXArray {
+        let batch = x.dim(0)
+        let height = x.dim(1)
+        let width = x.dim(2)
+        let channels = x.dim(3)
+        let tokens = height * width
+
+        let y = block.norm.callNHWC(x)
+        let qkv = (conv2d(y, block.toQKVWeight, stride: IntOrPair(1), padding: IntOrPair(0)) + block.toQKVBias)
+            .reshaped(batch, 1, tokens, channels * 3)
+        let parts = split(qkv, parts: 3, axis: -1)
+        let q = parts[0]
+        let k = parts[1]
+        let v = parts[2]
+        eval(q, k, v)
+
+        let scale = 1.0 / Float(channels).squareRoot()
+        var outChunks: [MLXArray] = []
+        var i = 0
+        while i < tokens {
+            let end = min(i + chunkSize, tokens)
+            let qChunk = q[0..., 0..., i ..< end, 0...]
+            let chunk = MLXFast.scaledDotProductAttention(
+                queries: qChunk,
+                keys: k,
+                values: v,
+                scale: scale,
+                mask: .none
+            )
+            eval(chunk)
+            outChunks.append(chunk)
+            i = end
+        }
+        let attended = (outChunks.count == 1 ? outChunks[0] : concatenated(outChunks, axis: 2))
+            .squeezed(axis: 1)
+            .reshaped(batch, height, width, channels)
+        let proj = conv2d(attended, block.projWeight, stride: IntOrPair(1), padding: IntOrPair(0)) + block.projBias
+        let out = x + proj
+        eval(out)
+        return out
+    }
+
+    private static func mapRows(
+        _ x: MLXArray,
+        stripRows: Int,
+        body: (Int, Int, Int) -> MLXArray
+    ) -> MLXArray {
+        let height = x.dim(1)
+        var parts: [MLXArray] = []
+        var r0 = 0
+        while r0 < height {
+            let r1 = min(r0 + stripRows, height)
+            let strip = body(r0, r1, height)
+            eval(strip)
+            parts.append(strip)
+            r0 = r1
+        }
+        return joinStrips(parts)
+    }
+
+    private static func conv3x3Rows(
+        weight: MLXArray,
+        bias: MLXArray,
+        r0: Int,
+        r1: Int,
+        height: Int,
+        source: (Int, Int) -> MLXArray
+    ) -> MLXArray {
+        let a = max(r0 - 1, 0)
+        let b = min(r1 + 1, height)
+        let padTop = r0 == 0 ? 1 : 0
+        let padBottom = r1 == height ? 1 : 0
+        let rows = padded(
+            source(a, b),
+            widths: [
+                IntOrPair(0),
+                IntOrPair((padTop, padBottom)),
+                IntOrPair((1, 1)),
+                IntOrPair(0),
+            ]
+        )
+        return conv2d(rows, weight, stride: IntOrPair(1), padding: IntOrPair(0)) + bias
+    }
+
+    private static func joinStrips(_ parts: [MLXArray]) -> MLXArray {
+        if parts.count == 1 { return parts[0] }
+        let joined = concatenated(parts, axis: 1)
+        eval(joined)
+        return joined
+    }
 }
 
 private final class QwenImageEncoder3D {
@@ -546,7 +758,13 @@ public final class QwenImageVAE {
         1.6382, 1.1253, 2.8251, 1.9160,
     ]
 
+    public static let defaultStripRows: Int = 128
+    public static let defaultAttentionChunk: Int = 4096
+
     public let loadedTensorCount: Int
+    public var useStripDecode: Bool = true
+    public var stripRows: Int = QwenImageVAE.defaultStripRows
+    public var attentionChunk: Int = QwenImageVAE.defaultAttentionChunk
 
     private let decoder: QwenImageDecoder3D
     private let encoder: QwenImageEncoder3D
@@ -581,6 +799,17 @@ public final class QwenImageVAE {
             z = z.reshaped(z.dim(0), z.dim(1), 1, z.dim(2), z.dim(3))
         }
         z = z * latentsStd + latentsMean
+        if useStripDecode && z.dim(2) == 1 {
+            let zNHWC = z.squeezed(axis: 2).transposed(0, 2, 3, 1)
+            let pq = conv2d(
+                zNHWC,
+                postQuantConv.weight2DForSingleFrame,
+                stride: IntOrPair(1),
+                padding: IntOrPair(0)
+            ) + postQuantConv.bias
+            eval(pq)
+            return decoder.decodeStripsNHWC(pq, stripRows: stripRows, attentionChunk: attentionChunk)
+        }
         z = postQuantConv(z)
         return decoder(z)
     }

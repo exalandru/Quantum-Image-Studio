@@ -400,6 +400,229 @@ private final class Flux2Decoder {
         h = convOut(h)
         return h.transposed(0, 3, 1, 2)
     }
+
+    /// Row-strip + chunked-attention decode matching mflux 0.24 `VAEBlockDecoder` (`DECODE_LOW_MEMORY`).
+    ///
+    /// Runs in NHWC `[B, H, W, C]`, evaluating and freeing each strip/block before the next.
+    /// GroupNorm statistics are computed over the full image in float32 across strips so there are no
+    /// per-tile color shifts; 3×3 convolutions read a 1-row halo above and below each strip with
+    /// zero padding only at the image edges.
+    func decodeStrips(
+        _ zNHWC: MLXArray,
+        stripRows: Int = Flux2VAE.defaultStripRows,
+        attentionChunk: Int = Flux2VAE.defaultAttentionChunk
+    ) -> MLXArray {
+        var x = convIn(zNHWC)
+        eval(x)
+        x = Self.resnetStrips(midBlock.resnets[0], x, stripRows: stripRows)
+        if let attention = midBlock.attention {
+            x = Self.attentionChunked(attention, x, chunkSize: attentionChunk)
+        }
+        x = Self.resnetStrips(midBlock.resnets[1], x, stripRows: stripRows)
+        for block in upBlocks {
+            for resnet in block.resnets {
+                x = Self.resnetStrips(resnet, x, stripRows: stripRows)
+            }
+            if let upsampler = block.upsampler {
+                x = Self.upsampleStrips(upsampler, x, stripRows: stripRows)
+            }
+        }
+        let outConv = convOut
+        x = Self.mapRows(x, norm: convNormOut, stripRows: stripRows) { source, r0, r1, height in
+            Self.conv3x3Rows(outConv, source: source, r0: r0, r1: r1, height: height)
+        }
+        return x.transposed(0, 3, 1, 2)
+    }
+
+    private static func resnetStrips(_ block: Flux2ResnetBlock2D, _ x: MLXArray, stripRows: Int) -> MLXArray {
+        let h = mapRows(x, norm: block.norm1, stripRows: stripRows) { source, r0, r1, height in
+            conv3x3Rows(block.conv1, source: source, r0: r0, r1: r1, height: height)
+        }
+        return mapRows(h, norm: block.norm2, stripRows: stripRows) { source, r0, r1, height in
+            var residual = x[0..., r0 ..< r1, 0..., 0...]
+            if let shortcut = block.convShortcut {
+                residual = shortcut(residual)
+            }
+            return conv3x3Rows(block.conv2, source: source, r0: r0, r1: r1, height: height) + residual
+        }
+    }
+
+    private static func upsampleStrips(_ block: Flux2Upsample2D, _ x: MLXArray, stripRows: Int) -> MLXArray {
+        let lowH = x.dim(1)
+        let height = 2 * lowH
+
+        func nearestRows(_ a: Int, _ b: Int) -> MLXArray {
+            let ia = a / 2
+            let ib = (b + 1) / 2
+            let slice = x[0..., ia ..< ib, 0..., 0...]
+            var rows = repeated(slice, count: 2, axis: 1)
+            rows = repeated(rows, count: 2, axis: 2)
+            let localA = a - 2 * ia
+            let localB = b - 2 * ia
+            return rows[0..., localA ..< localB, 0..., 0...]
+        }
+
+        var parts: [MLXArray] = []
+        var r0 = 0
+        while r0 < height {
+            let r1 = min(r0 + stripRows, height)
+            let strip = conv3x3Rows(block.conv, source: nearestRows, r0: r0, r1: r1, height: height)
+            eval(strip)
+            parts.append(strip)
+            r0 = r1
+        }
+        return joinStrips(parts)
+    }
+
+    private static func attentionChunked(_ block: Flux2AttentionBlock, _ x: MLXArray, chunkSize: Int) -> MLXArray {
+        let batch = x.dim(0)
+        let height = x.dim(1)
+        let width = x.dim(2)
+        let channels = x.dim(3)
+        let tokens = height * width
+
+        let normed = block.groupNorm(x)
+        let q = block.toQ(normed).reshaped(batch, tokens, 1, channels).transposed(0, 2, 1, 3)
+        let k = block.toK(normed).reshaped(batch, tokens, 1, channels).transposed(0, 2, 1, 3)
+        let v = block.toV(normed).reshaped(batch, tokens, 1, channels).transposed(0, 2, 1, 3)
+        eval(q, k, v)
+
+        var parts: [MLXArray] = []
+        var i = 0
+        while i < tokens {
+            let end = min(i + chunkSize, tokens)
+            let qChunk = q[0..., 0..., i ..< end, 0...]
+            let chunk = MLXFast.scaledDotProductAttention(
+                queries: qChunk,
+                keys: k,
+                values: v,
+                scale: block.scale,
+                mask: .none
+            )
+            eval(chunk)
+            parts.append(chunk)
+            i = end
+        }
+        let combined = parts.count == 1 ? parts[0] : concatenated(parts, axis: 2)
+        let attended = combined.transposed(0, 2, 1, 3).reshaped(batch, height, width, channels)
+        let out = x + block.toOut(attended)
+        eval(out)
+        return out
+    }
+
+    private static func mapRows(
+        _ x: MLXArray,
+        norm: Flux2GroupNorm,
+        stripRows: Int,
+        convRows: ((Int, Int) -> MLXArray, Int, Int, Int) -> MLXArray
+    ) -> MLXArray {
+        let height = x.dim(1)
+        let (meanVal, invStd) = groupStats(x, norm: norm, stripRows: stripRows)
+        let source: (Int, Int) -> MLXArray = { a, b in
+            statsNormSilu(x[0..., a ..< b, 0..., 0...], norm: norm, mean: meanVal, invStd: invStd)
+        }
+        var parts: [MLXArray] = []
+        var r0 = 0
+        while r0 < height {
+            let r1 = min(r0 + stripRows, height)
+            let strip = convRows(source, r0, r1, height)
+            eval(strip)
+            parts.append(strip)
+            r0 = r1
+        }
+        return joinStrips(parts)
+    }
+
+    private static func conv3x3Rows(
+        _ conv: Flux2Conv2D,
+        source: (Int, Int) -> MLXArray,
+        r0: Int,
+        r1: Int,
+        height: Int
+    ) -> MLXArray {
+        let a = max(r0 - 1, 0)
+        let b = min(r1 + 1, height)
+        let padTop = r0 == 0 ? 1 : 0
+        let padBottom = r1 == height ? 1 : 0
+        let rows = padded(
+            source(a, b),
+            widths: [
+                IntOrPair(0),
+                IntOrPair((padTop, padBottom)),
+                IntOrPair((1, 1)),
+                IntOrPair(0),
+            ]
+        )
+        return conv2d(rows, conv.weight, stride: IntOrPair(1), padding: IntOrPair(0)) + conv.bias
+    }
+
+    private static func groupStats(
+        _ x: MLXArray,
+        norm: Flux2GroupNorm,
+        stripRows: Int
+    ) -> (mean: MLXArray, invStd: MLXArray) {
+        let batch = x.dim(0)
+        let height = x.dim(1)
+        let width = x.dim(2)
+        let channels = x.dim(3)
+        let groups = norm.numGroups
+        let groupSize = channels / groups
+        let count = Float(height * width * groupSize)
+
+        var total = MLXArray.zeros([batch, groups], dtype: .float32)
+        var r0 = 0
+        while r0 < height {
+            let r1 = min(r0 + stripRows, height)
+            let rows = x[0..., r0 ..< r1, 0..., 0...].asType(.float32)
+                .reshaped(batch, (r1 - r0) * width, groups, groupSize)
+            total = total + rows.sum(axes: [1, 3])
+            eval(total)
+            r0 = r1
+        }
+        let meanVal = total / count
+        eval(meanVal)
+
+        var squares = MLXArray.zeros([batch, groups], dtype: .float32)
+        let meanBcast = meanVal.reshaped(batch, 1, groups, 1)
+        r0 = 0
+        while r0 < height {
+            let r1 = min(r0 + stripRows, height)
+            let rows = x[0..., r0 ..< r1, 0..., 0...].asType(.float32)
+                .reshaped(batch, (r1 - r0) * width, groups, groupSize)
+            let diff = rows - meanBcast
+            squares = squares + (diff * diff).sum(axes: [1, 3])
+            eval(squares)
+            r0 = r1
+        }
+        let invStd = rsqrt(squares / count + norm.eps)
+        eval(invStd)
+        return (meanVal, invStd)
+    }
+
+    private static func statsNormSilu(
+        _ rows: MLXArray,
+        norm: Flux2GroupNorm,
+        mean: MLXArray,
+        invStd: MLXArray
+    ) -> MLXArray {
+        let batch = rows.dim(0)
+        let h = rows.dim(1)
+        let w = rows.dim(2)
+        let c = rows.dim(3)
+        let groups = norm.numGroups
+        let groupSize = c / groups
+        var y = rows.asType(.float32).reshaped(batch, h, w, groups, groupSize)
+        y = (y - mean.reshaped(batch, 1, 1, groups, 1)) * invStd.reshaped(batch, 1, 1, groups, 1)
+        y = y.reshaped(batch, h, w, c) * norm.weight.asType(.float32) + norm.bias.asType(.float32)
+        return silu(y.asType(.bfloat16))
+    }
+
+    private static func joinStrips(_ parts: [MLXArray]) -> MLXArray {
+        if parts.count == 1 { return parts[0] }
+        let joined = concatenated(parts, axis: 1)
+        eval(joined)
+        return joined
+    }
 }
 
 private final class Flux2Encoder {
@@ -470,6 +693,14 @@ public final class Flux2VAE {
     public static let scalingFactor: Float = 1.0
     public static let shiftFactor: Float = 0.0
     public static let bnEps: Float = 1e-4
+    public static let defaultStripRows: Int = 128
+    public static let defaultAttentionChunk: Int = 4096
+
+    /// When `true` (default), `decode(_:)` runs mflux 0.24's row-strip + chunked-attention
+    /// `VAEBlockDecoder` (`stripRows = 128`, `attentionChunk = 4096`) instead of a single full-image graph.
+    public var useStripDecode: Bool = true
+    public var stripRows: Int = Flux2VAE.defaultStripRows
+    public var attentionChunk: Int = Flux2VAE.defaultAttentionChunk
 
     /// Checkpoint buffer skipped by mflux (PyTorch BatchNorm tracking counter).
     public static let skippedKeyPrefixes: [(prefix: String, reason: String)] = [
@@ -520,6 +751,12 @@ public final class Flux2VAE {
         var z = latents
         if z.ndim == 5 {
             z = z[0..., 0..., 0, 0..., 0...]
+        }
+        if useStripDecode {
+            z = (z.asType(.bfloat16) / Self.scalingFactor) + Self.shiftFactor
+            let zNHWC = postQuantConv(z.transposed(0, 2, 3, 1))
+            eval(zNHWC)
+            return decoder.decodeStrips(zNHWC, stripRows: stripRows, attentionChunk: attentionChunk)
         }
         z = (z / Self.scalingFactor) + Self.shiftFactor
         z = postQuantConv(z.transposed(0, 2, 3, 1)).transposed(0, 3, 1, 2)

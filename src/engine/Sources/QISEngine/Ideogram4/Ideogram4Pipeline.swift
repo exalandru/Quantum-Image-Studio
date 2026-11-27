@@ -110,32 +110,42 @@ public final class Ideogram4Pipeline {
             )
         }
 
-        // 1. Ensure FP8 Qwen3 prompt encoder is loaded, then tokenize and encode prompt once.
+        // 1. Load FP8 Qwen3 prompt encoder, tokenize and encode once, then release and clear cache before denoising.
         if shouldCancel?() == true { throw QISCancelled() }
-        let activePromptEncoder: Ideogram4PromptEncoder
-        if let existing = promptEncoder {
-            activePromptEncoder = existing
-        } else {
-            onEvent?(.loading(component: .textEncoder))
-            let teLoadStart = CFAbsoluteTimeGetCurrent()
-            let loaded = try Ideogram4PromptEncoder(
-                tokenizerDirectory: paths.tokenizerDirectory,
-                textEncoderSafetensors: paths.textEncoderURL
-            )
-            let dt = CFAbsoluteTimeGetCurrent() - teLoadStart
-            loadSeconds += dt
-            promptEncoder = loaded
-            activePromptEncoder = loaded
-            onEvent?(.loaded(component: .textEncoder, seconds: dt))
-        }
+        let inputs: Ideogram4PromptInputs
+        let llmFeatures: MLXArray
+        let encodeSeconds: Double
+        do {
+            defer {
+                promptEncoder = nil
+                Memory.clearCache()
+            }
+            let activePromptEncoder: Ideogram4PromptEncoder
+            if let existing = promptEncoder {
+                activePromptEncoder = existing
+            } else {
+                onEvent?(.loading(component: .textEncoder))
+                let teLoadStart = CFAbsoluteTimeGetCurrent()
+                let loaded = try Ideogram4PromptEncoder(
+                    tokenizerDirectory: paths.tokenizerDirectory,
+                    textEncoderSafetensors: paths.textEncoderURL
+                )
+                let dt = CFAbsoluteTimeGetCurrent() - teLoadStart
+                loadSeconds += dt
+                activePromptEncoder = loaded
+                onEvent?(.loaded(component: .textEncoder, seconds: dt))
+            }
 
-        if shouldCancel?() == true { throw QISCancelled() }
-        onEvent?(.stage(.encode))
-        let encStart = CFAbsoluteTimeGetCurrent()
-        let inputs = try activePromptEncoder.buildInputs(prompts: [resolvedPrompt], height: height, width: width)
-        let llmFeatures = activePromptEncoder.encodePrompt(inputs: inputs)
-        eval(llmFeatures)
-        let encodeSeconds = CFAbsoluteTimeGetCurrent() - encStart
+            if shouldCancel?() == true { throw QISCancelled() }
+            onEvent?(.stage(.encode))
+            let encStart = CFAbsoluteTimeGetCurrent()
+            let builtInputs = try activePromptEncoder.buildInputs(prompts: [resolvedPrompt], height: height, width: width)
+            let features = activePromptEncoder.encodePrompt(inputs: builtInputs)
+            eval(features)
+            encodeSeconds = CFAbsoluteTimeGetCurrent() - encStart
+            inputs = builtInputs
+            llmFeatures = features
+        }
 
         // 2. Ensure conditional and unconditional transformers are loaded.
         if shouldCancel?() == true { throw QISCancelled() }
@@ -238,6 +248,7 @@ public final class Ideogram4Pipeline {
             }
 
             if shouldCancel?() == true { throw QISCancelled() }
+            Memory.clearCache()
             onEvent?(.stage(.decode))
             let decodeStart = CFAbsoluteTimeGetCurrent()
             let unpacked = Ideogram4LatentCreator.unpackLatents(z, height: height, width: width)

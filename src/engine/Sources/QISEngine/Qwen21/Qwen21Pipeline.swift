@@ -156,47 +156,57 @@ public final class Qwen21Pipeline {
             )
         }
 
-        // 1. Ensure conditioner is loaded, then encode prompt (and negative prompt if true CFG) once.
+        // 1. Load conditioner, encode prompt (and negative prompt if true CFG) once, then release
+        //    and clear cache before loading/running the transformer.
         if shouldCancel?() == true { throw QISCancelled() }
-        let activeConditioner: Qwen21Conditioner
-        if let existing = conditioner {
-            activeConditioner = existing
-        } else {
-            onEvent?(.loading(component: .textEncoder))
-            let teLoadStart = CFAbsoluteTimeGetCurrent()
-            let loaded = try Qwen21Conditioner(
-                processorDirectory: paths.processorDirectory,
-                textEncoderDirectory: paths.textEncoderDirectory
-            )
-            let dt = CFAbsoluteTimeGetCurrent() - teLoadStart
-            loadSeconds += dt
-            conditioner = loaded
-            activeConditioner = loaded
-            onEvent?(.loaded(component: .textEncoder, seconds: dt))
-        }
-
-        if shouldCancel?() == true { throw QISCancelled() }
-        onEvent?(.stage(.encode))
-        let encStart = CFAbsoluteTimeGetCurrent()
         let doTrueCFG = guidance > 1.0 && !(negativePrompt?.isEmpty ?? true)
         let latentH = height / Qwen21Constants.vaeScaleFactor
         let latentW = width / Qwen21Constants.vaeScaleFactor
         let imageSeqLen = latentH * latentW
         let targetSlots = Array(repeating: true, count: imageSeqLen / 4)
 
-        let posEncoded = activeConditioner.encodePrompt(prompt)
-        let posPadMask = posEncoded.imagePadMask + targetSlots
-        eval(posEncoded.promptEmbeds)
-
+        let posEncoded: Qwen21EncodedPrompt
+        let posPadMask: [Bool]
         var negEncoded: Qwen21EncodedPrompt?
         var negPadMask: [Bool]?
-        if doTrueCFG, let negativePrompt {
-            let neg = activeConditioner.encodePrompt(negativePrompt)
-            eval(neg.promptEmbeds)
-            negEncoded = neg
-            negPadMask = neg.imagePadMask + targetSlots
+        let encodeSeconds: Double
+        do {
+            defer {
+                conditioner = nil
+                Memory.clearCache()
+            }
+            let activeConditioner: Qwen21Conditioner
+            if let existing = conditioner {
+                activeConditioner = existing
+            } else {
+                onEvent?(.loading(component: .textEncoder))
+                let teLoadStart = CFAbsoluteTimeGetCurrent()
+                let loaded = try Qwen21Conditioner(
+                    processorDirectory: paths.processorDirectory,
+                    textEncoderDirectory: paths.textEncoderDirectory
+                )
+                let dt = CFAbsoluteTimeGetCurrent() - teLoadStart
+                loadSeconds += dt
+                activeConditioner = loaded
+                onEvent?(.loaded(component: .textEncoder, seconds: dt))
+            }
+
+            if shouldCancel?() == true { throw QISCancelled() }
+            onEvent?(.stage(.encode))
+            let encStart = CFAbsoluteTimeGetCurrent()
+            let pos = activeConditioner.encodePrompt(prompt)
+            posPadMask = pos.imagePadMask + targetSlots
+            eval(pos.promptEmbeds)
+            posEncoded = pos
+
+            if doTrueCFG, let negativePrompt {
+                let neg = activeConditioner.encodePrompt(negativePrompt)
+                eval(neg.promptEmbeds)
+                negEncoded = neg
+                negPadMask = neg.imagePadMask + targetSlots
+            }
+            encodeSeconds = CFAbsoluteTimeGetCurrent() - encStart
         }
-        let encodeSeconds = CFAbsoluteTimeGetCurrent() - encStart
 
         // 2. Ensure transformer is loaded.
         if shouldCancel?() == true { throw QISCancelled() }
@@ -234,51 +244,54 @@ public final class Qwen21Pipeline {
             var latents = Qwen21LatentCreator.createNoise(seed: seed, height: height, width: width)
             eval(latents)
 
-            let condCache = cacheEnabled ? activeTransformer.makeKVCache() : nil
-            let negCache = (cacheEnabled && doTrueCFG) ? activeTransformer.makeKVCache() : nil
+            do {
+                let condCache = cacheEnabled ? activeTransformer.makeKVCache() : nil
+                let negCache = (cacheEnabled && doTrueCFG) ? activeTransformer.makeKVCache() : nil
 
-            for i in 0 ..< steps {
-                if shouldCancel?() == true { throw QISCancelled() }
-                let stepStart = CFAbsoluteTimeGetCurrent()
-                let kvMode: Qwen21KVCacheMode? = cacheEnabled ? (i == 0 ? .extract : .cached) : nil
-                let ts = MLXArray([Float(scheduler.timesteps[i] / 1000.0)]).asType(latents.dtype)
+                for i in 0 ..< steps {
+                    if shouldCancel?() == true { throw QISCancelled() }
+                    let stepStart = CFAbsoluteTimeGetCurrent()
+                    let kvMode: Qwen21KVCacheMode? = cacheEnabled ? (i == 0 ? .extract : .cached) : nil
+                    let ts = MLXArray([Float(scheduler.timesteps[i] / 1000.0)]).asType(latents.dtype)
 
-                let rawPred = activeTransformer(
-                    hiddenStates: latents,
-                    encoderHiddenStates: posEncoded.promptEmbeds,
-                    timestep: ts,
-                    imgShapes: imgShapes,
-                    imgMask: posPadMask,
-                    kvCache: condCache,
-                    kvCacheMode: kvMode
-                )
-                let predStart = rawPred.dim(1) - imageSeqLen
-                var noisePred = rawPred[0..., predStart..., 0...]
-
-                if doTrueCFG, let negEncoded, let negPadMask {
-                    let rawNeg = activeTransformer(
+                    let rawPred = activeTransformer(
                         hiddenStates: latents,
-                        encoderHiddenStates: negEncoded.promptEmbeds,
+                        encoderHiddenStates: posEncoded.promptEmbeds,
                         timestep: ts,
                         imgShapes: imgShapes,
-                        imgMask: negPadMask,
-                        kvCache: negCache,
+                        imgMask: posPadMask,
+                        kvCache: condCache,
                         kvCacheMode: kvMode
                     )
-                    let negStart = rawNeg.dim(1) - imageSeqLen
-                    let negNoisePred = rawNeg[0..., negStart..., 0...]
-                    noisePred = negNoisePred + guidance * (noisePred - negNoisePred)
+                    let predStart = rawPred.dim(1) - imageSeqLen
+                    var noisePred = rawPred[0..., predStart..., 0...]
+
+                    if doTrueCFG, let negEncoded, let negPadMask {
+                        let rawNeg = activeTransformer(
+                            hiddenStates: latents,
+                            encoderHiddenStates: negEncoded.promptEmbeds,
+                            timestep: ts,
+                            imgShapes: imgShapes,
+                            imgMask: negPadMask,
+                            kvCache: negCache,
+                            kvCacheMode: kvMode
+                        )
+                        let negStart = rawNeg.dim(1) - imageSeqLen
+                        let negNoisePred = rawNeg[0..., negStart..., 0...]
+                        noisePred = negNoisePred + guidance * (noisePred - negNoisePred)
+                    }
+
+                    latents = scheduler.step(noise: noisePred, timestepIndex: i, latents: latents)
+                    eval(latents)
+
+                    let stepDt = CFAbsoluteTimeGetCurrent() - stepStart
+                    stepSeconds.append(stepDt)
+                    onEvent?(.step(image: imageIndex, step: i + 1, steps: steps, seconds: stepDt))
+                    progress?(imageIndex, i, latents)
                 }
-
-                latents = scheduler.step(noise: noisePred, timestepIndex: i, latents: latents)
-                eval(latents)
-
-                let stepDt = CFAbsoluteTimeGetCurrent() - stepStart
-                stepSeconds.append(stepDt)
-                onEvent?(.step(image: imageIndex, step: i + 1, steps: steps, seconds: stepDt))
-                progress?(imageIndex, i, latents)
             }
             let denoiseSeconds = CFAbsoluteTimeGetCurrent() - denoiseStart
+            Memory.clearCache()
 
             if shouldCancel?() == true { throw QISCancelled() }
             let activeVAE: QwenImage21VAE

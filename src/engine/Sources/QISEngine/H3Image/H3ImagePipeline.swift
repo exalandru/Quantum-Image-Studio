@@ -301,6 +301,7 @@ public final class H3ImagePipeline {
                     }
 
                     if shouldCancel?() == true { throw QISCancelled() }
+                    Memory.clearCache()
                     onEvent?(.stage(.decode))
                     let decodeStart = CFAbsoluteTimeGetCurrent()
                     let denormLatents = activeVAE.denormalizeLatents(unpacked)

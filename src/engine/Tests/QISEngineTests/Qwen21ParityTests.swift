@@ -235,7 +235,7 @@ final class Qwen21ParityTests: XCTestCase {
         let decRel = relL2(actualDecoded, expectedDecoded)
         let decMax = maxAbs(actualDecoded, expectedDecoded)
         print(String(format: "[parity] qwen21 vae decode: relL2=%.6g maxAbs=%.6g", decRel, decMax))
-        XCTAssertLessThan(decRel, 1e-2)
+        XCTAssertLessThan(decRel, 1e-4)
 
         let image = try XCTUnwrap(golden["image"])
         let expectedEncoded = try XCTUnwrap(golden["encoded"])
@@ -307,7 +307,7 @@ final class Qwen21ParityTests: XCTestCase {
             let decRel = relL2(decoded, expectedDecoded)
             let decMax = maxAbs(decoded, expectedDecoded)
             print(String(format: "[parity] qwen21 %@ decoded: relL2=%.6g maxAbs=%.6g", tag, decRel, decMax))
-            XCTAssertLessThan(decRel, 1e-2, "\(tag) decoded relL2 exceeded 1e-2")
+            XCTAssertLessThan(decRel, 1e-4, "\(tag) decoded relL2 exceeded 1e-4")
         }
     }
 }

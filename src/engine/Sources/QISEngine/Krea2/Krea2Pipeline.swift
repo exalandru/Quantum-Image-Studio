@@ -161,31 +161,39 @@ public final class Krea2Pipeline {
             )
         }
 
-        // 1. Ensure bf16 text conditioner is loaded, then encode prompt once.
+        // 1. Load bf16 text conditioner, encode prompt once, then release and clear cache before denoising.
         if shouldCancel?() == true { throw QISCancelled() }
-        let activeConditioner: Krea2TextConditioner
-        if let existing = conditioner {
-            activeConditioner = existing
-        } else {
-            onEvent?(.loading(component: .textEncoder))
-            let teLoadStart = CFAbsoluteTimeGetCurrent()
-            let loaded = try Krea2TextConditioner(
-                tokenizerDirectory: paths.tokenizerDirectory,
-                textEncoderSafetensors: paths.textEncoderURL
-            )
-            let dt = CFAbsoluteTimeGetCurrent() - teLoadStart
-            loadSeconds += dt
-            conditioner = loaded
-            activeConditioner = loaded
-            onEvent?(.loaded(component: .textEncoder, seconds: dt))
-        }
+        let embeds: MLXArray
+        let encodeSeconds: Double
+        do {
+            defer {
+                conditioner = nil
+                Memory.clearCache()
+            }
+            let activeConditioner: Krea2TextConditioner
+            if let existing = conditioner {
+                activeConditioner = existing
+            } else {
+                onEvent?(.loading(component: .textEncoder))
+                let teLoadStart = CFAbsoluteTimeGetCurrent()
+                let loaded = try Krea2TextConditioner(
+                    tokenizerDirectory: paths.tokenizerDirectory,
+                    textEncoderSafetensors: paths.textEncoderURL
+                )
+                let dt = CFAbsoluteTimeGetCurrent() - teLoadStart
+                loadSeconds += dt
+                activeConditioner = loaded
+                onEvent?(.loaded(component: .textEncoder, seconds: dt))
+            }
 
-        if shouldCancel?() == true { throw QISCancelled() }
-        onEvent?(.stage(.encode))
-        let encStart = CFAbsoluteTimeGetCurrent()
-        let embeds = activeConditioner.encodePrompt(prompt)
-        eval(embeds)
-        let encodeSeconds = CFAbsoluteTimeGetCurrent() - encStart
+            if shouldCancel?() == true { throw QISCancelled() }
+            onEvent?(.stage(.encode))
+            let encStart = CFAbsoluteTimeGetCurrent()
+            let encoded = activeConditioner.encodePrompt(prompt)
+            eval(encoded)
+            encodeSeconds = CFAbsoluteTimeGetCurrent() - encStart
+            embeds = encoded
+        }
 
         // 2. Ensure transformer (bf16) is loaded.
         if shouldCancel?() == true { throw QISCancelled() }
@@ -248,6 +256,7 @@ public final class Krea2Pipeline {
             }
 
             if shouldCancel?() == true { throw QISCancelled() }
+            Memory.clearCache()
             onEvent?(.stage(.decode))
             let decodeStart = CFAbsoluteTimeGetCurrent()
             let decoded = activeVAE.decode(latents)

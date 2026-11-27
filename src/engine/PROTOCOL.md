@@ -64,7 +64,20 @@ request pays ~14 s of encoding and ~20 s of DiT loading; one request for n seeds
 
 ## Residency
 
-The last family's models stay loaded between requests of that family (the second request of the
-same family emits no `loading`). A request of another family releases the resident one first. Families
-whose pipeline releases a component by design (H3-Image releases its conditioner before the DiT) keep
-doing so; they then reload it on the next request and emit `loading` for it.
+Only the last family's models stay resident between requests; a request for another family releases
+the previous family (`Memory.clearCache()`) first.
+
+Every pipeline releases its text encoder (`Memory.clearCache()`) immediately after prompt encoding,
+before the denoising loop, so the text encoder never coexists with denoising or stays resident
+between requests (each request reloads `text_encoder` and emits `loading`/`loaded` for it). Transient
+denoise buffers are also cleared (`Memory.clearCache()`) before VAE decode.
+
+What stays resident between requests of the same family (emits no `loading` on the next request):
+
+| Family | Resident components | Approx. resident weights |
+|---|---|---:|
+| `krea2` | `transformer` (bf16) + `vae` (f32) | ~24.5 GB |
+| `ideogram4` | `transformer` (cond + uncond FP8) + `vae` (bf16) | ~17.6 GB |
+| `qwen21` | `transformer` (q8) + `vae` (bf16) | ~7.8 GB |
+| `flux3` | `transformer` (q8) + `vae` (bf16) | ~5.3 GB |
+| `h3image` | `vae` (f32) only (`transformer` ~35 GB q8 is also released after each request so it never coexists with the ~48 GB conditioner on the next request) | ~2.2 GB |

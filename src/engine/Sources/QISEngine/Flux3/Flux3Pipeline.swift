@@ -136,25 +136,33 @@ public final class Flux3Pipeline {
         var loadSeconds = 0.0
 
         try checkCancel()
-        let cond: Flux3Conditioner
-        if let existing = conditioner {
-            cond = existing
-        } else {
-            onEvent?(.loading(component: .textEncoder))
-            let t0 = CFAbsoluteTimeGetCurrent()
-            cond = try Flux3Conditioner(textEncoderDirectory: paths.textEncoderDirectory)
-            let dt = CFAbsoluteTimeGetCurrent() - t0
-            loadSeconds += dt
-            conditioner = cond
-            onEvent?(.loaded(component: .textEncoder, seconds: dt))
-        }
+        let encoded: Flux3EncodedPrompt
+        let encodeSeconds: Double
+        do {
+            defer {
+                conditioner = nil
+                Memory.clearCache()
+            }
+            let cond: Flux3Conditioner
+            if let existing = conditioner {
+                cond = existing
+            } else {
+                onEvent?(.loading(component: .textEncoder))
+                let t0 = CFAbsoluteTimeGetCurrent()
+                cond = try Flux3Conditioner(textEncoderDirectory: paths.textEncoderDirectory)
+                let dt = CFAbsoluteTimeGetCurrent() - t0
+                loadSeconds += dt
+                onEvent?(.loaded(component: .textEncoder, seconds: dt))
+            }
 
-        try checkCancel()
-        onEvent?(.stage(.encode))
-        let tEncodeStart = CFAbsoluteTimeGetCurrent()
-        let encoded = cond.encodePrompt(prompt)
-        eval(encoded.textTokens, encoded.textIds)
-        let encodeSeconds = CFAbsoluteTimeGetCurrent() - tEncodeStart
+            try checkCancel()
+            onEvent?(.stage(.encode))
+            let tEncodeStart = CFAbsoluteTimeGetCurrent()
+            let enc = cond.encodePrompt(prompt)
+            eval(enc.textTokens, enc.textIds)
+            encodeSeconds = CFAbsoluteTimeGetCurrent() - tEncodeStart
+            encoded = enc
+        }
 
         try checkCancel()
         let tr: Flux3Transformer
@@ -222,6 +230,7 @@ public final class Flux3Pipeline {
             }
 
             try checkCancel()
+            Memory.clearCache()
             onEvent?(.stage(.decode))
             let tDecodeStart = CFAbsoluteTimeGetCurrent()
             let decoded = try Flux3LatentCreator.decodeTokens(vae: loadedVAE, tokens: latents, h: h, w: w)

@@ -202,8 +202,8 @@ final class Flux3ParityTests: XCTestCase {
         let decLegStats = compare(decoded, golden["decoded_legacy"]!)
         print("[parity] flux3 vae decode vs low_memory: relL2=\(decStats.relL2) maxAbs=\(decStats.maxAbs)")
         print("[parity] flux3 vae decode vs legacy(bf16): relL2=\(decLegStats.relL2) maxAbs=\(decLegStats.maxAbs)")
-        XCTAssertLessThan(decStats.relL2, 1e-2)
-        XCTAssertLessThan(decLegStats.relL2, 1e-4)
+        XCTAssertLessThan(decStats.relL2, 1e-4)
+        XCTAssertLessThan(decLegStats.relL2, 1e-2)
 
         let encoded = Flux3LatentCreator.encodeTokens(vae: vae, image: golden["image"]!)
         let encStats = compare(encoded, golden["encoded_tokens"]!)
@@ -252,6 +252,6 @@ final class Flux3ParityTests: XCTestCase {
         eval(decoded)
         let decStats = compare(decoded, golden["decoded"]!)
         print("[parity] flux3 e2e decoded: relL2=\(decStats.relL2) maxAbs=\(decStats.maxAbs)")
-        XCTAssertLessThan(decStats.relL2, 1e-2)
+        XCTAssertLessThan(decStats.relL2, 1e-4)
     }
 }
