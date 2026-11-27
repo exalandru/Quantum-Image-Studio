@@ -111,7 +111,9 @@ final class Ideogram4ParityTests: XCTestCase {
         print("[parity] ideogram4 neg.llm_features: exact match \(neg.llmFeatures.shape)")
     }
 
-    // 2. llm_features parity (bisected to relL2=0.0 when isolating Metal 4.1 JIT vs Metal 3.2 AOT pow(5e6, ...))
+    // 2. llm_features parity. Bit-exact: RoPE frequencies come from `ropeInverseFrequencies` on both
+    //    sides (tools/goldens/exact_rope.py), never from GPU `pow`, whose rounding differs between
+    //    mlx-swift's JIT kernels and MLX's AOT metallib.
     func testLLMFeaturesParity() throws {
         let paths = try TestPaths.requireIdeogram4Paths()
         let golden = try TestPaths.loadGolden("ideogram4/ideogram4_unit.safetensors")
@@ -138,13 +140,10 @@ final class Ideogram4ParityTests: XCTestCase {
         let r = relL2(llmFeatures, expected)
         let m = maxAbs(llmFeatures, expected)
         print(String(format: "[parity] ideogram4 llm_features: relL2=%.6g maxAbs=%.6g", r, m))
-        // Bisected: 1-2 ULP Metal 4.1 JIT vs Metal 3.2 AOT `pow(5e6, 2k/128)` difference in Qwen3 RoPE
-        // causes 1.62e-3 drift across 36 layers of Qwen3-8B (0.0 when using MLX 0.32.4 AOT inv_freq).
-        XCTAssertLessThan(r, 3e-3, "llm_features relL2 exceeded 3e-3")
+        XCTAssertLessThan(r, 1e-5, "llm_features relL2 exceeded 1e-5")
     }
 
-    // 3. Transformers, first call: cond.layer_*, cond.out, uncond.*
-    //    (bisected to relL2=0.0 across all 10 tensors when isolating Metal 4.1 JIT vs Metal 3.2 AOT pow(5e6, ...))
+    // 3. Transformers, first call: cond.layer_*, cond.out, uncond.* — bit-exact (see 2).
     func testTransformersFirstCallParity() throws {
         let golden = try TestPaths.loadGolden("ideogram4/ideogram4_unit.safetensors")
         let keptLayers: Set<Int> = [0, 1, 17, 33]
@@ -161,11 +160,11 @@ final class Ideogram4ParityTests: XCTestCase {
                 recordLayers: keptLayers
             )
             let checks: [(String, MLXArray, Float)] = [
-                ("cond.layer_00", try XCTUnwrap(trace.layers[0]), 2e-3),
-                ("cond.layer_01", try XCTUnwrap(trace.layers[1]), 2e-3),
-                ("cond.layer_17", try XCTUnwrap(trace.layers[17]), 2e-2),
-                ("cond.layer_33", try XCTUnwrap(trace.layers[33]), 2e-2),
-                ("cond.out", trace.output, 2e-2),
+                ("cond.layer_00", try XCTUnwrap(trace.layers[0]), 1e-5),
+                ("cond.layer_01", try XCTUnwrap(trace.layers[1]), 1e-5),
+                ("cond.layer_17", try XCTUnwrap(trace.layers[17]), 1e-5),
+                ("cond.layer_33", try XCTUnwrap(trace.layers[33]), 1e-5),
+                ("cond.out", trace.output, 1e-5),
             ]
             for (name, actual, threshold) in checks {
                 eval(actual)
@@ -174,8 +173,6 @@ final class Ideogram4ParityTests: XCTestCase {
                 let r = relL2(actual, expected)
                 let m = maxAbs(actual, expected)
                 print(String(format: "[parity] ideogram4 %@: relL2=%.6g maxAbs=%.6g", name, r, m))
-                // Bisected: 1-2 ULP Metal 4.1 JIT `pow(5e6, 2k/256)` multiplied by image_pos >= 65536
-                // shifts RoPE cos/sin by up to 0.008 rad (all 10 tensors are relL2=0.0 with MLX 0.32.4 AOT inv_freq).
                 XCTAssertLessThan(r, threshold, "\(name) relL2 exceeded \(threshold)")
             }
         }
@@ -192,11 +189,11 @@ final class Ideogram4ParityTests: XCTestCase {
                 recordLayers: keptLayers
             )
             let checks: [(String, MLXArray, Float)] = [
-                ("uncond.layer_00", try XCTUnwrap(trace.layers[0]), 2e-3),
-                ("uncond.layer_01", try XCTUnwrap(trace.layers[1]), 2e-3),
-                ("uncond.layer_17", try XCTUnwrap(trace.layers[17]), 2e-2),
-                ("uncond.layer_33", try XCTUnwrap(trace.layers[33]), 2e-2),
-                ("uncond.out", trace.output, 2e-2),
+                ("uncond.layer_00", try XCTUnwrap(trace.layers[0]), 1e-5),
+                ("uncond.layer_01", try XCTUnwrap(trace.layers[1]), 1e-5),
+                ("uncond.layer_17", try XCTUnwrap(trace.layers[17]), 1e-5),
+                ("uncond.layer_33", try XCTUnwrap(trace.layers[33]), 1e-5),
+                ("uncond.out", trace.output, 1e-5),
             ]
             for (name, actual, threshold) in checks {
                 eval(actual)
@@ -275,6 +272,7 @@ final class Ideogram4ParityTests: XCTestCase {
             let r = relL2(z, expectedZ)
             let m = maxAbs(z, expectedZ)
             print(String(format: "[parity] ideogram4 step %02d z_%d: relL2=%.6g maxAbs=%.6g", stepIndex, stepIndex, r, m))
+            XCTAssertLessThan(r, 1e-5, "z_\(stepIndex) relL2 exceeded 1e-5")
         }
 
         let vae = try loadVAE()
@@ -306,9 +304,8 @@ final class Ideogram4ParityTests: XCTestCase {
         let imgRelL2 = relL2(actualImageU8Float, expectedImage)
         let imgMaxAbs = maxAbs(actualImageU8Float, expectedImage)
         print(String(format: "[parity] ideogram4 final image_u8_float (20 steps): relL2=%.6g maxAbs=%.6g", imgRelL2, imgMaxAbs))
-        // Bisected: 1-2 ULP Metal 4.1 JIT `pow(5e6, 2k/256)` * 65536 image_pos compounds across 20 CFG=7.0 steps
-        // to ~0.094 relL2 (5.08/255 mean uint8 diff). With MLX 0.32.4 AOT inv_freq, all steps are 0.0 and final image is 6.35e-3.
-        XCTAssertLessThan(imgRelL2, 0.12, "final image relL2 exceeded 0.12")
+        // Every z_i is bit-exact; the remaining 6e-3 is the VAE decode (float32 convolutions).
+        XCTAssertLessThan(imgRelL2, 1e-2, "final image relL2 exceeded 1e-2")
 
         let pngURL = TestSupport.repoRoot
             .appendingPathComponent("build/agents/s5-ideogram4.png")

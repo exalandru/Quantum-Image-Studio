@@ -192,9 +192,9 @@ final class Krea2ParityTests: XCTestCase {
             let decRelL2 = relL2(decoded, expectedDecoded)
             let decMaxAbs = maxAbs(decoded, expectedDecoded)
             print(String(format: "[parity] e2e %@ decoded: relL2=%.6g maxAbs=%.6g", scheduler.rawValue, decRelL2, decMaxAbs))
-            // Single-step transformer v is ~2e-6 due to a 1-ULP Metal 4.1 JIT vs Metal 3.2 AOT difference
-            // in RoPE `1 / 1000^(8/48)` (`freqs` relL2=1.05e-7), which amplifies across 8 turbo steps to
-            // ~3.3e-3 decoded relL2 (0.08/255 mean uint8 pixel diff; reproduced in Python mflux at 2.8e-3).
+            // Text encoder, transformer stages and steppers are bit-exact in isolation; end to end the
+            // decode still lands at ~5e-4 (Euler) and ~3.5e-3 (ER-SDE, whose noise scaler uses GPU `pow`).
+            // Not bisected further.
             XCTAssertLessThan(decRelL2, 5e-3, "e2e \(scheduler.rawValue) decoded relL2 exceeded 5e-3")
 
             let pngURL = agentsDir.appendingPathComponent("s3-e2e-\(scheduler.rawValue).png")

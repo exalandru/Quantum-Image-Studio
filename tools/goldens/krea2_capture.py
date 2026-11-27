@@ -26,6 +26,7 @@ from pathlib import Path
 
 import mlx.core as mx
 import numpy as np
+import exact_rope
 from mflux.models.common.config.config import Config
 from mflux.models.krea2.latent_creator.krea2_latent_creator import Krea2LatentCreator
 from mflux.models.krea2.model.krea2_sampler import Krea2Sampler
@@ -222,6 +223,7 @@ def main() -> None:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--part", default="all", choices=["text", "transformer", "e2e", "vae", "all"])
     args = ap.parse_args()
+    exact_rope.install()  # RoPE frequencies as the Swift engine computes them (host float64)
     args.out.mkdir(parents=True, exist_ok=True)
     meta_path = args.out / "meta.json"
     meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}

@@ -78,8 +78,7 @@ final class Krea2RopeEmbedder {
     }
 
     static func rope(_ pos: MLXArray, dim: Int, theta: Float) -> MLXArray {
-        let scale = MLXArray(stride(from: 0, to: dim, by: 2).map { Float($0) }) / Float(dim)
-        let omega = Float(1.0) / pow(MLXArray(theta, dtype: .float32), scale)
+        let omega = ropeInverseFrequencies(base: Double(theta), dim: dim)
         let out = pos.expandedDimensions(axis: -1).asType(.float32) * omega.expandedDimensions(axis: 0)
         let c = cos(out)
         let s = sin(out)

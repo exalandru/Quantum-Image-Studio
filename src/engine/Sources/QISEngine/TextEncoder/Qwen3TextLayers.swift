@@ -36,8 +36,7 @@ final class Qwen3TextRotaryEmbedding {
         self.dim = dim
         self.base = base
         self.scalingFactor = scalingFactor
-        let exponent = MLXArray(stride(from: 0, to: dim, by: 2).map { Float($0) / Float(dim) })
-        self.invFreq = Float(1.0) / pow(MLXArray(base, dtype: .float32), exponent)
+        self.invFreq = ropeInverseFrequencies(base: Double(base), dim: dim)
     }
 
     func callAsFunction(_ x: MLXArray, positionIds: MLXArray) -> (cos: MLXArray, sin: MLXArray) {

@@ -99,9 +99,7 @@ final class H3ImageRotaryPosEmbed {
 
     init(ropeFreqDim: Int = 16, ropeTheta: Float = 10_000.0) {
         self.ropeFreqDim = ropeFreqDim
-        let exponents = (0 ..< ropeFreqDim).map { Float(2 * $0) / Float(2 * ropeFreqDim) }
-        let inv = exponents.map { Float(1.0) / powf(ropeTheta, $0) }
-        self.invFreq = MLXArray(inv)
+        self.invFreq = ropeInverseFrequencies(base: Double(ropeTheta), dim: 2 * ropeFreqDim)
     }
 
     /// `positionIds`: `[seqLen, 3]` -> `(cos, sin)` each `[seqLen, 2 * 3 * ropeFreqDim]`, float32.

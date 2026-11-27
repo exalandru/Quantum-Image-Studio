@@ -22,6 +22,7 @@ from pathlib import Path
 
 import mlx.core as mx
 import numpy as np
+import exact_rope
 from mflux.models.ideogram4.model.ideogram4_text_encoder import Ideogram4PromptEncoder
 from mflux.models.ideogram4.variants.txt2img import ideogram4 as ideo_mod
 from mflux.models.ideogram4.variants.txt2img.ideogram4 import Ideogram4
@@ -57,6 +58,7 @@ def main() -> None:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--preset", default="V4_DEFAULT_20")
     args = ap.parse_args()
+    exact_rope.install()  # RoPE frequencies as the Swift engine computes them (host float64)
     args.out.mkdir(parents=True, exist_ok=True)
     meta: dict = {"prompt": PROMPT, "seed": SEED, "w": W, "h": H, "preset": args.preset}
 

@@ -144,8 +144,7 @@ final class Ideogram4MRoPE {
     init(headDim: Int, base: Int, mropeSection: [Int]) {
         self.headDim = headDim
         let half = headDim / 2
-        let exponents = MLXArray((0 ..< half).map { Float($0 * 2) / Float(headDim) })
-        self.invFreq = Float(1.0) / pow(MLXArray(Float(base), dtype: .float32), exponents)
+        self.invFreq = ropeInverseFrequencies(base: Double(base), dim: headDim)
 
         var selector = [Int32](repeating: 0, count: half)
         for (axis, offset) in [(1, 1), (2, 2)] {
