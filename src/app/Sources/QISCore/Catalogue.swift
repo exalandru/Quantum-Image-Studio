@@ -67,6 +67,7 @@ public struct SizeRules: Codable, Equatable, Sendable {
 public struct ModelCapabilities: Codable, Equatable, Sendable {
     public var supportsNegativePrompt: Bool
     public var supportsGuidance: Bool
+    public var supportsImageToImage: Bool
     public var defaultGuidance: Double?
     public var guidanceMin: Double?
     public var guidanceMax: Double?
@@ -86,6 +87,7 @@ public struct ModelCapabilities: Codable, Equatable, Sendable {
     public init(
         supportsNegativePrompt: Bool,
         supportsGuidance: Bool = false,
+        supportsImageToImage: Bool = false,
         defaultGuidance: Double? = nil,
         guidanceMin: Double? = nil,
         guidanceMax: Double? = nil,
@@ -104,6 +106,7 @@ public struct ModelCapabilities: Codable, Equatable, Sendable {
     ) {
         self.supportsNegativePrompt = supportsNegativePrompt
         self.supportsGuidance = supportsGuidance
+        self.supportsImageToImage = supportsImageToImage
         self.defaultGuidance = defaultGuidance
         self.guidanceMin = guidanceMin
         self.guidanceMax = guidanceMax
@@ -220,6 +223,16 @@ public struct ResolvedWeightPaths: Codable, Equatable, Sendable {
     }
 }
 
+public struct EngineGenerateInit: Codable, Equatable, Sendable {
+    public var image: String
+    public var strength: Double
+
+    public init(image: String, strength: Double) {
+        self.image = image
+        self.strength = strength
+    }
+}
+
 public struct GenerationParameters: Codable, Equatable, Sendable {
     public var requestID: String
     public var prompt: String
@@ -232,6 +245,7 @@ public struct GenerationParameters: Codable, Equatable, Sendable {
     public var preset: String?
     public var variant: String?
     public var minArea: Int?
+    public var initImage: EngineGenerateInit?
     public var preview: Bool?
 
     public init(
@@ -246,6 +260,7 @@ public struct GenerationParameters: Codable, Equatable, Sendable {
         preset: String? = nil,
         variant: String? = nil,
         minArea: Int? = nil,
+        initImage: EngineGenerateInit? = nil,
         preview: Bool? = nil
     ) {
         self.requestID = requestID
@@ -259,6 +274,7 @@ public struct GenerationParameters: Codable, Equatable, Sendable {
         self.preset = preset
         self.variant = variant
         self.minArea = minArea
+        self.initImage = initImage
         self.preview = preview
     }
 }
@@ -298,7 +314,28 @@ public struct EngineGenerateRequest: Codable, Equatable, Sendable {
     public var preset: String?
     public var variant: String?
     public var minArea: Int?
+    public var initImage: EngineGenerateInit?
     public var preview: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case cmd
+        case id
+        case family
+        case weights
+        case prompt
+        case negativePrompt
+        case guidance
+        case width
+        case height
+        case images
+        case steps
+        case sampler
+        case preset
+        case variant
+        case minArea
+        case initImage = "init"
+        case preview
+    }
 
     public func toJSONData() throws -> Data {
         let encoder = JSONEncoder()
@@ -330,6 +367,9 @@ public enum CatalogueRequestError: Error, LocalizedError, Equatable {
     case invalidPreset(String, allowed: [String])
     case invalidVariant(String, allowed: [String])
     case invalidMinArea(Int, min: Int)
+    case imageToImageUnsupported(modelID: String)
+    case invalidInitImagePath(String)
+    case invalidImageStrength(Double)
     case unsupportedParameter(parameter: String, family: ModelFamily)
     case serializationFailed
 
@@ -363,6 +403,12 @@ public enum CatalogueRequestError: Error, LocalizedError, Equatable {
             return "Invalid variant '\(value)'; allowed: \(allowed.joined(separator: ", "))"
         case .invalidMinArea(let value, let minVal):
             return "minArea (\(value)) must be >= \(minVal)"
+        case .imageToImageUnsupported(let modelID):
+            return "Model '\(modelID)' does not support image-to-image (Refine)"
+        case .invalidInitImagePath(let path):
+            return "Init image path must be an absolute path, got '\(path)'"
+        case .invalidImageStrength(let value):
+            return "imageStrength (\(value)) must be a finite number in 0...1"
         case .unsupportedParameter(let param, let family):
             return "Parameter '\(param)' is not supported by family '\(family.rawValue)'"
         case .serializationFailed:
@@ -372,6 +418,22 @@ public enum CatalogueRequestError: Error, LocalizedError, Equatable {
 }
 
 public enum Catalogue {
+    /// Default retention strength for Refine (`DEFAULT_IMAGE_STRENGTH = 0.4` in QDS `admission.py`).
+    public static let defaultRefineStrength: Double = 0.4
+
+    /// Returns whether `modelID` supports image-to-image (Refine) in QIS.
+    public static func supportsImageToImage(modelID: String) -> Bool {
+        let entry = resolveForHistory(modelID: modelID)
+        return entry.status == .available && entry.capabilities.supportsImageToImage
+    }
+
+    /// Computes actual denoising steps executed for `(steps, strength)` matching `QISImg2Img.actualStepCount`.
+    public static func actualImg2ImgSteps(steps: Int, strength: Double) -> Int {
+        guard steps > 0, strength > 0.0 else { return max(0, steps) }
+        let clamped = min(1.0, max(0.0, strength))
+        let start = max(1, Int(Double(steps) * clamped))
+        return max(0, steps - start)
+    }
     private static let h3TransformerShards: [String] = (1...12).map {
         String(format: "transformer_diffusers/diffusion_pytorch_model-%05d-of-00012.safetensors", $0)
     }
@@ -424,6 +486,7 @@ public enum Catalogue {
             licenceURL: "https://huggingface.co/krea/Krea-2-Turbo",
             capabilities: ModelCapabilities(
                 supportsNegativePrompt: false,
+                supportsImageToImage: true,
                 stepsMin: 1,
                 stepsMax: 50,
                 defaultSteps: 8,
@@ -651,6 +714,7 @@ public enum Catalogue {
             capabilities: ModelCapabilities(
                 supportsNegativePrompt: true,
                 supportsGuidance: true,
+                supportsImageToImage: true,
                 defaultGuidance: 4.5,
                 guidanceMin: 0.0,
                 guidanceMax: 10.0,
@@ -840,6 +904,19 @@ public enum Catalogue {
         if parameters.guidance != nil && !model.capabilities.supportsGuidance {
             throw CatalogueRequestError.unsupportedParameter(parameter: "guidance", family: model.family)
         }
+        var initOut: EngineGenerateInit?
+        if let initImg = parameters.initImage {
+            guard model.capabilities.supportsImageToImage else {
+                throw CatalogueRequestError.imageToImageUnsupported(modelID: model.id)
+            }
+            guard !initImg.image.isEmpty, initImg.image.hasPrefix("/") else {
+                throw CatalogueRequestError.invalidInitImagePath(initImg.image)
+            }
+            guard initImg.strength.isFinite, initImg.strength >= 0.0, initImg.strength <= 1.0 else {
+                throw CatalogueRequestError.invalidImageStrength(initImg.strength)
+            }
+            initOut = initImg
+        }
 
         let wireWeights = EngineGenerateWeights(converted: weights.converted.path)
         var stepsOut: Int?
@@ -1008,6 +1085,7 @@ public enum Catalogue {
             preset: presetOut,
             variant: variantOut,
             minArea: minAreaOut,
+            initImage: initOut,
             preview: parameters.preview
         )
     }

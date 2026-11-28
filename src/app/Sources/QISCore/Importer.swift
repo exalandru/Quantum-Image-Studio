@@ -85,6 +85,7 @@ public enum Importer {
         var (generations, interruptedCount) = try readGenerations(from: srcDB, importTime: now)
         var images = try readImages(from: srcDB)
         enrichImportedUpscales(generations: &generations, images: &images)
+        enrichImportedRefinements(generations: &generations, images: images)
 
         // Ensure target directories exist before copying files.
         try store.paths.ensureDirectories()
@@ -459,6 +460,61 @@ public enum Importer {
                     images[i].sourceFilename = srcFile
                 }
             }
+        }
+    }
+
+    private static func enrichImportedRefinements(
+        generations: inout [Generation],
+        images: [StoredImage]
+    ) {
+        var nonUpscaleByGroup: [String: [Generation]] = [:]
+        for g in generations where g.kind != "upscale" {
+            nonUpscaleByGroup[g.groupID, default: []].append(g)
+        }
+        var imagesByGenID: [String: [StoredImage]] = [:]
+        var imageByFilename: [String: StoredImage] = [:]
+        for img in images {
+            imagesByGenID[img.generationID, default: []].append(img)
+            imageByFilename[img.filename] = img
+        }
+
+        for idx in generations.indices {
+            let gen = generations[idx]
+            let isQDSRefine = gen.kind == "img2img"
+                || (gen.kind == "txt2img" && (gen.contextImage?.isEmpty == false) && gen.params.imageStrength != nil)
+            guard isQDSRefine else { continue }
+
+            var params = gen.params
+            if params.imageStrength == nil {
+                params.imageStrength = Catalogue.defaultRefineStrength
+            }
+
+            if params.sourceImageFilename == nil {
+                if let ctx = gen.contextImage, !ctx.isEmpty, let directImg = imageByFilename[ctx] {
+                    params.sourceImageFilename = directImg.filename
+                    params.sourceGenerationID = directImg.generationID
+                } else {
+                    let candidates = (nonUpscaleByGroup[gen.groupID] ?? []).filter { $0.id != gen.id }
+                    var matchedGen: Generation?
+                    var matchedFile: String?
+                    if let seed = gen.seeds.first {
+                        for cand in candidates {
+                            if let match = (imagesByGenID[cand.id] ?? []).first(where: { $0.seed == seed }) {
+                                matchedGen = cand
+                                matchedFile = match.filename
+                                break
+                            }
+                        }
+                    }
+                    if let srcGen = matchedGen, let srcFile = matchedFile {
+                        params.sourceGenerationID = srcGen.id
+                        params.sourceImageFilename = srcFile
+                    } else if let ctx = gen.contextImage, !ctx.isEmpty {
+                        params.sourceImageFilename = ctx
+                    }
+                }
+            }
+            generations[idx].params = params
         }
     }
 

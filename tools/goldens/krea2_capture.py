@@ -28,12 +28,15 @@ import mlx.core as mx
 import numpy as np
 import exact_rope
 from mflux.models.common.config.config import Config
+from mflux.models.common.latent_creator.latent_creator import LatentCreator
 from mflux.models.krea2.latent_creator.krea2_latent_creator import Krea2LatentCreator
 from mflux.models.krea2.model.krea2_sampler import Krea2Sampler
 from mflux.models.krea2.model.krea2_text_encoder.text_encoder import KREA2_TAP_LAYERS
 from mflux.models.krea2.model.krea2_transformer.timestep_embedder import Krea2TimestepMLP
 from mflux.models.krea2.variants.txt2img.krea2 import Krea2
 from PIL import Image
+
+DEFAULT_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "img2img_512.png"
 
 PROMPTS = {
     "p_long": (
@@ -218,10 +221,109 @@ def part_vae(model: Krea2, out: Path, meta: dict) -> None:
     meta["vae_unit"] = {"z_shape": list(z.shape), "decoded_shape": list(dec.shape), "encoded_shape": list(enc.shape)}
 
 
+def part_img2img(model: Krea2, out: Path, meta: dict, fixture_path: Path = DEFAULT_FIXTURE) -> None:
+    print(f"[img2img] fixture={fixture_path}")
+    assert fixture_path.is_file(), f"img2img fixture not found: {fixture_path}"
+    w, h, steps, scheduler = 512, 512, 8, "er_sde"
+    embeds, _ = model._encode_prompts(prompt=PROMPTS["p_long"], negative_prompt=None, guidance=1.0)
+    encoded = LatentCreator.encode_image(
+        vae=model.vae,
+        image_path=fixture_path,
+        height=h,
+        width=w,
+        tiling_config=model.tiling_config,
+    )
+    clean_latents = Krea2LatentCreator.pack_latents(encoded, h, w)
+    pure_noise = Krea2LatentCreator.create_noise(SEED, h, w)
+    mx.eval(embeds, clean_latents, pure_noise)
+
+    for strength, tag in ((0.4, "s04"), (0.7, "s07")):
+        name = f"img2img_{scheduler}_{w}x{h}_{tag}"
+        print(f"[{name}] strength={strength}")
+        config = Config(
+            model_config=model.model_config,
+            num_inference_steps=steps,
+            height=h,
+            width=w,
+            guidance=1.0,
+            image_path=fixture_path,
+            image_strength=strength,
+            scheduler=scheduler,
+        )
+        sigmas = config.scheduler.sigmas
+        init_idx = config.init_time_step
+        sigma_init = float(sigmas[init_idx])
+        init_latents = LatentCreator.add_noise_by_interpolation(
+            clean=clean_latents, noise=pure_noise, sigma=sigma_init
+        )
+        prep_ref = model._prepare_latents(seed=SEED, config=config)
+        mx.eval(sigmas, init_latents, prep_ref)
+        prep_diff = float(mx.max(mx.abs(init_latents.astype(mx.float32) - prep_ref.astype(mx.float32))))
+        assert prep_diff == 0.0, f"krea2 _prepare_latents mirror mismatch: {prep_diff}"
+
+        latents = init_latents
+        stepper = Krea2Sampler.make_stepper(scheduler, sigmas, SEED)
+        rec: dict[str, mx.array | np.ndarray] = {
+            "sigmas": sigmas,
+            "init_time_step": np.array([init_idx], dtype=np.int32),
+            "clean_latents": clean_latents,
+            "pure_noise": pure_noise,
+            "init_latents": init_latents,
+            "embeds": embeds,
+        }
+        t0 = time.perf_counter()
+        for i in range(init_idx, steps):
+            ts = sigmas[i].reshape(1)
+            v = model.transformer(latents, ts, embeds)
+            denoised = latents - sigmas[i] * v
+            latents = stepper.step(i, latents, v, denoised)
+            mx.eval(latents)
+            rec[f"v_{i}"] = v
+            rec[f"latents_{i}"] = latents
+        denoise_s = time.perf_counter() - t0
+        decoded = model.vae.decode(latents)
+        mx.eval(decoded)
+        rec["decoded"] = decoded
+        save(out / f"{name}.safetensors", rec)
+        to_png(np.array(decoded.astype(mx.float32)), out / f"{name}.png")
+
+        img = model.generate_image(
+            seed=SEED,
+            prompt=PROMPTS["p_long"],
+            num_inference_steps=steps,
+            height=h,
+            width=w,
+            image_path=fixture_path,
+            image_strength=strength,
+            scheduler=scheduler,
+        )
+        ref = np.asarray(img.image.convert("RGB")).astype(np.int16)
+        mine = np.asarray(Image.open(out / f"{name}.png").convert("RGB")).astype(np.int16)
+        d = np.abs(ref - mine)
+        print(f"  {name} init_time_step={init_idx} actual_steps={steps - init_idx} mirror vs generate_image: max {d.max()} mean {d.mean():.3f}")
+        meta[name] = {
+            "prompt": PROMPTS["p_long"],
+            "fixture": str(fixture_path),
+            "seed": SEED,
+            "steps": steps,
+            "strength": strength,
+            "init_time_step": init_idx,
+            "actual_steps": steps - init_idx,
+            "sigma_init": sigma_init,
+            "w": w,
+            "h": h,
+            "scheduler": scheduler,
+            "denoise_s": round(denoise_s, 2),
+            "dtype": dtype_of(model),
+            "mirror_vs_generate_image": {"max_abs_u8": int(d.max()), "mean_abs_u8": float(d.mean())},
+        }
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--part", default="all", choices=["text", "transformer", "e2e", "vae", "all"])
+    ap.add_argument("--part", default="all", choices=["text", "transformer", "e2e", "vae", "img2img", "all"])
+    ap.add_argument("--fixture", type=Path, default=DEFAULT_FIXTURE)
     args = ap.parse_args()
     exact_rope.install()  # RoPE frequencies as the Swift engine computes them (host float64)
     args.out.mkdir(parents=True, exist_ok=True)
@@ -232,9 +334,16 @@ def main() -> None:
     meta["load_s"] = round(time.perf_counter() - t0, 1)
     meta["mflux"] = __import__("mflux").__version__ if hasattr(__import__("mflux"), "__version__") else "0.19.0"
     meta["weights_dtype"] = dtype_of(model)
-    parts = ["text", "transformer", "e2e", "vae"] if args.part == "all" else [args.part]
+    parts = ["text", "transformer", "e2e", "vae", "img2img"] if args.part == "all" else [args.part]
+    handlers = {
+        "text": part_text,
+        "transformer": part_transformer,
+        "e2e": part_e2e,
+        "vae": part_vae,
+        "img2img": lambda m, o, mt: part_img2img(m, o, mt, fixture_path=args.fixture),
+    }
     for p in parts:
-        {"text": part_text, "transformer": part_transformer, "e2e": part_e2e, "vae": part_vae}[p](model, args.out, meta)
+        handlers[p](model, args.out, meta)
         meta_path.write_text(json.dumps(meta, indent=2))
     meta["peak_memory_gb"] = round(mx.get_peak_memory() / 1e9, 2)
     meta_path.write_text(json.dumps(meta, indent=2))

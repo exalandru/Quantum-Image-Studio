@@ -199,6 +199,37 @@ private struct FeedEntryCard: View {
             // Tags + hover actions row
             HStack(alignment: .center, spacing: Theme.s1) {
                 FlowTags(spacing: Theme.s1) {
+                    if let sourceFilename = root.refineSourceFilename {
+                        Button {
+                            app.revealRefinedSource(filename: sourceFilename)
+                        } label: {
+                            HStack(spacing: Theme.s1) {
+                                if let nsImg = ImageCache.thumbnail(for: sourceFilename, paths: app.paths) {
+                                    Image(nsImage: nsImg)
+                                        .resizable()
+                                        .scaledToFill()
+                                        .frame(width: 18, height: 18)
+                                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                                } else {
+                                    RoundedRectangle(cornerRadius: 4)
+                                        .fill(Theme.bg)
+                                        .frame(width: 18, height: 18)
+                                }
+                                Text("Refined from")
+                                    .font(Theme.fontXS(.medium))
+                                    .foregroundStyle(Theme.text)
+                            }
+                            .padding(.leading, 4)
+                            .padding(.trailing, 8)
+                            .frame(height: Theme.controlSm)
+                            .background(RoundedRectangle(cornerRadius: Theme.radius).fill(Theme.sunken))
+                            .overlay(RoundedRectangle(cornerRadius: Theme.radius).stroke(Theme.line, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .help("Reveal source image")
+                        .accessibilityIdentifier("feed.refinedFromChip")
+                        .trackControlFrame("feed.refinedFromChip")
+                    }
                     ForEach(uniqueModels) { m in
                         Tag(text: m.label, dotColor: Theme.modelColor(for: m.family))
                     }
@@ -373,6 +404,10 @@ private struct ImageTileView: View {
         app.upscaleBadgeText(for: item.generation)
     }
 
+    private var showHover: Bool {
+        hover || app.forceHoverTileFilename == item.storedImage.filename
+    }
+
     var body: some View {
         ZStack {
             Group {
@@ -388,7 +423,7 @@ private struct ImageTileView: View {
             .clipped()
 
             // Persistent bottom-left badge for upscaled images
-            if let badge = upscaleBadge, !hover {
+            if let badge = upscaleBadge, !showHover {
                 VStack {
                     Spacer()
                     HStack {
@@ -423,6 +458,17 @@ private struct ImageTileView: View {
                 VStack {
                     HStack(spacing: 4) {
                         Spacer()
+                        if app.canRefine(item) {
+                            OverlayIconButton(
+                                symbol: "sparkles",
+                                help: "Refine (image-to-image)"
+                            ) {
+                                app.refine(item: item)
+                            }
+                            .accessibilityIdentifier("feed.tileAction.refine")
+                            .trackControlFrame("feed.tileAction.refine")
+                        }
+
                         OverlayIconButton(
                             symbol: "arrow.clockwise",
                             help: "Vary (same settings, new seed)"
@@ -493,9 +539,9 @@ private struct ImageTileView: View {
                     .padding(.bottom, Theme.s2)
                 }
             }
-            .opacity(hover ? 1 : 0)
-            .allowsHitTesting(hover)
-            .animation(.easeOut(duration: 0.15), value: hover)
+            .opacity(showHover ? 1 : 0)
+            .allowsHitTesting(showHover)
+            .animation(.easeOut(duration: 0.15), value: showHover)
         }
         .frame(width: width, height: height)
         .clipShape(RoundedRectangle(cornerRadius: Theme.radius))

@@ -34,12 +34,12 @@ private func printUsage() {
         """
         Usage:
           qis-bench convert <krea2|ideogram4|h3image|qwen21|flux3|anima> --bits 8|6|4 --out /path/dir [--snapshot /path] [--text-encoder /path] [--companion /path]
-          qis-bench krea2 --prompt "..." --width 1024 --height 1024 --steps 8 --seed 42 --scheduler er_sde --out /path/x.png [--converted /path | --original --snapshot /path] [--save-latent /path.safetensors]
+          qis-bench krea2 --prompt "..." --width 1024 --height 1024 --steps 8 --seed 42 --scheduler er_sde --out /path/x.png [--init-image /path/in.png [--strength 0.4]] [--converted /path | --original --snapshot /path] [--save-latent /path.safetensors]
           qis-bench ideogram4 --prompt-file caption.json --width 1024 --height 1024 --preset V4_DEFAULT_20 --seed 42 --out /path/x.png [--converted /path | --original --snapshot /path] [--save-latent /path.safetensors]
           qis-bench h3image --prompt "..." --width 2048 --height 2048 --seed 42 --min-area 1024 --out /path/x.png [--converted /path | --original --snapshot /path --text-encoder /path] [--save-latent /path.safetensors]
           qis-bench qwen21 --prompt "..." [--negative-prompt "..."] --width 1024 --height 1024 --steps 40 --guidance 1.0 --seed 42 --out /path/x.png [--converted /path | --original --snapshot /path] [--save-latent /path.safetensors]
           qis-bench flux3 --prompt "..." --width 1024 --height 1024 --steps 16 --seed 42 --out /path/x.png [--converted /path | --original --snapshot /path] [--save-latent /path.safetensors]
-          qis-bench anima --variant aesthetic|turbo --prompt "..." [--negative-prompt "..."] --width 1024 --height 1024 [--steps N] [--guidance G] --seed 42 --out /path/x.png [--converted /path | --original --snapshot /path [--companion /path]] [--save-latent /path.safetensors]
+          qis-bench anima --variant aesthetic|turbo --prompt "..." [--negative-prompt "..."] --width 1024 --height 1024 [--steps N] [--guidance G] --seed 42 --out /path/x.png [--init-image /path/in.png [--strength 0.4]] [--converted /path | --original --snapshot /path [--companion /path]] [--save-latent /path.safetensors]
           qis-bench upscale --model photo|illustration --input /path/in.png --scale 2|4 --out /path/out.png [--weights /path/dir]
         """
     )
@@ -153,6 +153,8 @@ private func runKrea2(_ args: [String]) throws {
     var outPath: String?
     var convertedPath: String?
     var saveLatentPath: String?
+    var initImagePath: String?
+    var strength: Double = 0.4
     var snapshotPath = ProcessInfo.processInfo.environment["QIS_KREA2_SNAPSHOT"] ?? defaultKrea2SnapshotPath
 
     var i = 1
@@ -190,6 +192,13 @@ private func runKrea2(_ args: [String]) throws {
             }
             scheduler = s
         case "--out": outPath = val
+        case "--init-image": initImagePath = val
+        case "--strength":
+            guard let v = Double(val), v.isFinite, v >= 0.0, v <= 1.0 else {
+                fputs("Invalid --strength: \(val) (expected 0..1)\n", stderr)
+                exit(2)
+            }
+            strength = v
         case "--converted": convertedPath = val
         case "--snapshot": snapshotPath = val
         case "--save-latent": saveLatentPath = val
@@ -220,6 +229,7 @@ private func runKrea2(_ args: [String]) throws {
         mode = "bf16"
     }
 
+    let initImage = initImagePath.map { QISInitImage(imageURL: URL(fileURLWithPath: $0), strength: strength) }
     var finalLatent: MLXArray?
     let outURL = URL(fileURLWithPath: outPath)
     let metrics = try pipeline.generate(
@@ -229,6 +239,7 @@ private func runKrea2(_ args: [String]) throws {
         steps: steps,
         seeds: [seed],
         scheduler: scheduler,
+        initImage: initImage,
         progress: { _, stepIdx, latents in
             if saveLatentPath != nil && stepIdx == steps - 1 {
                 finalLatent = latents
@@ -715,6 +726,8 @@ private func runAnima(_ args: [String]) throws {
     var outPath: String?
     var convertedPath: String?
     var saveLatentPath: String?
+    var initImagePath: String?
+    var strength: Double = 0.4
     var snapshotPath = ProcessInfo.processInfo.environment["QIS_ANIMA_SNAPSHOT"] ?? defaultAnimaSnapshotPath
     var companionPath: String? = ProcessInfo.processInfo.environment["QIS_ANIMA_COMPANION_SNAPSHOT"]
 
@@ -757,6 +770,13 @@ private func runAnima(_ args: [String]) throws {
             guard let v = UInt64(val) else { fputs("Invalid --seed: \(val)\n", stderr); exit(2) }
             seed = v
         case "--out": outPath = val
+        case "--init-image": initImagePath = val
+        case "--strength":
+            guard let v = Double(val), v.isFinite, v >= 0.0, v <= 1.0 else {
+                fputs("Invalid --strength: \(val) (expected 0..1)\n", stderr)
+                exit(2)
+            }
+            strength = v
         case "--converted": convertedPath = val
         case "--snapshot": snapshotPath = val
         case "--companion": companionPath = val
@@ -792,6 +812,7 @@ private func runAnima(_ args: [String]) throws {
         mode = "bf16"
     }
 
+    let initImage = initImagePath.map { QISInitImage(imageURL: URL(fileURLWithPath: $0), strength: strength) }
     var finalLatent: MLXArray?
     let outURL = URL(fileURLWithPath: outPath)
     let metrics = try pipeline.generate(
@@ -803,6 +824,7 @@ private func runAnima(_ args: [String]) throws {
         steps: resolvedSteps,
         guidance: resolvedGuidance,
         seeds: [seed],
+        initImage: initImage,
         progress: { _, stepIdx, latents in
             if saveLatentPath != nil && stepIdx == resolvedSteps - 1 {
                 finalLatent = latents

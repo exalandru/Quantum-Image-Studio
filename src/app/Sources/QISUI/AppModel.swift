@@ -133,6 +133,10 @@ public final class AppModel {
     }
     public var negativePrompt: String = ""
     public var guidance: Double = 1.0
+    public var composerInitImageFilename: String? = nil
+    public var composerInitStrength: Double = Catalogue.defaultRefineStrength
+    public var composerInitSourceGenerationID: String? = nil
+    public var forceHoverTileFilename: String? = nil
     var promptError: Bool = false
     var generateErrorLabel: String?
     public var selectedModelID: String = "krea-2-turbo"
@@ -933,6 +937,20 @@ public final class AppModel {
         let trimmedNeg = negativePrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let negOut: String? = (model.capabilities.supportsNegativePrompt && !trimmedNeg.isEmpty) ? trimmedNeg : nil
 
+        let activeInitFile: String? = model.capabilities.supportsImageToImage ? composerInitImageFilename : nil
+        let kind: String
+        let contextImage: String?
+        if let initFile = activeInitFile, !initFile.isEmpty {
+            kind = "img2img"
+            contextImage = initFile
+            params.imageStrength = composerInitStrength
+            params.sourceImageFilename = initFile
+            params.sourceGenerationID = composerInitSourceGenerationID
+        } else {
+            kind = "txt2img"
+            contextImage = nil
+        }
+
         let genID = UUID().uuidString.lowercased()
         let gen = Generation(
             id: genID,
@@ -941,13 +959,14 @@ public final class AppModel {
             prompt: trimmed,
             negativePrompt: negOut,
             modelID: model.id,
-            kind: "txt2img",
+            kind: kind,
             n: imageCount,
             width: sz.width,
             height: sz.height,
             steps: effectiveStepsForSelectedModel,
             params: params,
             seeds: seeds,
+            contextImage: contextImage,
             createdAt: Date().timeIntervalSince1970
         )
 
@@ -1144,7 +1163,109 @@ public final class AppModel {
         } else {
             resolutionMP = 4.0
         }
+
+        if generation.isRefinement,
+           resolvedModel.capabilities.supportsImageToImage,
+           let srcFile = generation.refineSourceFilename {
+            composerInitImageFilename = srcFile
+            composerInitStrength = generation.params.imageStrength ?? Catalogue.defaultRefineStrength
+            composerInitSourceGenerationID = generation.params.sourceGenerationID
+        } else {
+            clearComposerInitImage()
+        }
         showToast("Settings loaded into composer")
+    }
+
+    public func clearComposerInitImage() {
+        composerInitImageFilename = nil
+        composerInitStrength = Catalogue.defaultRefineStrength
+        composerInitSourceGenerationID = nil
+    }
+
+    /// True iff Refine (image-to-image) should be shown for `item`.
+    public func canRefine(_ item: ProjectGroupImage) -> Bool {
+        guard item.generation.kind != "upscale" else { return false }
+        return Catalogue.supportsImageToImage(modelID: item.generation.modelID)
+    }
+
+    /// Queues a new image-to-image refinement entry in the same project using `item`'s settings
+    /// plus `init` strength 0.4 and a new seed. Opens the install sheet first if the model is not installed.
+    @discardableResult
+    public func refine(item: ProjectGroupImage) -> Generation? {
+        guard canRefine(item) else { return nil }
+        let sourceGen = item.generation
+        let resolvedModel = Catalogue.resolveForHistory(modelID: sourceGen.modelID)
+        if installState(for: resolvedModel) == .notDownloaded {
+            openInstallSheet(for: resolvedModel)
+            return nil
+        }
+
+        let promptText = (sourceGen.prompt.isEmpty ? item.root.prompt : sourceGen.prompt)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !promptText.isEmpty else {
+            showToast("Cannot refine an image with an empty prompt")
+            return nil
+        }
+
+        var params = sourceGen.params
+        if resolvedModel.family == .anima && params.variant == nil {
+            params.variant = (sourceGen.modelID == "anima-turbo") ? "turbo" : "aesthetic"
+        }
+        params.imageStrength = Catalogue.defaultRefineStrength
+        params.sourceGenerationID = sourceGen.id
+        params.sourceImageFilename = item.storedImage.filename
+
+        let genID = UUID().uuidString.lowercased()
+        let stepsToUse = sourceGen.steps > 0 ? sourceGen.steps : resolvedModel.capabilities.defaultSteps
+        let gen = Generation(
+            id: genID,
+            projectID: sourceGen.projectID,
+            groupID: genID,
+            prompt: promptText,
+            negativePrompt: resolvedModel.capabilities.supportsNegativePrompt ? sourceGen.negativePrompt : nil,
+            modelID: resolvedModel.id,
+            kind: "img2img",
+            n: 1,
+            width: item.width,
+            height: item.height,
+            steps: stepsToUse,
+            params: params,
+            seeds: [],
+            contextImage: item.storedImage.filename,
+            createdAt: Date().timeIntervalSince1970
+        )
+
+        do {
+            let queued = try queue.enqueue(gen)
+            refreshProjects()
+            refreshQueue()
+            scrollToBottomToken += 1
+            if activeTab == .lightTable && sourceGen.projectID == selectedProjectID {
+                lightTableHeldFrameID = "pending:\(queued.id):1"
+                lightTableZoomed = false
+            }
+            showToast("Refinement queued")
+            return queued
+        } catch {
+            showToast("Could not enqueue refinement: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    public func revealRefinedSource(filename: String) {
+        let hasFrame = lightTableFrames.contains { frame in
+            if case .image(let img) = frame {
+                return img.storedImage.filename == filename
+            }
+            return false
+        }
+        if hasFrame {
+            openLightTable(filename: filename)
+        } else if FileManager.default.fileExists(atPath: paths.imageURL(filename).path) {
+            showInFinder(filename: filename)
+        } else {
+            showToast("Source image not found")
+        }
     }
 
     public static func deriveAspectAndOrientation(

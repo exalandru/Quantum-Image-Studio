@@ -505,6 +505,23 @@ public final class GenerationQueue: @unchecked Sendable {
         }
 
         // 5. Build single PROTOCOL.md generate request (with live preview enabled)
+        var resolvedInit: EngineGenerateInit?
+        if runningJob.isRefinement {
+            guard let sourceName = runningJob.refineSourceFilename else {
+                finish(id: runningJob.id, status: .failed, error: "Refine job is missing its source image")
+                return
+            }
+            let sourceURL = paths.imageURL(sourceName)
+            guard FileManager.default.fileExists(atPath: sourceURL.path) else {
+                finish(id: runningJob.id, status: .failed, error: "Source image not found on disk: \(sourceName)")
+                return
+            }
+            resolvedInit = EngineGenerateInit(
+                image: sourceURL.path,
+                strength: runningJob.params.imageStrength ?? Catalogue.defaultRefineStrength
+            )
+        }
+
         let genParams: GenerationParameters
         switch model.family {
         case .krea2:
@@ -516,6 +533,7 @@ public final class GenerationQueue: @unchecked Sendable {
                 height: runningJob.height,
                 steps: runningJob.steps,
                 sampler: runningJob.params.sampler,
+                initImage: resolvedInit,
                 preview: true
             )
         case .ideogram4:
@@ -526,6 +544,7 @@ public final class GenerationQueue: @unchecked Sendable {
                 width: runningJob.width,
                 height: runningJob.height,
                 preset: runningJob.params.preset,
+                initImage: resolvedInit,
                 preview: true
             )
         case .h3image:
@@ -536,6 +555,7 @@ public final class GenerationQueue: @unchecked Sendable {
                 width: runningJob.width,
                 height: runningJob.height,
                 minArea: runningJob.params.minArea,
+                initImage: resolvedInit,
                 preview: true
             )
         case .qwen21:
@@ -547,6 +567,7 @@ public final class GenerationQueue: @unchecked Sendable {
                 width: runningJob.width,
                 height: runningJob.height,
                 steps: runningJob.steps,
+                initImage: resolvedInit,
                 preview: true
             )
         case .flux3:
@@ -556,6 +577,7 @@ public final class GenerationQueue: @unchecked Sendable {
                 width: runningJob.width,
                 height: runningJob.height,
                 steps: runningJob.steps,
+                initImage: resolvedInit,
                 preview: true
             )
         case .anima:
@@ -568,6 +590,7 @@ public final class GenerationQueue: @unchecked Sendable {
                 height: runningJob.height,
                 steps: runningJob.steps,
                 variant: runningJob.params.variant ?? model.capabilities.defaultVariant ?? "aesthetic",
+                initImage: resolvedInit,
                 preview: true
             )
         default:
@@ -577,6 +600,7 @@ public final class GenerationQueue: @unchecked Sendable {
                 negativePrompt: runningJob.negativePrompt,
                 width: runningJob.width,
                 height: runningJob.height,
+                initImage: resolvedInit,
                 preview: true
             )
         }
@@ -594,13 +618,20 @@ public final class GenerationQueue: @unchecked Sendable {
             return
         }
 
+        let expectedSteps: Int
+        if let initImg = resolvedInit {
+            expectedSteps = Catalogue.actualImg2ImgSteps(steps: runningJob.steps, strength: initImg.strength)
+        } else {
+            expectedSteps = runningJob.steps
+        }
+
         // Initial progress state
         let initialProgress = QueueProgress(
             generationID: runningJob.id,
             imageIndex: 0,
             imageCount: count,
             step: 0,
-            steps: runningJob.steps,
+            steps: expectedSteps,
             stage: nil,
             loadingComponent: nil,
             etaSeconds: nil
@@ -611,7 +642,7 @@ public final class GenerationQueue: @unchecked Sendable {
         let tracker = ProgressTracker(
             generationID: runningJob.id,
             imageCount: count,
-            defaultSteps: runningJob.steps
+            defaultSteps: expectedSteps
         )
 
         // 6. Execute via EngineHost (coordinated with ModelInstaller conversion via GPU slot)

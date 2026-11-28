@@ -182,6 +182,29 @@ public struct Generation: Codable, Equatable, Sendable, Identifiable {
     public var finishedAt: Double?
     public var images: [StoredImage]
 
+    /// True when this generation is an image-to-image refinement (native or imported from QDS).
+    public var isRefinement: Bool {
+        if kind == "img2img" { return true }
+        if kind == "txt2img",
+           let ctx = contextImage, !ctx.isEmpty,
+           params.imageStrength != nil {
+            return true
+        }
+        return false
+    }
+
+    /// The source image filename for a refinement, if any.
+    public var refineSourceFilename: String? {
+        guard isRefinement else { return nil }
+        if let src = params.sourceImageFilename, !src.isEmpty {
+            return src
+        }
+        if let ctx = contextImage, !ctx.isEmpty {
+            return ctx
+        }
+        return nil
+    }
+
     public init(
         id: String,
         projectID: String,

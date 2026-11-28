@@ -98,6 +98,10 @@ private struct GalleryImageTile: View {
         app.upscaleBadgeText(for: item.generation)
     }
 
+    private var showHover: Bool {
+        hover || app.forceHoverTileFilename == item.storedImage.filename
+    }
+
     var body: some View {
         ZStack {
             Group {
@@ -113,7 +117,7 @@ private struct GalleryImageTile: View {
             .clipped()
 
             // Persistent bottom-left tag for upscaled images ("×4 · Photo · 4096×4096")
-            if let badge = upscaleBadge, !hover {
+            if let badge = upscaleBadge, !showHover {
                 VStack {
                     Spacer()
                     HStack {
@@ -148,6 +152,17 @@ private struct GalleryImageTile: View {
                 VStack {
                     HStack(spacing: 4) {
                         Spacer()
+                        if app.canRefine(item) {
+                            OverlayIconButton(
+                                symbol: "sparkles",
+                                help: "Refine (image-to-image)"
+                            ) {
+                                app.refine(item: item)
+                            }
+                            .accessibilityIdentifier("gallery.tileAction.refine")
+                            .trackControlFrame("gallery.tileAction.refine")
+                        }
+
                         OverlayIconButton(
                             symbol: "arrow.clockwise",
                             help: "Vary (same settings, new seed)"
@@ -235,9 +250,9 @@ private struct GalleryImageTile: View {
                     .padding(.bottom, Theme.s2 - 1)
                 }
             }
-            .opacity(hover ? 1 : 0)
-            .allowsHitTesting(hover)
-            .animation(.easeOut(duration: 0.15), value: hover)
+            .opacity(showHover ? 1 : 0)
+            .allowsHitTesting(showHover)
+            .animation(.easeOut(duration: 0.15), value: showHover)
         }
         .frame(width: width, height: height)
         .clipShape(RoundedRectangle(cornerRadius: Theme.radius))

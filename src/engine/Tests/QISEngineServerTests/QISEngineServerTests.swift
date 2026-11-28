@@ -1864,4 +1864,102 @@ final class QISEngineServerTests: XCTestCase {
         try engine.sendJSON(["cmd": "quit"])
         XCTAssertEqual(engine.waitForExit(timeout: 5.0), 0)
     }
+
+    func testImg2ImgProtocolValidationAndRefusal() throws {
+        let exe = try engineExecutableURL()
+        let engine = try EngineProcess(executableURL: exe)
+        defer { engine.terminateAndWait() }
+
+        let ready = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ready["event"] as? String, "ready")
+
+        let dummyInit = tempDir.appendingPathComponent("init.png")
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: dummyInit)
+        let outPNG = tempDir.appendingPathComponent("out.png").path
+        let missingRoot = tempDir.appendingPathComponent("missing-weights").path
+
+        // 1. Unsupported families refuse `init` with code: "invalid"
+        for family in ["qwen21", "flux3", "ideogram4", "h3image"] {
+            let reqId = "refuse-\(family)"
+            try engine.sendJSON([
+                "cmd": "generate",
+                "id": reqId,
+                "family": family,
+                "weights": ["root": missingRoot],
+                "prompt": "test prompt",
+                "width": 512,
+                "height": 512,
+                "init": ["image": dummyInit.path, "strength": 0.4],
+                "images": [["seed": 1, "out": outPNG]],
+            ])
+            let ev = try XCTUnwrap(try engine.nextEvent())
+            XCTAssertEqual(ev["event"] as? String, "error")
+            XCTAssertEqual(ev["id"] as? String, reqId)
+            XCTAssertEqual(ev["code"] as? String, "invalid", "family \(family) must refuse init")
+        }
+
+        // 2. Invalid init fields on krea2 -> code: "invalid"
+        let badInits: [(String, Any)] = [
+            ("bad-type", "not-an-object"),
+            ("bad-rel-path", ["image": "relative.png", "strength": 0.4]),
+            ("bad-missing-file", ["image": tempDir.appendingPathComponent("nope.png").path, "strength": 0.4]),
+            ("bad-strength-low", ["image": dummyInit.path, "strength": -0.1]),
+            ("bad-strength-high", ["image": dummyInit.path, "strength": 1.1]),
+            ("bad-strength-bool", ["image": dummyInit.path, "strength": true]),
+        ]
+        for (reqId, badInit) in badInits {
+            try engine.sendJSON([
+                "cmd": "generate",
+                "id": reqId,
+                "family": "krea2",
+                "weights": ["root": missingRoot],
+                "prompt": "test prompt",
+                "width": 512,
+                "height": 512,
+                "init": badInit,
+                "images": [["seed": 1, "out": outPNG]],
+            ])
+            let ev = try XCTUnwrap(try engine.nextEvent())
+            XCTAssertEqual(ev["event"] as? String, "error")
+            XCTAssertEqual(ev["id"] as? String, reqId)
+            XCTAssertEqual(ev["code"] as? String, "invalid", "case \(reqId) must fail with invalid")
+        }
+
+        // 3. Valid init on krea2 and anima passes init validation and reaches weights check (code: "weights")
+        try engine.sendJSON([
+            "cmd": "generate",
+            "id": "ok-krea2",
+            "family": "krea2",
+            "weights": ["root": missingRoot],
+            "prompt": "test prompt",
+            "width": 512,
+            "height": 512,
+            "init": ["image": dummyInit.path, "strength": 0.4],
+            "images": [["seed": 1, "out": outPNG]],
+        ])
+        let okKrea = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(okKrea["event"] as? String, "error")
+        XCTAssertEqual(okKrea["id"] as? String, "ok-krea2")
+        XCTAssertEqual(okKrea["code"] as? String, "weights")
+
+        try engine.sendJSON([
+            "cmd": "generate",
+            "id": "ok-anima",
+            "family": "anima",
+            "variant": "turbo",
+            "weights": ["root": missingRoot],
+            "prompt": "test prompt",
+            "width": 512,
+            "height": 512,
+            "init": ["image": dummyInit.path, "strength": 0.7],
+            "images": [["seed": 1, "out": outPNG]],
+        ])
+        let okAnima = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(okAnima["event"] as? String, "error")
+        XCTAssertEqual(okAnima["id"] as? String, "ok-anima")
+        XCTAssertEqual(okAnima["code"] as? String, "weights")
+
+        try engine.sendJSON(["cmd": "quit"])
+        XCTAssertEqual(engine.waitForExit(timeout: 5.0), 0)
+    }
 }

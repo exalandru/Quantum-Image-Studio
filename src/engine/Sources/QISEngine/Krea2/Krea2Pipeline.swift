@@ -148,7 +148,7 @@ public final class Krea2Pipeline {
 
     /// Encodes `prompt` once and runs denoise + decode for each seed in `seeds`, invoking `onImage`
     /// as soon as each decoded image `(1, 3, 1, H, W)` in `[-1, 1]` is ready.
-    /// `progress` is invoked after each denoise step with `(imageIndex, stepIndex, currentLatents)`.
+    /// `progress` is invoked after each denoise step with `(imageIndex, scheduleStepIndex, currentLatents)`.
     @discardableResult
     public func generate(
         prompt: String,
@@ -157,6 +157,7 @@ public final class Krea2Pipeline {
         steps: Int = 8,
         seeds: [UInt64],
         scheduler: Krea2SchedulerKind = .erSDE,
+        initImage: QISInitImage? = nil,
         progress: ((Int, Int, MLXArray) -> Void)? = nil,
         onPreview: ((_ imageIndex: Int, _ step: Int, _ steps: Int, _ unpackedX0: MLXArray) -> Void)? = nil,
         shouldCancel: (() -> Bool)? = nil,
@@ -250,9 +251,51 @@ public final class Krea2Pipeline {
             onEvent?(.loaded(component: .transformer, seconds: dt))
         }
 
+        func ensureVAE() throws -> QwenImageVAE {
+            if let existing = vae {
+                return existing
+            }
+            onEvent?(.loading(component: .vae))
+            let vaeLoadStart = CFAbsoluteTimeGetCurrent()
+            let vaeURL: URL
+            switch source {
+            case .original(let paths):
+                vaeURL = paths.vaeURL
+            case .converted(let model):
+                vaeURL = try model.safetensorsURLs(for: .vae)[0]
+            }
+            let loaded = try QwenImageVAE(safetensors: vaeURL)
+            let dt = CFAbsoluteTimeGetCurrent() - vaeLoadStart
+            loadSeconds += dt
+            vae = loaded
+            onEvent?(.loaded(component: .vae, seconds: dt))
+            return loaded
+        }
+
+        let startStep = initImage.map { QISImg2Img.startStepIndex(steps: steps, strength: $0.strength) } ?? 0
+        let actualSteps = max(0, steps - startStep)
+
+        // Encode init image once across all seeds when img2img is active (strength > 0).
+        let cleanLatents: MLXArray?
+        if let initImage, startStep > 0 {
+            if shouldCancel?() == true { throw QISCancelled() }
+            let activeVAE = try ensureVAE()
+            let encoded = try QISImg2Img.encodeCleanLatents(
+                vae: activeVAE,
+                imageURL: initImage.imageURL,
+                width: width,
+                height: height
+            )
+            eval(encoded)
+            Memory.clearCache()
+            cleanLatents = encoded
+        } else {
+            cleanLatents = nil
+        }
+
         let sigmas = Krea2FlowScheduler.sigmas(steps: steps, width: width, height: height)
         eval(sigmas)
-        stepSeconds.reserveCapacity(steps * seeds.count)
+        stepSeconds.reserveCapacity(actualSteps * seeds.count)
 
         // 3. Denoise + decode per seed, invoking `onImage` as soon as each image is decoded.
         for (imageIndex, seed) in seeds.enumerated() {
@@ -260,11 +303,18 @@ public final class Krea2Pipeline {
             let denoiseStart = CFAbsoluteTimeGetCurrent()
             onEvent?(.stage(.denoise))
             var latents = Krea2FlowScheduler.createNoise(seed: seed, height: height, width: width)
+            if let cleanLatents {
+                latents = QISImg2Img.addNoiseByInterpolation(
+                    clean: cleanLatents,
+                    noise: latents,
+                    sigma: sigmas[startStep]
+                )
+            }
             eval(latents)
 
             let stepper = Krea2FlowScheduler.makeStepper(scheduler, sigmas: sigmas, seed: seed)
 
-            for i in 0 ..< steps {
+            for i in startStep ..< steps {
                 if shouldCancel?() == true { throw QISCancelled() }
                 let stepStart = CFAbsoluteTimeGetCurrent()
                 let ts = sigmas[i].reshaped(1)
@@ -274,33 +324,15 @@ public final class Krea2Pipeline {
                 eval(latents)
                 let stepDt = CFAbsoluteTimeGetCurrent() - stepStart
                 stepSeconds.append(stepDt)
-                onEvent?(.step(image: imageIndex, step: i + 1, steps: steps, seconds: stepDt))
-                onPreview?(imageIndex, i + 1, steps, denoised)
+                let stepNumber = i - startStep + 1
+                onEvent?(.step(image: imageIndex, step: stepNumber, steps: actualSteps, seconds: stepDt))
+                onPreview?(imageIndex, stepNumber, actualSteps, denoised)
                 progress?(imageIndex, i, latents)
             }
             let denoiseSeconds = CFAbsoluteTimeGetCurrent() - denoiseStart
 
             if shouldCancel?() == true { throw QISCancelled() }
-            let activeVAE: QwenImageVAE
-            if let existing = vae {
-                activeVAE = existing
-            } else {
-                onEvent?(.loading(component: .vae))
-                let vaeLoadStart = CFAbsoluteTimeGetCurrent()
-                let vaeURL: URL
-                switch source {
-                case .original(let paths):
-                    vaeURL = paths.vaeURL
-                case .converted(let model):
-                    vaeURL = try model.safetensorsURLs(for: .vae)[0]
-                }
-                let loaded = try QwenImageVAE(safetensors: vaeURL)
-                let dt = CFAbsoluteTimeGetCurrent() - vaeLoadStart
-                loadSeconds += dt
-                vae = loaded
-                activeVAE = loaded
-                onEvent?(.loaded(component: .vae, seconds: dt))
-            }
+            let activeVAE = try ensureVAE()
 
             if shouldCancel?() == true { throw QISCancelled() }
             Memory.clearCache()

@@ -31,7 +31,7 @@ SHEETS_DIR = REPO_ROOT / "build/agents/q1-sheets"
 WORK_DIR = REPO_ROOT / "build/agents/q1-work"
 RESULTS_JSON = REPO_ROOT / "build/agents/q1-results.json"
 
-MIN_FREE_GB = 20.0
+MIN_FREE_GB = 30.0
 
 PROMPTS = [
     ("p0", 42, "a red ceramic mug on a wooden table, studio lighting"),
@@ -47,14 +47,19 @@ EST_CONVERTED_GB = {
     ("qwen21", 8): 18.0, ("qwen21", 6): 14.0, ("qwen21", 4): 10.0,
     ("ideogram4", 8): 28.0, ("ideogram4", 6): 22.0, ("ideogram4", 4): 16.0,
     ("h3image", 8): 63.0, ("h3image", 6): 48.0, ("h3image", 4): 35.0,
+    ("anima", 8): 6.5, ("anima", 6): 5.5,
 }
 
 FAMILY_CFG = {
     "flux3": {"default_res": 1024, "steps": 16, "ref": "original", "keep_q8": False},
-    "krea2": {"default_res": 1024, "steps": 8, "ref": "original", "keep_q8": True},
-    "qwen21": {"default_res": 1024, "steps": 40, "ref": "original", "keep_q8": True},
+    # The app keeps its own Krea 2 / Qwen-Image 2.1 q8 under $QUANTUM_DEV_DATA/QIS/models: nothing to keep here.
+    "krea2": {"default_res": 1024, "steps": 8, "ref": "original", "keep_q8": False},
+    "qwen21": {"default_res": 1024, "steps": 40, "ref": "original", "keep_q8": False},
     "ideogram4": {"default_res": 1024, "steps": 20, "ref": "original", "keep_q8": False},
     "h3image": {"default_res": 2048, "steps": 6, "ref": "q8", "keep_q8": False},
+    # Aesthetic is the heavier variant (30 steps, real CFG); 4 bits is refused for Anima.
+    # Anima is capped at 1536 px per side: its "large" footprint run is 1536².
+    "anima": {"default_res": 1024, "max_res": 1536, "steps": 30, "ref": "original", "keep_q8": False},
 }
 
 
@@ -149,6 +154,8 @@ def bench_cmd(family: str, prompt: str, seed: int, res: int, out_png: Path, out_
         cmd += ["--preset", "V4_TURBO_12" if res == 2048 else "V4_DEFAULT_20"]
     elif family == "h3image":
         cmd += ["--min-area", "1024"]
+    elif family == "anima":
+        cmd += ["--variant", "aesthetic"]
     return cmd
 
 
@@ -226,8 +233,9 @@ def run_family(family: str, bits_list: list[int], skip_original: bool = False) -
 
         # Check if all runs for this precision are already recorded.
         needed_keys = [f"{family}/{prec}/{default_res}/{pid}" for pid, _, _ in PROMPTS]
-        if default_res != 2048:
-            needed_keys.append(f"{family}/{prec}/2048/p0")
+        big = cfg.get("max_res", 2048)
+        if default_res != big:
+            needed_keys.append(f"{family}/{prec}/{big}/p0")
         all_done = conv_key in results["conversions"] and all(k in results["runs"] for k in needed_keys)
         if all_done and (not (cfg["keep_q8"] and bits == 8) or (conv_dir / "qis-model.json").exists()):
             print(f"[skip-cached] {conv_key} completely measured", flush=True)
@@ -294,13 +302,13 @@ def run_family(family: str, bits_list: list[int], skip_original: bool = False) -
             save_results(results)
 
         # 2048x2048 footprint run (for families whose default is 1024^2)
-        if default_res != 2048:
+        if default_res != big:
             pid, seed, prompt = PROMPTS[0]
-            key = f"{family}/{prec}/2048/{pid}"
+            key = f"{family}/{prec}/{big}/{pid}"
             if key not in results["runs"]:
                 png_2048 = out_dir / f"{pid}_2048.png"
                 print(f"[run] {key} (swap={swap_used_mb():.0f}MB)", flush=True)
-                rc, out, err, wall_s, fp_gb = run_timed(bench_cmd(family, prompt, seed, 2048, png_2048, None, conv_dir))
+                rc, out, err, wall_s, fp_gb = run_timed(bench_cmd(family, prompt, seed, big, png_2048, None, conv_dir))
                 if rc != 0:
                     print(f"[ERROR] {key} rc={rc}\n{err}", file=sys.stderr, flush=True)
                     sys.exit(1)

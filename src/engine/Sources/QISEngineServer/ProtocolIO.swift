@@ -49,6 +49,7 @@ struct GenerateRequest {
     let variant: AnimaVariant?
     let minArea: Int
     let guidance: Float
+    let initImage: QISInitImage?
     let preview: Bool
 }
 
@@ -612,6 +613,46 @@ enum RequestValidator {
             }
         }
 
+        var initImage: QISInitImage? = nil
+        if let rawInit = obj["init"] {
+            guard family == .krea2 || family == .anima else {
+                throw RequestValidationError(
+                    id: id,
+                    code: .invalid,
+                    message: "'init' (image-to-image) is only supported for families 'krea2' and 'anima', not '\(family.rawValue)'"
+                )
+            }
+            guard let initObj = rawInit as? [String: Any] else {
+                throw RequestValidationError(
+                    id: id,
+                    code: .invalid,
+                    message: "'init' must be an object with 'image' and 'strength'"
+                )
+            }
+            guard let imagePath = initObj["image"] as? String, !imagePath.isEmpty, imagePath.hasPrefix("/") else {
+                throw RequestValidationError(
+                    id: id,
+                    code: .invalid,
+                    message: "init.image must be an absolute path string"
+                )
+            }
+            guard FileManager.default.fileExists(atPath: imagePath) else {
+                throw RequestValidationError(
+                    id: id,
+                    code: .invalid,
+                    message: "init.image file not found: \(imagePath)"
+                )
+            }
+            guard let strength = parseStrictDouble(initObj["strength"]), strength >= 0.0, strength <= 1.0 else {
+                throw RequestValidationError(
+                    id: id,
+                    code: .invalid,
+                    message: "init.strength must be a finite number in [0, 1]"
+                )
+            }
+            initImage = QISInitImage(imageURL: URL(fileURLWithPath: imagePath), strength: strength)
+        }
+
         var preview = false
         if let rawPreview = obj["preview"] {
             guard let num = rawPreview as? NSNumber, CFGetTypeID(num) == CFBooleanGetTypeID() else {
@@ -643,6 +684,7 @@ enum RequestValidator {
             variant: variant,
             minArea: minArea,
             guidance: guidance,
+            initImage: initImage,
             preview: preview
         )
     }

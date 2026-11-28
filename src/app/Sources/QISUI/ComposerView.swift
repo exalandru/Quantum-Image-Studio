@@ -8,6 +8,48 @@ struct ComposerView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.s2) {
+            if let initFile = app.composerInitImageFilename, model.capabilities.supportsImageToImage {
+                HStack(spacing: Theme.s2) {
+                    HStack(spacing: Theme.s1) {
+                        if let nsImg = ImageCache.thumbnail(for: initFile, paths: app.paths) {
+                            Image(nsImage: nsImg)
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: 22, height: 22)
+                                .clipShape(RoundedRectangle(cornerRadius: 4))
+                        } else {
+                            RoundedRectangle(cornerRadius: 4)
+                                .fill(Theme.bg)
+                                .frame(width: 22, height: 22)
+                        }
+                        Text("Refining")
+                            .font(Theme.fontSM(.medium))
+                            .foregroundStyle(Theme.text)
+                        Text(String(format: "strength %.2g", app.composerInitStrength))
+                            .font(Theme.mono)
+                            .foregroundStyle(Theme.muted)
+                        Button {
+                            app.clearComposerInitImage()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: Theme.iconSm - 2, weight: .medium))
+                                .foregroundStyle(Theme.muted)
+                                .frame(width: 20, height: 20)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Clear source image")
+                        .accessibilityIdentifier("composer.initChip.clear")
+                    }
+                    .padding(.leading, 5)
+                    .padding(.trailing, 6)
+                    .frame(height: Theme.controlH)
+                    .background(RoundedRectangle(cornerRadius: Theme.radius).fill(Theme.sunken))
+                    .overlay(RoundedRectangle(cornerRadius: Theme.radius).stroke(Theme.line, lineWidth: 1))
+                    .accessibilityIdentifier("composer.initChip")
+                    Spacer()
+                }
+            }
+
             // Prompt input
             // A growing TextField, not a TextEditor: NSTextView draws a legacy scroller track when the
             // system shows scroll bars always (mouse attached), and SwiftUI cannot hide it.

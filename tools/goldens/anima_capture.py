@@ -24,11 +24,15 @@ import exact_rope
 import mlx.core as mx
 import numpy as np
 from mflux.models.common.config.config import Config
+from mflux.models.common.latent_creator.latent_creator import LatentCreator
+from mflux.utils.image_util import ImageUtil
 from PIL import Image
 
 from qds.anima import config as anima_config
 from qds.anima.latent_creator import AnimaLatentCreator
 from qds.anima.model import Anima
+
+DEFAULT_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "img2img_512.png"
 
 DEFAULT_MAIN_PATH = (
     "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--circlestone-labs--Anima/"
@@ -345,10 +349,144 @@ def part_variant(
     }
 
 
+def part_img2img_variant(
+    variant: str,
+    model: Anima,
+    out: Path,
+    meta: dict,
+    *,
+    fixture_path: Path,
+    prompt: str,
+    negative_prompt: str | None,
+    steps: int,
+    guidance: float,
+) -> None:
+    print(f"[img2img: {variant}] fixture={fixture_path} steps={steps} guidance={guidance}")
+    assert fixture_path.is_file(), f"img2img fixture not found: {fixture_path}"
+
+    embeds, negative_embeds = model._encode_prompts(prompt, negative_prompt, guidance)
+    image = ImageUtil.to_array(
+        ImageUtil.scale_to_dimensions(
+            ImageUtil.load_image(fixture_path).convert("RGB"),
+            WIDTH,
+            HEIGHT,
+        )
+    )
+    clean_latents = model.vae.encode(image)
+    if clean_latents.ndim == 5:
+        clean_latents = mx.squeeze(clean_latents, axis=2)
+    pure_noise = AnimaLatentCreator.create_noise(SEED, HEIGHT, WIDTH)
+    mx.eval(embeds, clean_latents, pure_noise)
+    if negative_embeds is not None:
+        mx.eval(negative_embeds)
+
+    for strength, tag in ((0.4, "s04"), (0.7, "s07")):
+        name = f"img2img_{variant}_{WIDTH}x{HEIGHT}_{tag}"
+        print(f"  [{name}] strength={strength}")
+        cfg = Config(
+            model_config=model.model_config,
+            num_inference_steps=steps,
+            height=HEIGHT,
+            width=WIDTH,
+            guidance=guidance,
+            image_path=fixture_path,
+            image_strength=strength,
+            scheduler="flow_match_euler_discrete",
+        )
+        cfg.scheduler.set_mu(math.log(anima_config.SIGMA_SHIFT))
+        init_idx = cfg.init_time_step
+        sigma_init = cfg.scheduler.sigmas[init_idx]
+        init_latents = LatentCreator.add_noise_by_interpolation(
+            clean=clean_latents,
+            noise=pure_noise,
+            sigma=sigma_init,
+        )
+        prep_ref = model._prepare_latents(seed=SEED, config=cfg)
+        mx.eval(cfg.scheduler.sigmas, cfg.scheduler.timesteps, init_latents, prep_ref)
+        prep_diff = float(mx.max(mx.abs(init_latents.astype(mx.float32) - prep_ref.astype(mx.float32))).item())
+        assert prep_diff == 0.0, f"anima _prepare_latents mirror mismatch ({variant}, {strength}): {prep_diff}"
+
+        latents = init_latents
+        tensors: dict[str, mx.array | np.ndarray] = {
+            "sigmas": cfg.scheduler.sigmas,
+            "timesteps": cfg.scheduler.timesteps,
+            "init_time_step": np.array([init_idx], dtype=np.int32),
+            "clean_latents": clean_latents,
+            "pure_noise": pure_noise,
+            "init_latents": init_latents,
+        }
+
+        for t in range(init_idx, steps):
+            sigma = cfg.scheduler.sigmas[t]
+            noise = model._predict(latents, sigma, embeds)
+            if negative_embeds is not None:
+                uncond = model._predict(latents, sigma, negative_embeds)
+                noise = uncond + guidance * (noise - uncond)
+            latents = cfg.scheduler.step(noise=noise, timestep=t, latents=latents)
+            mx.eval(latents)
+            tensors[f"latents_{t}"] = latents
+
+        decoded = model.vae.decode(latents)
+        mx.eval(decoded)
+        tensors["decoded"] = decoded
+
+        gen = model.generate_image(
+            seed=SEED,
+            prompt=prompt,
+            num_inference_steps=steps,
+            height=HEIGHT,
+            width=WIDTH,
+            guidance=guidance,
+            negative_prompt=negative_prompt,
+            image_path=fixture_path,
+            image_strength=strength,
+        )
+        mirror_img = ImageUtil.to_image(
+            decoded_latents=decoded,
+            config=cfg,
+            seed=SEED,
+            prompt=prompt,
+            negative_prompt=negative_prompt,
+            quantization=model.bits,
+            image_path=cfg.image_path,
+            image_strength=cfg.image_strength,
+            generation_time=0.0,
+        ).image
+        gen_arr = np.array(gen.image)
+        mir_arr = np.array(mirror_img)
+        max_abs_u8 = int(np.max(np.abs(gen_arr.astype(np.int32) - mir_arr.astype(np.int32))))
+        assert max_abs_u8 == 0, f"img2img mirror mismatch for {name}: max_abs_u8={max_abs_u8}"
+        print(f"    init_time_step={init_idx} actual_steps={steps - init_idx} mirror max_abs_u8={max_abs_u8}")
+
+        save(out / f"{name}.safetensors", tensors)
+        gen.image.save(out / f"{name}.png")
+        meta[name] = {
+            "variant": variant,
+            "weight_file": model.weight_file,
+            "fixture": str(fixture_path),
+            "prompt": prompt,
+            "negative_prompt": negative_prompt,
+            "seed": SEED,
+            "width": WIDTH,
+            "height": HEIGHT,
+            "steps": steps,
+            "strength": strength,
+            "init_time_step": init_idx,
+            "actual_steps": steps - init_idx,
+            "sigma_init": float(sigma_init.item()),
+            "guidance": guidance,
+            "decoded_shape": list(decoded.shape),
+            "decoded_dtype": str(decoded.dtype),
+            "mirror_max_abs_u8": max_abs_u8,
+        }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--model-path", type=str, default=DEFAULT_MAIN_PATH)
+    parser.add_argument("--part", default="all", choices=["scheduler", "text", "e2e", "img2img", "all"])
+    parser.add_argument("--fixture", type=Path, default=DEFAULT_FIXTURE)
     args = parser.parse_args()
 
     args.out.mkdir(parents=True, exist_ok=True)
@@ -356,69 +494,104 @@ def main() -> None:
 
     import mflux
 
-    meta: dict = {
+    meta_path = args.out / "meta.json"
+    meta: dict = json.loads(meta_path.read_text()) if (args.part != "all" and meta_path.exists()) else {}
+    meta.update({
         "mlx_version": mx.__version__,
         "mflux_version": getattr(mflux, "__version__", "unknown"),
         "exact_rope": True,
         "model_path": args.model_path,
         "captured_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-    }
+    })
 
-    part_scheduler_and_noise(args.out, meta)
+    run_scheduler = args.part in ("all", "scheduler")
+    run_text = args.part in ("all", "text")
+    run_e2e = args.part in ("all", "e2e")
+    run_img2img = args.part in ("all", "img2img")
 
-    # 1. Turbo (10 steps, guidance 1.0) + text conditioning + transformer stages s0, s4
-    print("Loading Anima Turbo (bf16, quantize=None)...")
-    mx.reset_peak_memory()
-    turbo = Anima(
-        quantize=None,
-        model_path=args.model_path,
-        model_config=anima_config.anima_turbo_model_config(),
-        weight_file=anima_config.TURBO_WEIGHT_FILE,
-    )
-    meta["weights_dtype"] = str(turbo.transformer.patch_embed.proj.weight.dtype)
+    if run_scheduler:
+        part_scheduler_and_noise(args.out, meta)
 
-    part_text(turbo, args.out, meta)
-    part_variant(
-        "turbo",
-        turbo,
-        args.out,
-        meta,
-        prompt=PROMPTS["p_long"],
-        negative_prompt=None,
-        steps=10,
-        guidance=1.0,
-        capture_transformer_steps=[0, 4],
-    )
-    meta["turbo_peak_memory_gb"] = round(mx.get_peak_memory() / 1e9, 3)
-    del turbo
-    mx.clear_cache()
+    if run_text or run_e2e or run_img2img:
+        print("Loading Anima Turbo (bf16, quantize=None)...")
+        mx.reset_peak_memory()
+        turbo = Anima(
+            quantize=None,
+            model_path=args.model_path,
+            model_config=anima_config.anima_turbo_model_config(),
+            weight_file=anima_config.TURBO_WEIGHT_FILE,
+        )
+        meta["weights_dtype"] = str(turbo.transformer.patch_embed.proj.weight.dtype)
 
-    # 2. Aesthetic (30 steps, guidance 4.5, negative prompt) + transformer stage s0
-    print("Loading Anima Aesthetic (bf16, quantize=None)...")
-    mx.reset_peak_memory()
-    aesthetic = Anima(
-        quantize=None,
-        model_path=args.model_path,
-        model_config=anima_config.anima_model_config(),
-        weight_file=anima_config.AESTHETIC_WEIGHT_FILE,
-    )
-    part_variant(
-        "aesthetic",
-        aesthetic,
-        args.out,
-        meta,
-        prompt=PROMPTS["p_long"],
-        negative_prompt=PROMPTS["p_neg"],
-        steps=30,
-        guidance=4.5,
-        capture_transformer_steps=[0],
-    )
-    meta["aesthetic_peak_memory_gb"] = round(mx.get_peak_memory() / 1e9, 3)
-    del aesthetic
-    mx.clear_cache()
+        if run_text:
+            part_text(turbo, args.out, meta)
+        if run_e2e:
+            part_variant(
+                "turbo",
+                turbo,
+                args.out,
+                meta,
+                prompt=PROMPTS["p_long"],
+                negative_prompt=None,
+                steps=10,
+                guidance=1.0,
+                capture_transformer_steps=[0, 4],
+            )
+        if run_img2img:
+            part_img2img_variant(
+                "turbo",
+                turbo,
+                args.out,
+                meta,
+                fixture_path=args.fixture,
+                prompt=PROMPTS["p_long"],
+                negative_prompt=None,
+                steps=10,
+                guidance=1.0,
+            )
+        meta["turbo_peak_memory_gb"] = round(mx.get_peak_memory() / 1e9, 3)
+        del turbo
+        mx.clear_cache()
 
-    (args.out / "meta.json").write_text(json.dumps(meta, indent=2) + "\n")
-    print(f"Done. Wrote meta.json to {args.out / 'meta.json'}")
+    if run_e2e or run_img2img:
+        print("Loading Anima Aesthetic (bf16, quantize=None)...")
+        mx.reset_peak_memory()
+        aesthetic = Anima(
+            quantize=None,
+            model_path=args.model_path,
+            model_config=anima_config.anima_model_config(),
+            weight_file=anima_config.AESTHETIC_WEIGHT_FILE,
+        )
+        if run_e2e:
+            part_variant(
+                "aesthetic",
+                aesthetic,
+                args.out,
+                meta,
+                prompt=PROMPTS["p_long"],
+                negative_prompt=PROMPTS["p_neg"],
+                steps=30,
+                guidance=4.5,
+                capture_transformer_steps=[0],
+            )
+        if run_img2img:
+            part_img2img_variant(
+                "aesthetic",
+                aesthetic,
+                args.out,
+                meta,
+                fixture_path=args.fixture,
+                prompt=PROMPTS["p_long"],
+                negative_prompt=PROMPTS["p_neg"],
+                steps=30,
+                guidance=4.5,
+            )
+        meta["aesthetic_peak_memory_gb"] = round(mx.get_peak_memory() / 1e9, 3)
+        del aesthetic
+        mx.clear_cache()
+
+    meta_path.write_text(json.dumps(meta, indent=2) + "\n")
+    print(f"Done. Wrote meta.json to {meta_path}")
 
 
 if __name__ == "__main__":

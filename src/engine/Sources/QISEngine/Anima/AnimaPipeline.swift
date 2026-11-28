@@ -70,6 +70,7 @@ public final class AnimaPipeline {
         steps: Int? = nil,
         guidance: Float? = nil,
         seeds: [UInt64],
+        initImage: QISInitImage? = nil,
         progress: ((Int, Int, MLXArray) -> Void)? = nil,
         onPreview: ((_ imageIndex: Int, _ step: Int, _ steps: Int, _ unpackedX0: MLXArray) -> Void)? = nil,
         shouldCancel: (() -> Bool)? = nil,
@@ -177,8 +178,50 @@ public final class AnimaPipeline {
             onEvent?(.loaded(component: .transformer, seconds: dt))
         }
 
+        func ensureVAE() throws -> QwenImageVAE {
+            if let existing = vae {
+                return existing
+            }
+            onEvent?(.loading(component: .vae))
+            let vaeStart = CFAbsoluteTimeGetCurrent()
+            let vaeURL: URL
+            switch source {
+            case .original(let paths, _):
+                vaeURL = paths.vaeURL
+            case .converted(let model):
+                vaeURL = try model.safetensorsURLs(for: .vae)[0]
+            }
+            let loaded = try QwenImageVAE(safetensors: vaeURL)
+            let dt = CFAbsoluteTimeGetCurrent() - vaeStart
+            loadSeconds += dt
+            vae = loaded
+            onEvent?(.loaded(component: .vae, seconds: dt))
+            return loaded
+        }
+
+        let startStep = initImage.map { QISImg2Img.startStepIndex(steps: resolvedSteps, strength: $0.strength) } ?? 0
+        let actualSteps = max(0, resolvedSteps - startStep)
+
+        // Encode init image once across all seeds when img2img is active (strength > 0).
+        let cleanLatents: MLXArray?
+        if let initImage, startStep > 0 {
+            if shouldCancel?() == true { throw QISCancelled() }
+            let activeVAE = try ensureVAE()
+            let encoded = try QISImg2Img.encodeCleanLatents(
+                vae: activeVAE,
+                imageURL: initImage.imageURL,
+                width: width,
+                height: height
+            )
+            eval(encoded)
+            Memory.clearCache()
+            cleanLatents = encoded
+        } else {
+            cleanLatents = nil
+        }
+
         let scheduler = AnimaFlowMatchScheduler(numInferenceSteps: resolvedSteps)
-        stepSeconds.reserveCapacity(resolvedSteps * seeds.count)
+        stepSeconds.reserveCapacity(actualSteps * seeds.count)
 
         // 3. Denoise + decode per seed.
         for (imageIndex, seed) in seeds.enumerated() {
@@ -187,9 +230,16 @@ public final class AnimaPipeline {
             onEvent?(.stage(.denoise))
 
             var latents = AnimaLatentCreator.createNoise(seed: seed, height: height, width: width)
+            if let cleanLatents {
+                latents = QISImg2Img.addNoiseByInterpolation(
+                    clean: cleanLatents,
+                    noise: latents,
+                    sigma: scheduler.sigmas[startStep]
+                )
+            }
             eval(latents)
 
-            for i in 0 ..< resolvedSteps {
+            for i in startStep ..< resolvedSteps {
                 if shouldCancel?() == true { throw QISCancelled() }
                 let stepStart = CFAbsoluteTimeGetCurrent()
                 let sigma = scheduler.sigmas[i]
@@ -214,10 +264,11 @@ public final class AnimaPipeline {
 
                 let stepDt = CFAbsoluteTimeGetCurrent() - stepStart
                 stepSeconds.append(stepDt)
-                onEvent?(.step(image: imageIndex, step: i + 1, steps: resolvedSteps, seconds: stepDt))
+                let stepNumber = i - startStep + 1
+                onEvent?(.step(image: imageIndex, step: stepNumber, steps: actualSteps, seconds: stepDt))
                 if let onPreview {
                     let x0 = prevLatents - sigma * noise
-                    onPreview(imageIndex, i + 1, resolvedSteps, x0)
+                    onPreview(imageIndex, stepNumber, actualSteps, x0)
                 }
                 progress?(imageIndex, i, latents)
             }
@@ -227,26 +278,7 @@ public final class AnimaPipeline {
 
             // 4. Ensure QwenImageVAE is loaded and decode.
             if shouldCancel?() == true { throw QISCancelled() }
-            let activeVAE: QwenImageVAE
-            if let existing = vae {
-                activeVAE = existing
-            } else {
-                onEvent?(.loading(component: .vae))
-                let vaeStart = CFAbsoluteTimeGetCurrent()
-                let vaeURL: URL
-                switch source {
-                case .original(let paths, _):
-                    vaeURL = paths.vaeURL
-                case .converted(let model):
-                    vaeURL = try model.safetensorsURLs(for: .vae)[0]
-                }
-                let loaded = try QwenImageVAE(safetensors: vaeURL)
-                let dt = CFAbsoluteTimeGetCurrent() - vaeStart
-                loadSeconds += dt
-                vae = loaded
-                activeVAE = loaded
-                onEvent?(.loaded(component: .vae, seconds: dt))
-            }
+            let activeVAE = try ensureVAE()
 
             if shouldCancel?() == true { throw QISCancelled() }
             onEvent?(.stage(.decode))

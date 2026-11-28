@@ -75,6 +75,12 @@ enum QISVerifyCLI {
                 exit(2)
             }
             mode = .upscaleVerify(outDir: URL(fileURLWithPath: args[2], isDirectory: true))
+        } else if args[1] == "--refine-verify" {
+            guard args.count >= 3 else {
+                fputs("Usage: qis-verify --refine-verify <out-dir>\n", stderr)
+                exit(2)
+            }
+            mode = .refineVerify(outDir: URL(fileURLWithPath: args[2], isDirectory: true))
         } else {
             mode = .fullWorkspace(outDir: URL(fileURLWithPath: args[1], isDirectory: true))
         }
@@ -135,6 +141,7 @@ enum VerifyMode {
     case popoverAnima(outURL: URL)
     case livePreview(outDir: URL)
     case upscaleVerify(outDir: URL)
+    case refineVerify(outDir: URL)
     case fullWorkspace(outDir: URL)
 }
 
@@ -143,13 +150,24 @@ final class VerifyDelegate: NSObject, NSApplicationDelegate {
     let mode: VerifyMode
     var window: NSWindow?
     var model: AppModel?
+    var tempRoot: URL?
 
     init(mode: VerifyMode) {
         self.mode = mode
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let model = AppModel(paths: Paths.standard())
+        let modelPaths: Paths
+        if case .refineVerify = mode {
+            let tmp = FileManager.default.temporaryDirectory
+                .appendingPathComponent("qis-r1-verify-\(UUID().uuidString)", isDirectory: true)
+            tempRoot = tmp
+            modelPaths = Paths(root: tmp)
+            try? modelPaths.ensureDirectories()
+        } else {
+            modelPaths = Paths.standard()
+        }
+        let model = AppModel(paths: modelPaths)
         self.model = model
 
         let rootView = MainView(app: model)
@@ -181,6 +199,8 @@ final class VerifyDelegate: NSObject, NSApplicationDelegate {
                 await runLivePreviewCapture(app: model, win: win, outDir: outDir)
             case .upscaleVerify(let outDir):
                 await runUpscaleVerifyCapture(app: model, win: win, outDir: outDir)
+            case .refineVerify(let outDir):
+                await runRefineVerifyCapture(app: model, win: win, outDir: outDir)
             case .fullWorkspace(let outDir):
                 await runFullWorkspaceCapture(app: model, win: win, outputDir: outDir)
             }
@@ -482,6 +502,109 @@ final class VerifyDelegate: NSObject, NSApplicationDelegate {
         }
 
         for (k, rect) in ControlFrameRegistry.shared.frames.sorted(by: { $0.key < $1.key }) where k.hasPrefix("upscale.") {
+            fputs(String(format: "[qis-verify] FRAME %@: w=%.1f h=%.1f\n", k, rect.width, rect.height), stderr)
+        }
+
+        app.shutdownOnQuit()
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        NSApp.terminate(nil)
+    }
+
+    private func runRefineVerifyCapture(app: AppModel, win: NSWindow, outDir: URL) async {
+        defer {
+            if let tmp = tempRoot {
+                try? FileManager.default.removeItem(at: tmp)
+            }
+        }
+        try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+        setWindowSize(win, width: 1440, height: 900)
+        try? await Task.sleep(nanoseconds: 350_000_000)
+
+        let repoRoot = URL(fileURLWithPath: "$QUANTUM_DEV_DATA/Projects/Quantum-Diffusion-Server")
+        let srcCandidate = repoRoot.appendingPathComponent("build/agents/s3-bench-1024x1024.png")
+        let refCandidate = repoRoot.appendingPathComponent("tools/goldens/fixtures/img2img_512.png")
+
+        if let proj = try? app.store.createProject(title: "Coastal Highway") {
+            let srcFilename = "r1-src.png"
+            let refFilename = "r1-refined.png"
+            if FileManager.default.fileExists(atPath: srcCandidate.path) {
+                try? FileManager.default.copyItem(at: srcCandidate, to: app.paths.imageURL(srcFilename))
+                _ = try? ThumbnailGenerator.generate(from: app.paths.imageURL(srcFilename), to: app.paths.thumbnailURL(srcFilename))
+            }
+            let refinedSrc = FileManager.default.fileExists(atPath: refCandidate.path) ? refCandidate : srcCandidate
+            if FileManager.default.fileExists(atPath: refinedSrc.path) {
+                try? FileManager.default.copyItem(at: refinedSrc, to: app.paths.imageURL(refFilename))
+                _ = try? ThumbnailGenerator.generate(from: app.paths.imageURL(refFilename), to: app.paths.thumbnailURL(refFilename))
+            }
+
+            if let srcGen = try? app.store.appendGeneration(
+                projectID: proj.id,
+                prompt: "2D vector illustration, 80s synthwave \"night drive\" poster, rear view of a convertible on an empty coastal highway, neon sun, palm silhouettes",
+                modelID: "krea-2-turbo",
+                n: 1,
+                width: 1024,
+                height: 1024,
+                steps: 8,
+                params: GenerationParams(sampler: "er_sde"),
+                seeds: [42],
+                createdAt: Date().timeIntervalSince1970 - 60
+            ) {
+                _ = try? app.store.transitionGeneration(id: srcGen.id, to: .running)
+                _ = try? app.store.addImage(generationID: srcGen.id, position: 0, filename: srcFilename, seed: 42, width: 1024, height: 1024)
+                _ = try? app.store.transitionGeneration(id: srcGen.id, to: .completed)
+
+                if let refGen = try? app.store.appendGeneration(
+                    projectID: proj.id,
+                    prompt: srcGen.prompt,
+                    modelID: "krea-2-turbo",
+                    kind: "img2img",
+                    n: 1,
+                    width: 1024,
+                    height: 1024,
+                    steps: 8,
+                    params: GenerationParams(
+                        sampler: "er_sde",
+                        imageStrength: Catalogue.defaultRefineStrength,
+                        sourceGenerationID: srcGen.id,
+                        sourceImageFilename: srcFilename
+                    ),
+                    seeds: [9012],
+                    contextImage: srcFilename,
+                    createdAt: Date().timeIntervalSince1970 - 10
+                ) {
+                    _ = try? app.store.transitionGeneration(id: refGen.id, to: .running)
+                    _ = try? app.store.addImage(generationID: refGen.id, position: 0, filename: refFilename, seed: 9012, width: 1024, height: 1024)
+                    _ = try? app.store.transitionGeneration(id: refGen.id, to: .completed)
+                }
+            }
+
+            app.selectProject(proj.id)
+            app.toast = nil
+
+            // 1. Gallery with forced hover actions showing Refine
+            app.setWorkspaceTab(.gallery)
+            app.forceHoverTileFilename = srcFilename
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            capture(win: win, to: outDir.appendingPathComponent("r1-hover-refine.png"))
+            fputs("[qis-verify] captured r1-hover-refine.png\n", stderr)
+
+            // 2. Prompts feed showing refined entry with its "Refined from" thumbnail chip
+            app.forceHoverTileFilename = nil
+            app.setWorkspaceTab(.prompts)
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            capture(win: win, to: outDir.appendingPathComponent("r1-refined-entry.png"))
+            fputs("[qis-verify] captured r1-refined-entry.png\n", stderr)
+
+            // 3. Light Table on refined image showing Refined from chip + Refine action
+            app.openLightTable(filename: refFilename)
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            capture(win: win, to: outDir.appendingPathComponent("r1-lt-refine.png"))
+            fputs("[qis-verify] captured r1-lt-refine.png\n", stderr)
+        }
+
+        for (k, rect) in ControlFrameRegistry.shared.frames.sorted(by: { $0.key < $1.key })
+            where k.contains("refine") || k.contains("Refined")
+        {
             fputs(String(format: "[qis-verify] FRAME %@: w=%.1f h=%.1f\n", k, rect.width, rect.height), stderr)
         }
 

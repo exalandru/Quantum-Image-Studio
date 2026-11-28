@@ -383,6 +383,36 @@ struct LightTableWorkspaceView: View {
                         if let badge = app.upscaleBadgeText(for: generation) {
                             kvRow("Upscale") { Tag(text: badge, style: .live) }
                         }
+                        if let sourceFile = generation.refineSourceFilename {
+                            kvRow("Refined from") {
+                                Button {
+                                    app.revealRefinedSource(filename: sourceFile)
+                                } label: {
+                                    HStack(spacing: Theme.s1) {
+                                        if let nsImg = ImageCache.thumbnail(for: sourceFile, paths: app.paths) {
+                                            Image(nsImage: nsImg)
+                                                .resizable()
+                                                .scaledToFill()
+                                                .frame(width: 18, height: 18)
+                                                .clipShape(RoundedRectangle(cornerRadius: 4))
+                                        }
+                                        Text("View source")
+                                            .font(Theme.fontXS(.medium))
+                                            .foregroundStyle(Theme.text)
+                                    }
+                                    .padding(.leading, 4)
+                                    .padding(.trailing, 8)
+                                    .frame(height: Theme.controlSm)
+                                    .background(RoundedRectangle(cornerRadius: Theme.radius).fill(Theme.sunken))
+                                    .overlay(RoundedRectangle(cornerRadius: Theme.radius).stroke(Theme.line, lineWidth: 1))
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("lt.refinedFromChip")
+                            }
+                            if let strength = generation.params.imageStrength {
+                                kvMonoRow("Strength", String(format: "%.2g", strength))
+                            }
+                        }
                         kvMonoRow("Size", "\(w)×\(h)")
 
                         // Steps (omit if 0, e.g. upscale)
@@ -434,6 +464,16 @@ struct LightTableWorkspaceView: View {
                                 title: "Reuse settings"
                             ) {
                                 app.reuseSettings(from: app.sourceGeneration(for: item))
+                            }
+
+                            if app.canRefine(item) {
+                                actionButton(
+                                    id: "lt.action.refine",
+                                    symbol: "sparkles",
+                                    title: "Refine"
+                                ) {
+                                    app.refine(item: item)
+                                }
                             }
 
                             actionButton(

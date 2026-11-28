@@ -261,6 +261,7 @@ final class EngineRunner {
                     steps: req.steps,
                     seeds: seeds,
                     scheduler: req.sampler,
+                    initImage: req.initImage,
                     onPreview: onPreview,
                     shouldCancel: shouldCancel,
                     onEvent: onEvent
@@ -354,6 +355,7 @@ final class EngineRunner {
                     steps: req.steps,
                     guidance: req.guidance,
                     seeds: seeds,
+                    initImage: req.initImage,
                     onPreview: onPreview,
                     shouldCancel: shouldCancel,
                     onEvent: onEvent
