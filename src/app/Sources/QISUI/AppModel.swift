@@ -112,7 +112,15 @@ public final class AppModel {
     public var engineState: EngineUIState = .stopped
     public var loadedModelID: String?
     var weightsByModelID: [String: ResolvedWeights] = [:]
+    public var sourceCachePresentByModelID: [String: Bool] = [:]
     public var upscalerInstalledByID: [String: Bool] = [:]
+    public var upscalerInstalledBytesByID: [String: Int64] = [:]
+    public var upscalerInstallProgressByID: [String: Double] = [:]
+    public var upscalerInstallErrorByID: [String: String] = [:]
+    private var upscalerInstallTasks: [String: Task<Void, Never>] = [:]
+    private var upscalerDownloaders: [String: any WeightsDownloading] = [:]
+    public var upscalerDownloaderFactory: () -> any WeightsDownloading = { WeightsDownloader() }
+    public var upscalerPendingRemove: (entry: UpscalerEntry, bytes: Int64)?
     public var rewriterInstalled: Bool = false
     public var rewriterInstalledBytes: Int64 = 0
     var freeDiskGB: Int = 0
@@ -124,6 +132,7 @@ public final class AppModel {
     public var installError: String?
     private var installTask: Task<Void, Never>?
     var modelPendingRemove: (model: ModelEntry, bits: Int, bytes: Int64)?
+    public var originalWeightsPendingDelete: (model: ModelEntry, plan: OriginalWeightsPlan)?
 
     // Rewriter component install & removal state
     public enum RewriterPendingAction: Equatable {
@@ -155,6 +164,7 @@ public final class AppModel {
     public var composerReferenceFilenames: [String] = []
     public var forceHoverTileFilename: String? = nil
     public var forceExpandEnhancedPromptGroupID: String? = nil
+    public var forceOpenRowMenuModelID: String? = nil
     var promptError: Bool = false
     var generateErrorLabel: String?
     public var selectedModelID: String = "krea-2-turbo"
@@ -351,6 +361,14 @@ public final class AppModel {
         installer.cancel()
         rewriterInstallTask?.cancel()
         rewriterInstaller.cancel()
+        for task in upscalerInstallTasks.values {
+            task.cancel()
+        }
+        upscalerInstallTasks.removeAll()
+        for dl in upscalerDownloaders.values {
+            dl.cancel()
+        }
+        upscalerDownloaders.removeAll()
         downloader.cancel()
         engine.stop(reason: .requested)
     }
@@ -376,17 +394,24 @@ public final class AppModel {
         queuePaused = queue.isPaused
     }
 
-    func refreshWeightsAndDisk() {
+    public func refreshWeightsAndDisk() {
         var map: [String: ResolvedWeights] = [:]
+        var cacheMap: [String: Bool] = [:]
         for model in Catalogue.models where model.status != .retired {
             map[model.id] = WeightsResolver.resolve(model: model, settings: settings)
+            cacheMap[model.id] = SourceCacheCleaner.hasOriginalWeights(for: model, settings: settings)
         }
         weightsByModelID = map
+        sourceCachePresentByModelID = cacheMap
         var upMap: [String: Bool] = [:]
+        var upBytesMap: [String: Int64] = [:]
         for upscaler in Upscalers.all {
-            upMap[upscaler.id] = Upscalers.isInstalled(upscaler, in: settings.modelsDirectoryURL)
+            let installed = Upscalers.isInstalled(upscaler, in: settings.modelsDirectoryURL)
+            upMap[upscaler.id] = installed
+            upBytesMap[upscaler.id] = installed ? Upscalers.installedSizeBytes(upscaler, in: settings.modelsDirectoryURL) : 0
         }
         upscalerInstalledByID = upMap
+        upscalerInstalledBytesByID = upBytesMap
         rewriterInstalled = Rewriter.isInstalled(in: settings.modelsDirectoryURL)
         rewriterInstalledBytes = rewriterInstalled ? Rewriter.installedSizeBytes(in: settings.modelsDirectoryURL) : 0
         freeDiskGB = Int(SystemHardware.freeDiskBytes(at: settings.modelsDirectoryURL) / 1_000_000_000)
@@ -1916,6 +1941,160 @@ public final class AppModel {
             } catch {
                 showToast("Could not remove \(item.model.label): \(error.localizedDescription)", duration: 4.0)
             }
+        }
+    }
+
+    // MARK: - Delete Original Weights (Source Cache)
+
+    public func canDeleteOriginalWeights(for model: ModelEntry) -> Bool {
+        let isInstalled = weightsByModelID[model.id]?.isInstalled == true
+        let hasCache = sourceCachePresentByModelID[model.id] == true
+        return SourceCacheCleaner.canShowDeleteMenuItem(isInstalled: isInstalled, hasSourceCacheRepos: hasCache)
+    }
+
+    public func confirmDeleteOriginalWeights(_ model: ModelEntry) {
+        showModelMenu = false
+        guard let cacheURL = settings.sourceCacheDirectoryURL else {
+            showToast("No source cache directory configured", duration: 3.0)
+            return
+        }
+        do {
+            let plan = try SourceCacheCleaner.planDeletion(for: model, in: cacheURL)
+            guard plan.hasReposToDelete else {
+                refreshWeightsAndDisk()
+                return
+            }
+            originalWeightsPendingDelete = (model: model, plan: plan)
+        } catch {
+            showToast(error.localizedDescription, duration: 4.5)
+        }
+    }
+
+    public func performDeleteOriginalWeights(_ item: (model: ModelEntry, plan: OriginalWeightsPlan)) {
+        originalWeightsPendingDelete = nil
+        guard let cacheURL = settings.sourceCacheDirectoryURL else { return }
+        do {
+            let result = try SourceCacheCleaner.deleteOriginalWeights(for: item.model, in: cacheURL)
+            refreshWeightsAndDisk()
+            let freedText = Self.formatByteSize(result.freedBytes)
+            showToast("Deleted original weights for \(item.model.label) · \(freedText) freed", duration: 3.5)
+        } catch {
+            refreshWeightsAndDisk()
+            showToast("Could not delete original weights: \(error.localizedDescription)", duration: 4.5)
+        }
+    }
+
+    public static func formatByteSize(_ bytes: Int64) -> String {
+        if bytes >= 1_000_000_000 {
+            return InstallModelSheet.formatGB(bytes)
+        }
+        if bytes >= 1_000_000 {
+            return Upscalers.formatMB(bytes)
+        }
+        if bytes >= 1_000 {
+            return "\(Int((Double(bytes) / 1_000.0).rounded())) KB"
+        }
+        return "\(bytes) B"
+    }
+
+    public static func formatRepoList(_ repoIDs: [String]) -> String {
+        switch repoIDs.count {
+        case 0: return ""
+        case 1: return repoIDs[0]
+        case 2: return "\(repoIDs[0]) and \(repoIDs[1])"
+        default: return repoIDs.dropLast().joined(separator: ", ") + ", and " + repoIDs.last!
+        }
+    }
+
+    // MARK: - Upscaler Management (Settings)
+
+    public func upscalerSettingsState(for entry: UpscalerEntry) -> UpscalerSettingsState {
+        let installed = upscalerInstalledByID[entry.id] ?? false
+        let bytes = upscalerInstalledBytesByID[entry.id] ?? 0
+        let rawProgress = upscalerInstallProgressByID[entry.id]
+        let isInstalling = rawProgress != nil
+        let fraction: Double? = rawProgress.flatMap { $0 >= 0 ? $0 : nil }
+        return UpscalerSettingsState(
+            entry: entry,
+            isInstalled: installed,
+            installedBytes: bytes,
+            isInstalling: isInstalling,
+            progressFraction: fraction
+        )
+    }
+
+    public func startUpscalerInstall(_ entry: UpscalerEntry) {
+        guard upscalerInstallTasks[entry.id] == nil else { return }
+        upscalerInstallErrorByID.removeValue(forKey: entry.id)
+        upscalerInstallProgressByID[entry.id] = -1.0
+
+        let currentSettings = settings
+        let dl = upscalerDownloaderFactory()
+        upscalerDownloaders[entry.id] = dl
+
+        upscalerInstallTasks[entry.id] = Task { [weak self] in
+            guard let self else { return }
+            do {
+                _ = try await Upscalers.ensureInstalled(entry, settings: currentSettings, downloader: dl) { prog in
+                    let total = prog.totalBytes ?? entry.sizeBytes
+                    let frac: Double = total > 0
+                        ? min(1.0, max(0.0, Double(prog.bytesDownloaded) / Double(total)))
+                        : -1.0
+                    Task { @MainActor in
+                        if self.upscalerInstallProgressByID[entry.id] != nil {
+                            self.upscalerInstallProgressByID[entry.id] = frac
+                        }
+                    }
+                }
+                self.upscalerInstallProgressByID.removeValue(forKey: entry.id)
+                self.upscalerInstallTasks.removeValue(forKey: entry.id)
+                self.upscalerDownloaders.removeValue(forKey: entry.id)
+                self.refreshWeightsAndDisk()
+                self.showToast("\(entry.label) upscaler installed", duration: 3.0)
+            } catch WeightsDownloadError.cancelled {
+                self.upscalerInstallProgressByID.removeValue(forKey: entry.id)
+                self.upscalerInstallTasks.removeValue(forKey: entry.id)
+                self.upscalerDownloaders.removeValue(forKey: entry.id)
+                self.refreshWeightsAndDisk()
+                self.showToast("\(entry.label) upscaler download cancelled")
+            } catch is CancellationError {
+                self.upscalerInstallProgressByID.removeValue(forKey: entry.id)
+                self.upscalerInstallTasks.removeValue(forKey: entry.id)
+                self.upscalerDownloaders.removeValue(forKey: entry.id)
+                self.refreshWeightsAndDisk()
+            } catch {
+                self.upscalerInstallProgressByID.removeValue(forKey: entry.id)
+                self.upscalerInstallTasks.removeValue(forKey: entry.id)
+                self.upscalerDownloaders.removeValue(forKey: entry.id)
+                self.upscalerInstallErrorByID[entry.id] = error.localizedDescription
+                self.refreshWeightsAndDisk()
+                self.showToast("Could not install \(entry.label) upscaler: \(error.localizedDescription)", duration: 4.0)
+            }
+        }
+    }
+
+    public func cancelUpscalerInstall(_ entry: UpscalerEntry) {
+        upscalerDownloaders[entry.id]?.cancel()
+        upscalerInstallTasks[entry.id]?.cancel()
+    }
+
+    public func confirmRemoveUpscaler(_ entry: UpscalerEntry) {
+        refreshWeightsAndDisk()
+        guard upscalerInstalledByID[entry.id] == true else { return }
+        let bytes = upscalerInstalledBytesByID[entry.id] ?? entry.sizeBytes
+        upscalerPendingRemove = (entry: entry, bytes: bytes)
+    }
+
+    public func performRemoveUpscaler(_ item: (entry: UpscalerEntry, bytes: Int64)) {
+        upscalerPendingRemove = nil
+        do {
+            let freed = try Upscalers.remove(item.entry, in: settings.modelsDirectoryURL)
+            refreshWeightsAndDisk()
+            let mb = Upscalers.formatMB(freed > 0 ? freed : item.bytes)
+            showToast("Removed \(item.entry.label) upscaler · \(mb) freed", duration: 3.0)
+        } catch {
+            refreshWeightsAndDisk()
+            showToast("Could not remove \(item.entry.label) upscaler: \(error.localizedDescription)", duration: 4.0)
         }
     }
 

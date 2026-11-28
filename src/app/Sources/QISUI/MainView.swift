@@ -261,6 +261,25 @@ public struct MainView: View {
             Text("Remove \(item.model.label) (\(item.bits) bits)? This will free \(freed) on disk. You can install it again later.")
         }
         .alert(
+            "Delete original weights?",
+            isPresented: Binding(
+                get: { app.originalWeightsPendingDelete != nil },
+                set: { if !$0 { app.originalWeightsPendingDelete = nil } }
+            ),
+            presenting: app.originalWeightsPendingDelete
+        ) { item in
+            Button("Delete", role: .destructive) {
+                app.performDeleteOriginalWeights(item)
+            }
+            Button("Cancel", role: .cancel) {
+                app.originalWeightsPendingDelete = nil
+            }
+        } message: { item in
+            let repos = AppModel.formatRepoList(item.plan.presentRepoIDs)
+            let freed = AppModel.formatByteSize(item.plan.freedBytes)
+            Text("Delete \(repos) from the source cache? This will free \(freed) on disk. QIS keeps working; changing precision will download the model again.")
+        }
+        .alert(
             "Remove Prompt Rewriter?",
             isPresented: $app.confirmRemoveRewriterAlert
         ) {

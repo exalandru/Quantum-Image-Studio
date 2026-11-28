@@ -98,6 +98,53 @@ public struct SettingsView: View {
                 }
             }
 
+            Section("Upscalers") {
+                ForEach(Upscalers.all) { entry in
+                    let state = app.upscalerSettingsState(for: entry)
+                    HStack(alignment: .center, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(entry.label) · \(entry.displayName)")
+                            Text(state.statusSummary)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                            if state.isInstalling {
+                                Group {
+                                    if let frac = state.progressFraction {
+                                        ProgressView(value: frac)
+                                    } else {
+                                        ProgressView()
+                                    }
+                                }
+                                .progressViewStyle(.linear)
+                                .frame(maxWidth: 220)
+                                .padding(.top, 2)
+                            }
+                            if let err = app.upscalerInstallErrorByID[entry.id] {
+                                Text(err)
+                                    .font(.footnote)
+                                    .foregroundStyle(.red)
+                            }
+                        }
+                        Spacer()
+                        if state.isInstalling {
+                            Button("Cancel") {
+                                app.cancelUpscalerInstall(entry)
+                            }
+                        } else if state.isInstalled {
+                            Button("Remove", role: .destructive) {
+                                app.confirmRemoveUpscaler(entry)
+                            }
+                        } else {
+                            Button("Install") {
+                                app.startUpscalerInstall(entry)
+                            }
+                        }
+                    }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("settings.upscaler.\(entry.id)")
+                }
+            }
+
             Section("Import") {
                 HStack {
                     Button("Import from Quantum Diffusion Server…") {
@@ -118,12 +165,30 @@ public struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 520, height: 400)
+        .frame(width: 520, height: 640)
         .onAppear {
             app.refreshWeightsAndDisk()
         }
         .onDisappear {
             app.saveSettings()
+        }
+        .alert(
+            "Remove upscaler?",
+            isPresented: Binding(
+                get: { app.upscalerPendingRemove != nil },
+                set: { if !$0 { app.upscalerPendingRemove = nil } }
+            ),
+            presenting: app.upscalerPendingRemove
+        ) { item in
+            Button("Remove", role: .destructive) {
+                app.performRemoveUpscaler(item)
+            }
+            Button("Cancel", role: .cancel) {
+                app.upscalerPendingRemove = nil
+            }
+        } message: { item in
+            let freed = Upscalers.formatMB(item.bytes)
+            Text("Remove \(item.entry.label) (\(item.entry.displayName))? This will free \(freed) on disk. Upscaling with \(item.entry.label) will download it again on first use.")
         }
     }
 

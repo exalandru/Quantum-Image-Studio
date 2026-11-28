@@ -25,6 +25,7 @@ public struct UpscalerEntry: Codable, Equatable, Hashable, Sendable, Identifiabl
     public var sizeMB: Int
     public var supportedScales: [Int]
     public var nativeScale: Int
+    public var licenceName: String
 
     public init(
         upscalerID: UpscalerID,
@@ -38,7 +39,8 @@ public struct UpscalerEntry: Codable, Equatable, Hashable, Sendable, Identifiabl
         sizeBytes: Int64,
         sizeMB: Int,
         supportedScales: [Int] = [2, 4],
-        nativeScale: Int = 4
+        nativeScale: Int = 4,
+        licenceName: String = "BSD-3"
     ) {
         self.upscalerID = upscalerID
         self.qdsKey = qdsKey
@@ -52,6 +54,44 @@ public struct UpscalerEntry: Codable, Equatable, Hashable, Sendable, Identifiabl
         self.sizeMB = sizeMB
         self.supportedScales = supportedScales
         self.nativeScale = nativeScale
+        self.licenceName = licenceName
+    }
+}
+
+/// Presentation state for one upscaler row in Settings.
+public struct UpscalerSettingsState: Equatable, Sendable {
+    public var entry: UpscalerEntry
+    public var isInstalled: Bool
+    public var installedBytes: Int64
+    public var isInstalling: Bool
+    public var progressFraction: Double?
+
+    public init(
+        entry: UpscalerEntry,
+        isInstalled: Bool,
+        installedBytes: Int64,
+        isInstalling: Bool = false,
+        progressFraction: Double? = nil
+    ) {
+        self.entry = entry
+        self.isInstalled = isInstalled
+        self.installedBytes = installedBytes
+        self.isInstalling = isInstalling
+        self.progressFraction = progressFraction
+    }
+
+    public var statusSummary: String {
+        if isInstalling {
+            if let frac = progressFraction, frac > 0, frac < 1 {
+                return "Installing… \(Int((frac * 100).rounded()))%"
+            }
+            return "Installing…"
+        }
+        if isInstalled {
+            let sizeBytes = installedBytes > 0 ? installedBytes : entry.sizeBytes
+            return "\(Upscalers.formatMB(sizeBytes)) on disk · \(entry.licenceName)"
+        }
+        return "Not installed · \(entry.sizeMB) MB download · \(entry.licenceName)"
     }
 }
 
@@ -194,6 +234,48 @@ public enum Upscalers {
         let attrs = try? fm.attributesOfItem(atPath: fileURL.path)
         let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
         return size > 0
+    }
+
+    /// Total bytes on disk occupied by the installed upscaler directory (0 if not installed).
+    public static func installedSizeBytes(_ entry: UpscalerEntry, in modelsDirectory: URL) -> Int64 {
+        guard isInstalled(entry, in: modelsDirectory) else { return 0 }
+        return WeightsResolver.directorySizeBytes(at: weightsDirectory(for: entry, in: modelsDirectory))
+    }
+
+    /// Removes `<modelsDirectory>/upscalers/<id>/` and returns bytes freed (0 if not present).
+    @discardableResult
+    public static func remove(_ entry: UpscalerEntry, in modelsDirectory: URL) throws -> Int64 {
+        let dir = weightsDirectory(for: entry, in: modelsDirectory)
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: dir.path) else { return 0 }
+        let freed = WeightsResolver.directorySizeBytes(at: dir)
+        try fm.removeItem(at: dir)
+        return freed
+    }
+
+    /// Formats a byte count in decimal MB (e.g. `8_953_050` -> `"9 MB"`, `33_461_689` -> `"34 MB"`).
+    public static func formatMB(_ bytes: Int64) -> String {
+        guard bytes > 0 else { return "0 MB" }
+        let mb = max(1, Int(ceil(Double(bytes) / 1_000_000.0)))
+        return "\(mb) MB"
+    }
+
+    /// Evaluates the Settings presentation state for one upscaler entry.
+    public static func settingsState(
+        for entry: UpscalerEntry,
+        in modelsDirectory: URL,
+        isInstalling: Bool = false,
+        progressFraction: Double? = nil
+    ) -> UpscalerSettingsState {
+        let installed = isInstalled(entry, in: modelsDirectory)
+        let bytes = installed ? installedSizeBytes(entry, in: modelsDirectory) : 0
+        return UpscalerSettingsState(
+            entry: entry,
+            isInstalled: installed,
+            installedBytes: bytes,
+            isInstalling: isInstalling,
+            progressFraction: progressFraction
+        )
     }
 
     /// Looks up the upscaler's `model.safetensors` inside a read-only HF cache directory (resolving symlinks).

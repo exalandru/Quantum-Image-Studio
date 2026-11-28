@@ -109,6 +109,12 @@ enum QISVerifyCLI {
                 exit(2)
             }
             mode = .enhanceVerify(outDir: URL(fileURLWithPath: args[2], isDirectory: true))
+        } else if args[1] == "--u2-verify" {
+            guard args.count >= 3 else {
+                fputs("Usage: qis-verify --u2-verify <out-dir>\n", stderr)
+                exit(2)
+            }
+            mode = .u2Verify(outDir: URL(fileURLWithPath: args[2], isDirectory: true))
         } else {
             mode = .fullWorkspace(outDir: URL(fileURLWithPath: args[1], isDirectory: true))
         }
@@ -189,6 +195,7 @@ enum VerifyMode {
     case refineVerify(outDir: URL)
     case editVerify(outDir: URL)
     case enhanceVerify(outDir: URL)
+    case u2Verify(outDir: URL)
     case fullWorkspace(outDir: URL)
 }
 
@@ -206,7 +213,7 @@ final class VerifyDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         let modelPaths: Paths
         switch mode {
-        case .refineVerify, .editVerify, .enhanceVerify:
+        case .refineVerify, .editVerify, .enhanceVerify, .u2Verify:
             let tmp = FileManager.default.temporaryDirectory
                 .appendingPathComponent("qis-verify-\(UUID().uuidString)", isDirectory: true)
             tempRoot = tmp
@@ -218,6 +225,11 @@ final class VerifyDelegate: NSObject, NSApplicationDelegate {
                     try? FileManager.default.copyItem(at: stdSettings, to: modelPaths.settingsURL)
                 }
             } else if case .enhanceVerify = mode {
+                let stdSettings = Paths.standard().settingsURL
+                if FileManager.default.fileExists(atPath: stdSettings.path) {
+                    try? FileManager.default.copyItem(at: stdSettings, to: modelPaths.settingsURL)
+                }
+            } else if case .u2Verify = mode {
                 let stdSettings = Paths.standard().settingsURL
                 if FileManager.default.fileExists(atPath: stdSettings.path) {
                     try? FileManager.default.copyItem(at: stdSettings, to: modelPaths.settingsURL)
@@ -264,6 +276,8 @@ final class VerifyDelegate: NSObject, NSApplicationDelegate {
                 await runEditVerifyCapture(app: model, win: win, outDir: outDir)
             case .enhanceVerify(let outDir):
                 await runEnhanceVerifyCapture(app: model, win: win, outDir: outDir)
+            case .u2Verify(let outDir):
+                await runU2VerifyCapture(app: model, win: win, outDir: outDir)
             case .fullWorkspace(let outDir):
                 await runFullWorkspaceCapture(app: model, win: win, outputDir: outDir)
             }
@@ -847,6 +861,68 @@ final class VerifyDelegate: NSObject, NSApplicationDelegate {
         NSApp.terminate(nil)
     }
 
+    private func runU2VerifyCapture(app: AppModel, win: NSWindow, outDir: URL) async {
+        defer {
+            if let tmp = tempRoot {
+                try? FileManager.default.removeItem(at: tmp)
+            }
+        }
+        try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+        setWindowSize(win, width: 1440, height: 900)
+        try? await Task.sleep(nanoseconds: 350_000_000)
+        app.toast = nil
+
+        // Create a sample project so the main window isn't empty behind the picker/alert
+        if let proj = try? app.store.createProject(title: "Studio") {
+            app.selectProject(proj.id)
+        }
+        app.refreshWeightsAndDisk()
+
+        // Pick an installed model that has original weights in the source cache (prefer fibo-2 or krea-2-turbo)
+        let targetModel = Catalogue.models.first(where: { $0.id == "fibo-2" && app.canDeleteOriginalWeights(for: $0) })
+            ?? Catalogue.models.first(where: { app.canDeleteOriginalWeights(for: $0) })
+            ?? Catalogue.model(id: "krea-2-turbo")!
+
+        // 1. Row menu with "Delete original weights…"
+        app.showModelMenu = true
+        app.forceOpenRowMenuModelID = targetModel.id
+        try? await Task.sleep(nanoseconds: 450_000_000)
+        capture(win: win, to: outDir.appendingPathComponent("u2-row-menu.png"))
+        fputs("[qis-verify] captured u2-row-menu.png (model=\(targetModel.id), canDelete=\(app.canDeleteOriginalWeights(for: targetModel)))\n", stderr)
+
+        // 2. Confirmation alert (read-only plan only — NEVER deletes anything!)
+        app.forceOpenRowMenuModelID = nil
+        app.showModelMenu = false
+        app.confirmDeleteOriginalWeights(targetModel)
+        try? await Task.sleep(nanoseconds: 550_000_000)
+        captureWindowRegion(win: win, to: outDir.appendingPathComponent("u2-delete-alert.png"))
+        fputs("[qis-verify] captured u2-delete-alert.png (pending=\(app.originalWeightsPendingDelete != nil))\n", stderr)
+        app.originalWeightsPendingDelete = nil
+        try? await Task.sleep(nanoseconds: 250_000_000)
+
+        // 3. Settings window showing Upscalers section
+        let settingsHosting = NSHostingView(rootView: SettingsView(app: app).preferredColorScheme(.dark))
+        let settingsWin = NSWindow(
+            contentRect: NSRect(x: 200, y: 120, width: 520, height: 640),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        settingsWin.title = "Settings"
+        settingsWin.appearance = NSAppearance(named: .darkAqua)
+        settingsWin.contentView = settingsHosting
+        settingsWin.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        capture(win: settingsWin, to: outDir.appendingPathComponent("u2-settings-upscalers.png"))
+        fputs("[qis-verify] captured u2-settings-upscalers.png\n", stderr)
+        settingsWin.close()
+
+        app.shutdownOnQuit()
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        NSApp.terminate(nil)
+    }
+
     private func runFullWorkspaceCapture(app: AppModel, win: NSWindow, outputDir: URL) async {
         try? FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
         setWindowSize(win, width: 1440, height: 900)
@@ -871,6 +947,20 @@ final class VerifyDelegate: NSObject, NSApplicationDelegate {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
         p.arguments = ["-x", "-o", "-l", String(win.windowNumber), url.path]
+        try? p.run()
+        p.waitUntilExit()
+    }
+
+    private func captureWindowRegion(win: NSWindow, to url: URL) {
+        let frame = win.frame
+        let screenHeight = NSScreen.screens.first?.frame.height ?? 1080
+        let x = Int(frame.origin.x.rounded())
+        let y = Int((screenHeight - frame.origin.y - frame.height).rounded())
+        let w = Int(frame.width.rounded())
+        let h = Int(frame.height.rounded())
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        p.arguments = ["-x", "-o", "-R", "\(x),\(y),\(w),\(h)", url.path]
         try? p.run()
         p.waitUntilExit()
     }

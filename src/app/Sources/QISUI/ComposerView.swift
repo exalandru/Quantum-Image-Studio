@@ -409,6 +409,8 @@ private struct ModelPickerMenu: View {
                     entry: entry,
                     state: app.installState(for: entry),
                     installedBits: bits,
+                    canDeleteOriginalWeights: app.canDeleteOriginalWeights(for: entry),
+                    forceMenuOpen: app.forceOpenRowMenuModelID == entry.id,
                     description: app.modelDescription(entry),
                     isSelected: entry.id == app.selectedModelID,
                     onSelect: {
@@ -417,6 +419,9 @@ private struct ModelPickerMenu: View {
                     onChangePrecision: {
                         app.openInstallSheet(for: entry, replacingBits: bits)
                     },
+                    onDeleteOriginalWeights: {
+                        app.confirmDeleteOriginalWeights(entry)
+                    },
                     onRemove: {
                         app.confirmRemoveModel(entry)
                     },
@@ -424,6 +429,7 @@ private struct ModelPickerMenu: View {
                         app.openInstallSheet(for: entry)
                     }
                 )
+                .zIndex(app.forceOpenRowMenuModelID == entry.id ? 10 : 0)
             }
         }
         .padding(Theme.s1)
@@ -444,10 +450,13 @@ private struct ModelMenuRow: View {
     let entry: ModelEntry
     let state: AppModel.ModelInstallState
     let installedBits: Int?
+    let canDeleteOriginalWeights: Bool
+    let forceMenuOpen: Bool
     let description: String
     let isSelected: Bool
     let onSelect: () -> Void
     let onChangePrecision: () -> Void
+    let onDeleteOriginalWeights: () -> Void
     let onRemove: () -> Void
     let onInstall: () -> Void
     @State private var hover = false
@@ -471,6 +480,11 @@ private struct ModelMenuRow: View {
                             onChangePrecision()
                         }
                         Divider()
+                        if canDeleteOriginalWeights {
+                            Button("Delete original weights…", role: .destructive) {
+                                onDeleteOriginalWeights()
+                            }
+                        }
                         Button("Remove", role: .destructive) {
                             onRemove()
                         }
@@ -485,6 +499,48 @@ private struct ModelMenuRow: View {
                     .menuIndicator(.hidden)
                     .fixedSize()
                     .help("Model options")
+                    .overlay(alignment: .topTrailing) {
+                        if forceMenuOpen {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Change precision…")
+                                    .font(Theme.fontSM())
+                                    .foregroundStyle(Theme.text)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Divider()
+                                    .overlay(Theme.line)
+                                    .padding(.vertical, 2)
+                                if canDeleteOriginalWeights {
+                                    Text("Delete original weights…")
+                                        .font(Theme.fontSM())
+                                        .foregroundStyle(Theme.down)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(RoundedRectangle(cornerRadius: 6).fill(Theme.downTint))
+                                }
+                                Text("Remove")
+                                    .font(Theme.fontSM())
+                                    .foregroundStyle(Theme.down)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .padding(5)
+                            .frame(width: 210)
+                            .background(
+                                RoundedRectangle(cornerRadius: Theme.radius)
+                                    .fill(Theme.panel)
+                                    .shadow(color: .black.opacity(0.8), radius: 18, y: 8)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: Theme.radius)
+                                    .stroke(Theme.line, lineWidth: 1)
+                            )
+                            .offset(x: 214, y: -4)
+                        }
+                    }
                 }
             }
             Text(description)
@@ -511,6 +567,9 @@ private struct ModelMenuRow: View {
             if installedBits != nil {
                 Button("Change precision…") { onChangePrecision() }
                 Divider()
+                if canDeleteOriginalWeights {
+                    Button("Delete original weights…", role: .destructive) { onDeleteOriginalWeights() }
+                }
                 Button("Remove", role: .destructive) { onRemove() }
             } else if entry.status == .available {
                 Button("Install…") { onInstall() }
