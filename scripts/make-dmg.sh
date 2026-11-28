@@ -1,16 +1,15 @@
 #!/bin/bash
 #
-# Package QDS.app into a distributable disk image.
+# Package QIS.app into a distributable disk image.
 #
-# The DMG was produced by the Tauri bundler before v2. SwiftPM has no bundler,
-# so the app is assembled by hand (`bundle-menubar.sh`) and the image is made
-# here: `hdiutil` over a staging directory holding the app and a symlink to
-# /Applications, which is the drag-to-install layout macOS users expect.
+# SwiftPM has no bundler, so `make build-app` (src/app/Makefile) assembles QIS.app
+# by hand and the image is made here: `hdiutil` over a staging directory holding
+# the app and a symlink to /Applications, the drag-to-install layout macOS users
+# expect.
 #
-# The version is read from the built app's `Info.plist` rather than from
-# `pyproject.toml`. Both would give the same answer today, but only one of them
-# is a statement about the bundle actually being packaged -- reading the source
-# again would let a stale `dist/app/QDS.app` ship under a fresh version number.
+# The version is read from the built app's `Info.plist`, not from the source tree:
+# only the bundle is a statement about what is actually being packaged, so a stale
+# `dist/QIS.app` cannot ship under a fresh version number.
 #
 # ## Why this is a two-stage build
 #
@@ -20,7 +19,7 @@
 # image, mount it, let Finder arrange it, unmount, then convert to UDZO. The
 # single `hdiutil create -format UDZO` this replaces could not carry any of it,
 # which is why the window opened with Finder's defaults -- and why Applications
-# sat to the LEFT of QDS.app, making the install drag run right-to-left.
+# sat to the LEFT of QIS.app, making the install drag run right-to-left.
 #
 # The background is `assets/dmg/background*.png`, committed to the repository and
 # regenerated only on demand by `make dmg-background`. Nothing here draws it, so
@@ -28,8 +27,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-DIST="$ROOT/dist/app"
-APP="$DIST/QDS.app"
+DIST="$ROOT/dist"
+APP="$DIST/QIS.app"
 ART="$ROOT/assets/dmg"
 
 [ -d "$APP" ] || {
@@ -41,8 +40,8 @@ VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' \
   "$APP/Contents/Info.plist" 2>/dev/null || true)"
 [ -n "$VERSION" ] || { echo "could not read CFBundleShortVersionString from the bundle"; exit 1; }
 
-DMG="$DIST/QDS-$VERSION.dmg"
-VOLUME="QDS $VERSION"
+DMG="$DIST/Quantum-Image-Studio-$VERSION.dmg"
+VOLUME="Quantum Image Studio $VERSION"
 STAGE="$(mktemp -d)"
 RW="$(mktemp -u)/rw.dmg"
 mkdir -p "$(dirname "$RW")"
@@ -58,10 +57,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "==> packaging QDS $VERSION"
-# `cp -R` and not a move: `dist/app/QDS.app` stays where `make build-app` put it,
+echo "==> packaging QIS $VERSION"
+# `cp -R` and not a move: `dist/QIS.app` stays where `make build-app` put it,
 # so building the image twice does not consume the thing it packages.
-cp -R "$APP" "$STAGE/QDS.app"
+cp -R "$APP" "$STAGE/QIS.app"
 ln -s /Applications "$STAGE/Applications"
 
 # The window dressing, when the artwork is present. Absent, the image is still
@@ -83,7 +82,7 @@ else
   echo "warning: $ART/background*.png missing; run 'make dmg-background'"
 fi
 
-# The volume's own icon, so the mounted disk is QDS on the desktop and in the
+# The volume's own icon, so the mounted disk is QIS on the desktop and in the
 # sidebar rather than a blank drive. The name is fixed by convention: Finder
 # looks for `.VolumeIcon.icns` and nothing else.
 if [ -f "$ROOT/assets/icons/icon.icns" ]; then
@@ -105,7 +104,7 @@ hdiutil create \
 MOUNTPOINT="/Volumes/$VOLUME"
 # A volume of this name left over from an interrupted build has to go first.
 # macOS does not refuse a duplicate name, it *renames* the new mount to
-# "QDS 2.2.1 1" — so `tell disk "QDS 2.2.1"` would find the stale one and dress
+# "Quantum Image Studio 3.0.0 1" — so `tell disk "Quantum Image Studio 3.0.0"` would find the stale one and dress
 # it, and this build would ship an undressed image with no error anywhere.
 if [ -d "$MOUNTPOINT" ]; then
   echo "    detaching a leftover $VOLUME"
@@ -145,22 +144,22 @@ fi
 chflags hidden "$MOUNTPOINT/.background" 2>/dev/null || true
 chflags hidden "$MOUNTPOINT/.VolumeIcon.icns" 2>/dev/null || true
 
-# Caption the icon "QDS", not "QDS.app".
+# Caption the icon "QIS", not "QIS.app".
 #
 # Set on the MOUNTED copy, before Finder is told to arrange the window: applied
 # to the staging directory instead, the flag did not survive `hdiutil create`
-# and the finished image still read "QDS.app". `-a E` is the extension-hidden
-# bit; it lives in the item's own metadata, so `dist/app/QDS.app` and the
+# and the finished image still read "QIS.app". `-a E` is the extension-hidden
+# bit; it lives in the item's own metadata, so `dist/QIS.app` and the
 # installed application are untouched either way.
 #
 # Best effort by nature, and the limit is worth stating so a future reader does
 # not chase it: a user who has turned on "Show all filename extensions"
-# (`NSGlobalDomain AppleShowAllExtensions`, off by default) sees "QDS.app"
+# (`NSGlobalDomain AppleShowAllExtensions`, off by default) sees "QIS.app"
 # regardless. That preference deliberately overrides the per-item flag, and no
 # disk image can opt out of it — verified on a machine with it enabled, where
 # the flag is set and Finder shows the extension anyway.
-SetFile -a E "$MOUNTPOINT/QDS.app" 2>/dev/null || \
-  echo "warning: could not hide the .app extension; the icon will read 'QDS.app'"
+SetFile -a E "$MOUNTPOINT/QIS.app" 2>/dev/null || \
+  echo "warning: could not hide the .app extension; the icon will read 'QIS.app'"
 
 # `bounds` is the window's frame, and the background fills its *content* area —
 # the two differ by the title bar. Setting {200,140,900,580} gave a 700-wide
@@ -178,7 +177,7 @@ TITLEBAR=28
 #
 # Everything below is deliberate:
 #
-# * QDS.app on the LEFT, Applications on the RIGHT. This is the fix that
+# * QIS.app on the LEFT, Applications on the RIGHT. This is the fix that
 #   matters most and it costs nothing: the default layout had them reversed,
 #   so the drag people are asked to perform ran right-to-left.
 # * Coordinates are the *centres* of the icons and must agree with the artwork's
@@ -213,7 +212,7 @@ if [ "$DRESSED" != "0" ]; then
         set icon size of options to 92
         set text size of options to 12
         set background picture of options to file ".background:$BACKGROUND_FILE"
-        set position of item "QDS.app" of container window to {190, 185}
+        set position of item "QIS.app" of container window to {190, 185}
         set position of item "Applications" of container window to {510, 185}
         -- Force the write, then give the daemon a moment to flush it. Without
         -- the delay the .DS_Store is sometimes still buffered when we detach and

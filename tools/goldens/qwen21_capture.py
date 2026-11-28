@@ -1,9 +1,9 @@
-"""Dump Qwen-Image 2.1 goldens from QDS's MLX port (`src/server/qds/qwen21/`).
+"""Dump Qwen-Image 2.1 goldens from QDS's MLX port (`tools/goldens/reference/qds/qwen21/`).
 
 Dev tooling only: never shipped. Run with the goldens virtualenv (mflux 0.19 on MLX core 0.32.4)
-and `PYTHONPATH=src/server`:
+and `PYTHONPATH=tools/goldens/reference`:
 
-    PYTHONPATH=src/server HF_HOME="$QUANTUM_DEV_DATA/AI Models/Diffusion" \
+    PYTHONPATH=tools/goldens/reference HF_HOME="$QUANTUM_DEV_DATA/AI Models/Diffusion" \
         build/goldens-venv/bin/python tools/goldens/qwen21_capture.py \
         --out $QUANTUM_DEV_DATA/QIS/goldens/qwen21 [--part text|transformer|e2e|vae|all]
 
@@ -25,10 +25,8 @@ import mlx.core as mx
 import numpy as np
 from mlx import nn
 from PIL import Image
-
 from qds.qwen21.conditioner import (
     DROP_IDX,
-    IMAGE_PAD_TOKEN_ID,
     build_position_ids,
     encode_prompt,
     format_prompt,

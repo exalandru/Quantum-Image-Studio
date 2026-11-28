@@ -25,7 +25,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import exact_rope
 import mlx.core as mx
 import numpy as np
-from PIL import Image
 
 DEFAULT_DEV_PATH = (
     "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/"
@@ -189,7 +188,9 @@ def decode_full_graph(vae, latents: mx.array) -> mx.array:
 def capture_dev(dev_path: str, out: Path, meta: dict) -> None:
     from mflux.models.common.config.config import Config
     from mflux.models.common.config.model_config import ModelConfig
-    from mflux.models.common.schedulers.flow_match_euler_discrete_scheduler import FlowMatchEulerDiscreteScheduler
+    from mflux.models.common.schedulers.flow_match_euler_discrete_scheduler import (
+        FlowMatchEulerDiscreteScheduler,
+    )
     from mflux.models.fibo2.latent_creator.fibo2_latent_creator import Fibo2LatentCreator
     from mflux.models.fibo2.model.fibo2_text_encoder.prompt_encoder import Fibo2PromptEncoder
     from mflux.models.fibo2.variants.txt2img.fibo2 import Fibo2
@@ -328,7 +329,9 @@ def capture_dev(dev_path: str, out: Path, meta: dict) -> None:
 def capture_turbo_edit(turbo_path: str, out: Path, meta: dict) -> None:
     from mflux.models.common.config.config import Config
     from mflux.models.common.config.model_config import ModelConfig
-    from mflux.models.common.schedulers.flow_match_euler_discrete_scheduler import FlowMatchEulerDiscreteScheduler
+    from mflux.models.common.schedulers.flow_match_euler_discrete_scheduler import (
+        FlowMatchEulerDiscreteScheduler,
+    )
     from mflux.models.fibo2.latent_creator.fibo2_latent_creator import Fibo2LatentCreator
     from mflux.models.fibo2.model.fibo2_text_encoder.prompt_encoder import Fibo2PromptEncoder
     from mflux.models.fibo2.variants.edit.fibo2_edit import Fibo2Edit

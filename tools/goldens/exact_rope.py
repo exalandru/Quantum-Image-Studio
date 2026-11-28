@@ -119,7 +119,7 @@ def install() -> None:
     except ImportError:
         pass
 
-    # QDS's Qwen-Image 2.1 RoPE classes (only present when PYTHONPATH includes src/server).
+    # QDS's Qwen-Image 2.1 RoPE classes (only present when PYTHONPATH includes tools/goldens/reference).
     try:
         from qds.qwen21 import conditioner as qwen21_cond
         from qds.qwen21 import transformer as qwen21_tr
@@ -158,7 +158,7 @@ def install() -> None:
 
     qwen21_tr.Qwen21Rope.__init__ = q21_rope_init_exact
 
-    # QDS's Anima RoPE helpers (only present when PYTHONPATH includes src/server).
+    # QDS's Anima RoPE helpers (only present when PYTHONPATH includes tools/goldens/reference).
     try:
         from qds.anima import conditioner as anima_cond
         from qds.anima import transformer as anima_tr

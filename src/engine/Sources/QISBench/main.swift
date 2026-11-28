@@ -29,9 +29,6 @@ private let defaultEsrganPhotoDir =
 private let defaultEsrganIllustrationDir =
     "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--mlx-community--Real-ESRGAN-x4plus-anime-6B/snapshots/5fa0cb713afb4daa2c4146c615f10cec886a8759"
 
-private let defaultH3TextEncoderPath =
-    "$QUANTUM_DEV_DATA/Projects/QuantumFilmMaker/.models/h3/release/FL2VA/text_encoder"
-
 private func printUsage() {
     print(
         """
@@ -121,7 +118,7 @@ private func runConvert(_ args: [String]) throws {
     }()
 
     let resolvedTE: String? = textEncoderPath ?? (family == .h3image
-        ? (ProcessInfo.processInfo.environment["QIS_H3IMAGE_TEXT_ENCODER"] ?? defaultH3TextEncoderPath)
+        ? ProcessInfo.processInfo.environment["QIS_H3_TEXT_ENCODER"]
         : nil)
 
     let resolvedCompanion: String? = companionPath ?? (family == .anima
@@ -401,8 +398,7 @@ private func runH3Image(_ args: [String]) throws {
     var convertedPath: String?
     var saveLatentPath: String?
     var snapshotPath = ProcessInfo.processInfo.environment["QIS_H3IMAGE_SNAPSHOT"] ?? defaultH3ImageSnapshotPath
-    var textEncoderPath: String? = ProcessInfo.processInfo.environment["QIS_H3IMAGE_TEXT_ENCODER"]
-        ?? defaultH3TextEncoderPath
+    var textEncoderPath: String? = ProcessInfo.processInfo.environment["QIS_H3_TEXT_ENCODER"]
 
     var i = 1
     while i < args.count {

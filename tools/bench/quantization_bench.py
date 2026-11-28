@@ -21,10 +21,10 @@ import sys
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw
 from safetensors.numpy import load_file as load_safetensors
 
-REPO_ROOT = Path("$QUANTUM_DEV_DATA/Projects/Quantum-Diffusion-Server")
+REPO_ROOT = Path(__file__).resolve().parents[2]
 BENCH_BIN = REPO_ROOT / "src/engine/.build/release/qis-bench"
 CONVERTED_ROOT = Path("$QUANTUM_DEV_DATA/QIS/converted")
 SHEETS_DIR = REPO_ROOT / "build/agents/q1-sheets"

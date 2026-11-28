@@ -176,14 +176,27 @@ enum QISVerifyCLI {
     nonisolated private static func resolveEngineURLForCLI() -> URL {
         let candidates = [
             "/Applications/QIS.app/Contents/MacOS/qis-engine",
-            "$QUANTUM_DEV_DATA/Projects/Quantum-Diffusion-Server/dist/QIS.app/Contents/MacOS/qis-engine",
-            "$QUANTUM_DEV_DATA/Projects/Quantum-Diffusion-Server/src/engine/.build/release/qis-engine",
+            RepoPaths.root.appendingPathComponent("dist/QIS.app/Contents/MacOS/qis-engine").path,
+            RepoPaths.root.appendingPathComponent("src/engine/.build/release/qis-engine").path,
         ]
         for path in candidates where FileManager.default.isExecutableFile(atPath: path) {
             return URL(fileURLWithPath: path)
         }
         return URL(fileURLWithPath: candidates.last!)
     }
+}
+
+/// The repository root: `QIS_REPO_ROOT`, else derived from this source file's location
+/// (`<root>/src/app/Sources/QISVerify/main.swift`), so a renamed checkout keeps working.
+enum RepoPaths {
+    static let root: URL = {
+        if let env = ProcessInfo.processInfo.environment["QIS_REPO_ROOT"], !env.isEmpty {
+            return URL(fileURLWithPath: env, isDirectory: true)
+        }
+        return URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    }()
 }
 
 enum VerifyMode {
@@ -597,7 +610,7 @@ final class VerifyDelegate: NSObject, NSApplicationDelegate {
         setWindowSize(win, width: 1440, height: 900)
         try? await Task.sleep(nanoseconds: 350_000_000)
 
-        let repoRoot = URL(fileURLWithPath: "$QUANTUM_DEV_DATA/Projects/Quantum-Diffusion-Server")
+        let repoRoot = RepoPaths.root
         let srcCandidate = repoRoot.appendingPathComponent("build/agents/s3-bench-1024x1024.png")
         let refCandidate = repoRoot.appendingPathComponent("tools/goldens/fixtures/img2img_512.png")
 
@@ -700,7 +713,7 @@ final class VerifyDelegate: NSObject, NSApplicationDelegate {
         setWindowSize(win, width: 1440, height: 900)
         try? await Task.sleep(nanoseconds: 350_000_000)
 
-        let repoRoot = URL(fileURLWithPath: "$QUANTUM_DEV_DATA/Projects/Quantum-Diffusion-Server")
+        let repoRoot = RepoPaths.root
         let ref1Src = repoRoot.appendingPathComponent("tools/goldens/fixtures/edit_ref_landscape.png")
         let ref2Src = repoRoot.appendingPathComponent("tools/goldens/fixtures/edit_ref_portrait.png")
         let editedSrc = URL(fileURLWithPath: "$QUANTUM_DEV_DATA/QIS/goldens/qwen21/edit_2ref_e2e_512x512.png")
@@ -786,7 +799,7 @@ final class VerifyDelegate: NSObject, NSApplicationDelegate {
         setWindowSize(win, width: 1440, height: 900)
         try? await Task.sleep(nanoseconds: 350_000_000)
 
-        let repoRoot = URL(fileURLWithPath: "$QUANTUM_DEV_DATA/Projects/Quantum-Diffusion-Server")
+        let repoRoot = RepoPaths.root
         let sampleSrc = repoRoot.appendingPathComponent("build/agents/s3-bench-1024x1024.png")
 
         if let proj = try? app.store.createProject(title: "Prompt Enhance Study") {

@@ -12,7 +12,7 @@ Outputs to $QUANTUM_DEV_DATA/QIS/goldens/esrgan/:
   - meta.json                            (versions, paths, checksums, mirror diffs)
 
 Run with:
-  MLX_CONV_WINOGRAD=0 PYTHONPATH=src/server HF_HOME="$QUANTUM_DEV_DATA/AI Models/Diffusion" \\
+  MLX_CONV_WINOGRAD=0 PYTHONPATH=tools/goldens/reference HF_HOME="$QUANTUM_DEV_DATA/AI Models/Diffusion" \\
     build/goldens-venv/bin/python tools/goldens/esrgan_capture.py \\
     --out $QUANTUM_DEV_DATA/QIS/goldens/esrgan
 """
@@ -31,33 +31,12 @@ import mlx.core as mx
 import mlx.nn as nn
 import numpy as np
 from PIL import Image
-
-# build/goldens-venv omits FastAPI; qds.upscale only needs APIError from qds.errors.
-try:
-    import qds.errors  # noqa: F401
-except ModuleNotFoundError:
-    import types
-
-    _errors = types.ModuleType("qds.errors")
-
-    class APIError(Exception):
-        def __init__(self, message: str, *, status_code: int = 500, error_type: str = "server_error", code: str = "internal"):
-            super().__init__(message)
-            self.status_code = status_code
-            self.error_type = error_type
-            self.code = code
-
-    _errors.APIError = APIError
-    sys.modules["qds.errors"] = _errors
-
-from qds.upscale.catalogue import SPECS, by_key
+from qds.upscale.catalogue import by_key
 from qds.upscale.pipeline import upscale_png
 from qds.upscale.rrdbnet import NEGATIVE_SLOPE, nearest_upsample_2x
 from qds.upscale.weights import load_upscaler, resolve_file
 
-DEFAULT_SOURCE_1920 = Path(
-    "$QUANTUM_DEV_DATA/Projects/Quantum-Diffusion-Server/build/agents/s3-bench-1920x1072.png"
-)
+DEFAULT_SOURCE_1920 = Path(__file__).resolve().parents[2] / "build/agents/s3-bench-1920x1072.png"
 
 MODELS = [
     ("photo", "realesrgan-x4plus"),

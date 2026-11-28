@@ -11,7 +11,7 @@ together, so the capture runs as two processes:
                 h3image_unit.safetensors (transformer inputs, refiner, blocks, every step) and
                 h3image_vae.safetensors.
 
-The text encoder weights are QuantumFilmMaker's copy (identical files to the H3-Image repo).
+The text encoder shards come from `QIS_H3_TEXT_ENCODER` (default: the snapshot's own `text_encoder/`).
 Environment: build/h3-ref-venv (torch + diffusers main, see h3-notes.md). Run:
 
   HF_HOME="$QUANTUM_DEV_DATA/AI Models/Diffusion" HF_HUB_OFFLINE=1 PYTORCH_MPS_HIGH_WATERMARK_RATIO=0.0 \\
@@ -21,6 +21,7 @@ Environment: build/h3-ref-venv (torch + diffusers main, see h3-notes.md). Run:
 
 import argparse
 import json
+import os
 import time
 from pathlib import Path
 
@@ -32,7 +33,8 @@ SNAPSHOT = Path(
     "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--MiniMaxAI--MiniMax-H3-Image/snapshots/"
     "8ced60068623def5b74b4d10558117cb61d6482d"
 )
-TEXT_ENCODER = Path("$QUANTUM_DEV_DATA/Projects/QuantumFilmMaker/.models/h3/release/FL2VA/text_encoder")
+# Directory with the H3 text-encoder shards (identical files to the H3-Image repo's text_encoder/).
+TEXT_ENCODER = Path(os.environ.get("QIS_H3_TEXT_ENCODER", SNAPSHOT / "text_encoder"))
 PROMPT = (
     "A 2D vector illustration in an 80s synthwave style: the rear view of a convertible driving on an empty "
     "coastal highway at night, a huge neon sun striped with horizontal bands sinking behind the sea, palm tree "
@@ -63,9 +65,8 @@ def to_np(t: torch.Tensor) -> np.ndarray:
 
 
 def part_text(out: Path) -> None:
-    from transformers import AutoConfig, AutoProcessor, AutoTokenizer, Qwen3VLForConditionalGeneration
-
     from diffusers.modular_pipelines.minimax_h3_image.encoders import get_qwen3vl_prompt_embeds
+    from transformers import AutoConfig, AutoProcessor, AutoTokenizer, Qwen3VLForConditionalGeneration
 
     t0 = time.perf_counter()
     tokenizer = AutoTokenizer.from_pretrained(SNAPSHOT / "tokenizer")

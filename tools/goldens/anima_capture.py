@@ -1,9 +1,9 @@
-"""Dump Anima (Aesthetic v1.1 + Turbo v1.0) goldens from QDS's MLX port (`src/server/qds/anima/`).
+"""Dump Anima (Aesthetic v1.1 + Turbo v1.0) goldens from QDS's MLX port (`tools/goldens/reference/qds/anima/`).
 
 Dev tooling only: never shipped. Run with the goldens virtualenv (mflux 0.19 on MLX core 0.32.4)
-and `PYTHONPATH=src/server`:
+and `PYTHONPATH=tools/goldens/reference`:
 
-    MLX_CONV_WINOGRAD=0 PYTHONPATH=src/server HF_HOME="$QUANTUM_DEV_DATA/AI Models/Diffusion" \
+    MLX_CONV_WINOGRAD=0 PYTHONPATH=tools/goldens/reference HF_HOME="$QUANTUM_DEV_DATA/AI Models/Diffusion" \
         build/goldens-venv/bin/python tools/goldens/anima_capture.py \
         --out $QUANTUM_DEV_DATA/QIS/goldens/anima
 
@@ -26,8 +26,6 @@ import numpy as np
 from mflux.models.common.config.config import Config
 from mflux.models.common.latent_creator.latent_creator import LatentCreator
 from mflux.utils.image_util import ImageUtil
-from PIL import Image
-
 from qds.anima import config as anima_config
 from qds.anima.latent_creator import AnimaLatentCreator
 from qds.anima.model import Anima

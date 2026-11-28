@@ -1,198 +1,98 @@
-# Developing Quantum Diffusion Server
+# Developing Quantum Image Studio
 
-Technical reference for building QDS from source, its full HTTP/MCP surface,
-and the repository layout. For the product pitch, features and installation
-as an end user, see [README.md](README.md).
+QIS is a SwiftUI app (`src/app`) that talks to a persistent MLX engine process (`src/engine`) over pipes. Product
+documentation is in [README.md](README.md).
 
-## Common commands
-
-```sh
-make install
-make test
-make lint
-make dev-server
-make dev-dashboard
-make build
-make clean
-```
-
-Run `make help` for the complete list.
-
-CI runs the same gates (`.github/workflows/ci.yml`) on every push to `main`
-and every pull request.
-
-`make build` does everything: the wheel, the app, and the disk image.
-
-```sh
-make install     # dependencies (needs Node, Swift and uv on the PATH)
-make build-app   # → dist/app/QDS.app
-make build-dmg   # → dist/app/QDS-<version>.dmg
-```
-
-The DMG holds the app beside a symlink to `/Applications`; it is compressed
-and read-only, and takes its name and volume label from the bundle it
-packages rather than from the source tree — a stale `dist/app/QDS.app` cannot
-ship under a fresh version number.
-
-The bundle is ad-hoc signed and not notarized, so after moving it between
-machines macOS may need convincing: `xattr -d com.apple.quarantine "QDS.app"`
-(the quotes matter, the name contains spaces). The same applies to the disk
-image itself once it has been downloaded.
-
-## Running the server standalone
-
-Prefer the command line, or running on a headless Mac? The server works on
-its own — the menubar app is a control panel over it, not a wrapper around
-it:
-
-```sh
-make dev-server
-# or, from a built wheel:
-uv tool install ./dist/server/qds-<version>-py3-none-any.whl
-qds serve      # then open http://127.0.0.1:8765/dashboard
-```
-
-## Repository layout
-
-Three pieces, each owning one thing:
-
-- [`src/server`](src/server/README.md): the Python API server exposing
-  mflux through an OpenAI Images-compatible API. It also owns the control
-  plane (`/admin`), the MCP surface (`/mcp`) and serves the dashboard.
-- `src/dashboard`: the React interface, built into the Python package and
-  served at `/dashboard`. It is a pure HTTP client — same origin, no
-  privileges of its own.
-- `src/menubar`: the Swift menubar app. It does the two things a web page
-  cannot: install the server, and start and stop it.
+## Layout
 
 ```text
-src/
-├── server/       Python package, tests, and the built dashboard it ships
-├── dashboard/    React sources for that interface
-└── menubar/      Swift menubar app (SwiftPM)
-dist/             the wheel, the source archive, QDS.app and its DMG
+src/app/                 SwiftPM package "QIS" (macOS 14+)
+  Sources/QISCore        catalogue, settings, store (SQLite), queue, engine host, installer, importer, rewriter
+  Sources/QISUI          SwiftUI views and AppModel
+  Sources/QIS            @main app (App.swift)
+  Sources/QISVerify      qis-verify: renders views to PNG for screenshots/visual checks
+  Tests/                 QISCoreTests + FakeQISEngine (a scripted engine for host/queue tests)
+  Info.plist  Makefile   bundle metadata (version 3.0.0, build 300) and the .app assembly
+src/engine/              SwiftPM package: MLX engine
+  Sources/QISEngine      model families (Krea2, Qwen21, Flux3, Ideogram4, H3Image, Anima, Fibo2, Moss),
+                         VAE, text encoders, upscaler, converter, latent previews
+  Sources/QISEngineServer  `qis-engine --serve`, JSON lines on stdio (see PROTOCOL.md)
+  Sources/QISRewrite     prompt rewriter (Gemma 4 E4B) + Resources/rewrite/*.txt prompts
+  Sources/QISBench       qis-bench: convert / generate / measure CLI (dev only, not shipped)
+  PROTOCOL.md MODEL-FORMAT.md FOOTPRINTS.md
+tools/goldens/           Python scripts that capture reference tensors (see "Goldens")
+tools/bench/             footprints and quantization tooling, rewriter evaluation
+scripts/                 DMG scripts and the icon packer
+assets/                  icons (icon.svg/icns/png), dmg background, screenshots
 ```
 
-`dist/` is generated and ignored by Git.
-
-The menubar app starts the server and gets out of the way; the server owns
-its own configuration, its jobs and its interface. That split is why the same
-dashboard works on a headless Mac with no app at all.
-
-### Reporting an install
-
-Installing the server takes minutes on a cold cache — the packages alone were
-measured at 3m21s — so `Bootstrap` streams the installer's output instead of
-waiting for it. Two properties are load-bearing and easy to undo by accident:
-
-- **The pipe is drained incrementally** (`Bootstrap.drain`), never with
-  `readDataToEndOfFile()`, which returns only at EOF and therefore has nothing
-  to report while the install is running. The read happens off the main actor
-  because `availableData` blocks.
-- **`uv` writes its progress to stderr**, and its `Downloading <pkg> (<size>)`
-  lines are what `InstallProgress` weighs the bar by. Only that one phase has an
-  honest fraction; `fraction` returns `nil` for the others and the window draws
-  an indeterminate bar rather than inventing a percentage.
-
-`SetupWindow` renders it. `Bootstrap.label(for:)` is the shared status wording,
-and its ordering is pinned by `LabelMonotonicityTests` — both regressions caught
-there were labels that walked *backwards* mid-install.
-
-### The disk image
-
-`make build-dmg` builds in three stages, and the shape is forced by macOS:
-Finder's window settings (background picture, icon size and coordinates, window
-frame) live in a `.DS_Store` that only Finder can write, and only on a mounted,
-*writable* volume. So the script creates a UDRW image, mounts it, drives Finder
-over AppleScript, then converts to compressed UDZO.
-
-Three constraints were measured rather than assumed, and each one silently
-produced a plain image when got wrong:
-
-- **The volume must mount under `/Volumes`.** Finder resolves `disk "<name>"`
-  only for volumes mounted there; with `hdiutil attach -mountpoint <tmpdir>`
-  every `tell disk` fails with `-1728` and the window is never dressed.
-- **`.background` must be hidden *before* the AppleScript runs**, or Finder
-  catalogues it as a visible item and it appears in the shipped window.
-- **`bounds` is the window frame, not its content area.** The frame has to be
-  the artwork's height plus the title bar, or Finder tiles the picture and
-  leaves a bare strip.
-
-Two things the image cannot control, by design: Finder's **path bar** is a
-per-user preference, so the artwork keeps its lower rows empty
-(`PATHBAR_LANE` in `scripts/dmg-background.py`); and a user who has enabled
-"Show all filename extensions" sees `QDS.app` rather than `QDS`, whatever the
-per-item flag says.
-
-The background is committed at `assets/dmg/background*.png`. `make dmg-background`
-re-renders it and `make dmg-preview` composites the real icons onto it — the
-picture cannot be judged on its own, and both layout defects found during its
-development (a band swallowing the drag arrow, bands crossing the icons) were
-only visible in that composite. `_check_clear_lane` now refuses to render
-artwork that would collide with the icons, the wordmark, or the path bar.
-
-## API documentation
-
-The server publishes its OpenAPI schema at `/openapi.json` and renders no
-documentation page: `docs_url` and `redoc_url` are both `None`.
-
-That is a deliberate constraint rather than an omission. FastAPI's `/docs` and
-`/redoc` load Swagger UI and ReDoc from a CDN, and the server sends
-`script-src 'self'` (see `CSP` in `qds/app.py`), so the browser refuses the
-bundle and the page renders blank while still answering 200 — a broken page that
-looks healthy to anything checking status codes. The alternatives were serving
-those bundles from this package, which means carrying ~2.7 MB of third-party
-browser code through the build, or opening a CSP hole for two pages. Neither is
-worth a renderer for a schema that clients read directly.
-
-To browse the surface interactively, point a local viewer at the schema, or
-paste it into any OpenAPI client:
+## Build and test
 
 ```sh
-curl http://127.0.0.1:8765/openapi.json
+make build        # engine (release) + dist/QIS.app
+make test         # engine suite, then app suite (several minutes each; they need the Metal GPU)
+make lint         # ruff on tools/ and scripts/ (config: ruff.toml)
+make install      # copy dist/QIS.app to /Applications (refuses while QIS runs)
+make help         # all targets
 ```
 
-`tests/test_no_docs_ui.py` holds the decision in place: it fails if a
-documentation page reappears, and checks the schema is still served.
+`src/app/Makefile` is the app's own entry point (`make app` assembles `dist/QIS.app`: app binary, `qis-engine`,
+`mlx.metallib` (MLX needs it next to the engine binary), `footprints.json`, `rewrite/` prompts, icon, ad-hoc signature).
 
-## API surface beyond OpenAI's shape
+Tests that need real weights, goldens or a built release engine **skip with a message** when those are absent. Paths come
+from environment variables, e.g. `QIS_GOLDENS`, `QIS_KREA2_SNAPSHOT`, `QIS_QWEN21_SNAPSHOT`, `QIS_H3IMAGE_SNAPSHOT`,
+`QIS_H3_TEXT_ENCODER` (optional dev text encoder for H3), `QIS_REWRITER_SOURCE_DIR`, `QIS_REPO_ROOT` (qis-verify).
+Some defaults point at the author's machine under `$QUANTUM_DEV_DATA/...`; override them or let the tests skip.
+`QIS_DATA_ROOT` redirects app data; `QIS_FAKE_RAM_GB` / `QIS_FAKE_FREE_GB` fake hardware for install-sheet checks.
 
-Beyond the OpenAI fields (`prompt`, `model`, `n`, `size`, `response_format`),
-requests accept a few extras that the OpenAI SDKs pass through harmlessly:
-`steps`, `seed`, `guidance`, `negative_prompt`, `strength` on edits, and
-`response_format: "raw"` for the PNG bytes directly (`n=1` only). Parameters
-with no local equivalent (`quality`, `style`, `user`…) are accepted and
-ignored rather than rejected.
+## Goldens (how parity is proven)
 
-A few endpoints are additions rather than OpenAI shapes: `/v1/progress`
-(Server-Sent Events), `/v1/cancel`, `/v1/unload`, `/v1/capabilities`, and a
-`/health` that stays public even with an API key set.
+Every engine family is a Swift port of a reference implementation. Correctness is established by tensor parity against
+goldens dumped from the reference, stage by stage (text encoder, transformer step, VAE, end to end), not by eye.
 
-All of it, plus the complete configuration reference and the full model
-capability matrix, is documented in
-[`src/server/README.md`](src/server/README.md).
+- `tools/goldens/setup-venv.sh` builds `build/goldens-venv` (mflux 0.19 on MLX core 0.32.4, the core mlx-swift embeds;
+  a different core changes bf16 results) and `build/goldens-venv-mflux024` (FLUX 3).
+- `tools/goldens/<family>_capture.py --out <goldens dir>/<family>` writes `.safetensors` goldens; the Swift parity
+  tests load them through `Goldens` (`QIS_GOLDENS`).
+- Families without an mflux implementation (Anima, Qwen-Image 2.1, Real-ESRGAN) use the frozen reference port of the retired
+  QDS server in `tools/goldens/reference/qds/`. Run those capture scripts with `PYTHONPATH=tools/goldens/reference`.
+- `fit_latent_rgb.py` fits the latent-to-RGB projection used for live previews from the goldens.
 
-## MCP
+## Converter and model format
 
-The server speaks MCP on the same port as the API (`/mcp`), or via the `qds
-mcp` stdio bridge for clients that only launch subprocesses — see the
-[README](README.md#using-it-via-mcp) for the two connection configs.
+QIS converts official Hugging Face snapshots on-device to prequantized MLX affine directories (q8/q6/q4, group size 64)
+and deletes the originals after verification. Layout, manifest (`qis-model.json`) and versions are in
+`src/engine/MODEL-FORMAT.md`. The app side is `ModelInstaller` (download, convert via the engine, verify, delete
+`<models>/.downloads/<id>`); the converter is `QISModelConverter` in the engine. `qis-bench convert <family> --bits 8 --out DIR
+--snapshot DIR` runs it standalone.
 
-Tools: `generate_image`, `refine_image`, `vary_image`, `upscale_image`,
-`wait_for_generation`, `cancel_generation`, `list_models`, `list_sessions`,
-`open_session`; `delete_image`/`delete_group` only if `mcp.allow_destructive`
-is set (off by default). Resources: `qds://models`, `qds://upscalers`,
-`qds://sessions`, `qds://images/{filename}`.
+Release rule: the shipped app reads nothing outside its own folders by default. `sourceCacheDirectory` and
+`h3TextEncoderDirectory` in settings are optional, read-only developer sources and are `nil` by default.
 
-Each MCP conversation lazily creates its own playground session on first
-generation — results are visible and durable in the browser playground too.
-Password-protected playground sessions are unreachable over MCP by design
-(no unlock tool).
+## Adding a model family
 
-Worth knowing before building on it: **one generation at a time**. Concurrent
-requests are queued rather than refused, and `n > 1` produces images
-sequentially — deliberate, since on unified memory two live models saturate
-the machine.
+1. Engine: a folder under `src/engine/Sources/QISEngine/<Family>/` (config, conditioner, transformer, scheduler,
+   latent creator, pipeline), VAE and text-encoder reuse where possible, converter support in `QISModelConverter`.
+2. Goldens: `tools/goldens/<family>_capture.py`, then parity tests in `src/engine/Tests/QISEngineTests/` (text encoder,
+   transformer, VAE, end to end) that must pass before anything else.
+3. Protocol: wire the family in `QISEngineServer` (`EngineRunner`) and add it to `ModelFamily` and `Catalogue.models`
+   (repo, pinned revision, required files, precisions, capabilities, licence) in `QISCore`.
+4. Footprints: measure peak memory per precision with `qis-bench`, add rows to `src/engine/FOOTPRINTS.md`, and regenerate
+   `src/app/Sources/QISCore/Resources/footprints.json` with `tools/bench/generate_footprints.py`.
+5. Latent preview: fit with `fit_latent_rgb.py` and add the matrix to `LatentPreview.swift`.
+6. App tests (`Tests/QISCoreTests`) for catalogue, installer and request validation; update the README tables.
 
-Full config reference (`mcp` section of `server-config.json`) and rationale
-for the design in [`src/server/README.md#mcp`](src/server/README.md#mcp).
+## Release steps
+
+1. Set the version in `src/app/Info.plist` (`CFBundleShortVersionString`, `CFBundleVersion`).
+2. `make build`, `make test`, `make lint`. Verify one real network install on a clean account.
+3. `make build-dmg` produces `dist/Quantum-Image-Studio-<version>.dmg` (reads the version from the built app). The
+   background is committed (`assets/dmg/background*.png`); regenerate with `make dmg-background` and check it with
+   `make dmg-preview` (writes `/tmp/qis-dmg-preview.png`). Finder dressing uses AppleScript and needs Automation permission;
+   without it the DMG is still valid but plain.
+4. Check the DMG: `hdiutil verify`, mount it, `codesign -v` the app, confirm `qis-engine`, `mlx.metallib`,
+   `footprints.json` and `rewrite/` inside the bundle.
+5. The app is ad-hoc signed, not notarized; say so in the release notes.
+
+`make app-icon` repacks `assets/icons/icon.icns` from the hand-exported PNGs in `assets/icons/png/` (it validates sizes
+and alpha and does not rasterize the SVG).

@@ -13,10 +13,6 @@ public enum Rewriter {
     public static let downloadSizeBytes: Int64 = 5_179_239_349
     public static let diskSafetyMarginBytes: Int64 = 512_000_000
 
-    /// Plain local-folder dev source checked when present (never modified; read-only).
-    /// Override with `QIS_REWRITER_SOURCE_DIR` env var or pass `devLocalSourceRoot: nil` in tests.
-    public static let defaultDevLocalSourceRoot = "$QUANTUM_DEV_DATA/QIS/llm-eval"
-
     public static let requiredFiles: [String] = [
         "config.json",
         "generation_config.json",
@@ -87,12 +83,10 @@ public enum Rewriter {
     /// 2. `settings.sourceCacheDirectory`:
     ///    - standard Hugging Face cache (`hub/models--mlx-community--gemma-4-e4b-it-4bit/snapshots/<rev>/`)
     ///    - plain local folder (`<dir>/mlx-community/gemma-4-e4b-it-4bit` or `<dir>/gemma-4-e4b-it-4bit`)
-    /// 3. Dev local-folder source root (`devLocalSourceRoot`, default `$QUANTUM_DEV_DATA/QIS/llm-eval`):
-    ///    - `<root>/mlx-community/gemma-4-e4b-it-4bit` or `<root>/gemma-4-e4b-it-4bit`
+    /// When none of these resolves, the caller downloads from Hugging Face.
     public static func resolveLocalSource(
         settings: Settings,
-        environment: [String: String] = ProcessInfo.processInfo.environment,
-        devLocalSourceRoot: String? = defaultDevLocalSourceRoot
+        environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> URL? {
         // 1. Explicit env var
         if let envRaw = environment["QIS_REWRITER_SOURCE_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -110,16 +104,6 @@ public enum Rewriter {
                 return hfSnap
             }
             for cand in plainFolderCandidates(base: cacheDir) {
-                if hasValidWeights(at: cand) { return cand }
-            }
-        }
-
-        // 3. Dev local-folder source (e.g. $QUANTUM_DEV_DATA/QIS/llm-eval)
-        if let devRoot = devLocalSourceRoot?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !devRoot.isEmpty
-        {
-            let devURL = URL(fileURLWithPath: devRoot, isDirectory: true)
-            for cand in plainFolderCandidates(base: devURL) {
                 if hasValidWeights(at: cand) { return cand }
             }
         }
@@ -197,14 +181,12 @@ public struct RewriterDiskCheck: Equatable, Sendable {
     public static func evaluate(
         settings: Settings,
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        devLocalSourceRoot: String? = Rewriter.defaultDevLocalSourceRoot,
         freeBytesOverride: Int64? = nil
     ) -> RewriterDiskCheck {
         let modelsURL = settings.modelsDirectoryURL
         let localSource = Rewriter.resolveLocalSource(
             settings: settings,
-            environment: environment,
-            devLocalSourceRoot: devLocalSourceRoot
+            environment: environment
         )
         let needed = Rewriter.downloadSizeBytes + Rewriter.diskSafetyMarginBytes
         let free = freeBytesOverride ?? SystemHardware.freeDiskBytes(at: modelsURL)
@@ -280,7 +262,6 @@ public enum RewriterInstallError: Error, LocalizedError, Equatable {
 /// Installs the Gemma 4 E4B prompt rewriter component into `<modelsDirectory>/rewriter/gemma-4-e4b-it-4bit/`.
 public final class RewriterInstaller: @unchecked Sendable {
     public let downloader: any WeightsDownloading
-    public var devLocalSourceRoot: String?
     public var environment: [String: String]
 
     private let lock = NSLock()
@@ -288,11 +269,9 @@ public final class RewriterInstaller: @unchecked Sendable {
 
     public init(
         downloader: any WeightsDownloading = WeightsDownloader(),
-        devLocalSourceRoot: String? = Rewriter.defaultDevLocalSourceRoot,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) {
         self.downloader = downloader
-        self.devLocalSourceRoot = devLocalSourceRoot
         self.environment = environment
     }
 
@@ -328,7 +307,6 @@ public final class RewriterInstaller: @unchecked Sendable {
         let check = RewriterDiskCheck.evaluate(
             settings: settings,
             environment: environment,
-            devLocalSourceRoot: devLocalSourceRoot,
             freeBytesOverride: freeBytesOverride
         )
         onProgress?(RewriterInstallProgress(phase: .checkingDisk, fromLocalSource: check.fromLocalSource))
@@ -350,8 +328,7 @@ public final class RewriterInstaller: @unchecked Sendable {
 
         if let localSource = Rewriter.resolveLocalSource(
             settings: settings,
-            environment: environment,
-            devLocalSourceRoot: devLocalSourceRoot
+            environment: environment
         ) {
             try copyDirectoryContents(from: localSource, to: stagingDir, onProgress: onProgress)
         } else {

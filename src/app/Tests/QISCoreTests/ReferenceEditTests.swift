@@ -261,7 +261,9 @@ final class ReferenceEditTests: XCTestCase {
     // MARK: - 5. Real Engine Queue Tests (Qwen 2.1 Edit + FLUX 3 Klein Edit)
 
     func testRealEngineQwen21AndFlux3EditsInQueue() async throws {
-        let repoRoot = URL(fileURLWithPath: "$QUANTUM_DEV_DATA/Projects/Quantum-Diffusion-Server")
+        let repoRoot = URL(fileURLWithPath: #filePath)  // <root>/src/app/Tests/QISCoreTests/<this file>
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
         let releaseEngine = repoRoot.appendingPathComponent("src/engine/.build/release/qis-engine")
         guard FileManager.default.isExecutableFile(atPath: releaseEngine.path) else {
             throw XCTSkip("Release qis-engine not built at \(releaseEngine.path)")

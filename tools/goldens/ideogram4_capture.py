@@ -20,9 +20,9 @@ import json
 import time
 from pathlib import Path
 
+import exact_rope
 import mlx.core as mx
 import numpy as np
-import exact_rope
 from mflux.models.ideogram4.model.ideogram4_text_encoder import Ideogram4PromptEncoder
 from mflux.models.ideogram4.variants.txt2img import ideogram4 as ideo_mod
 from mflux.models.ideogram4.variants.txt2img.ideogram4 import Ideogram4

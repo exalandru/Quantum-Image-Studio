@@ -517,7 +517,7 @@ final class EnhanceTests: XCTestCase {
 
         // Insufficient disk space fails before download
         let fakeDL = FakeRewriterDownloader()
-        let installer = RewriterInstaller(downloader: fakeDL, devLocalSourceRoot: nil, environment: [:])
+        let installer = RewriterInstaller(downloader: fakeDL, environment: [:])
         do {
             _ = try await installer.install(settings: settings, freeBytesOverride: 100_000_000)
             XCTFail("Expected insufficientDiskSpace error")

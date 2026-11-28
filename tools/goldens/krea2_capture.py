@@ -24,9 +24,9 @@ import json
 import time
 from pathlib import Path
 
+import exact_rope
 import mlx.core as mx
 import numpy as np
-import exact_rope
 from mflux.models.common.config.config import Config
 from mflux.models.common.latent_creator.latent_creator import LatentCreator
 from mflux.models.krea2.latent_creator.krea2_latent_creator import Krea2LatentCreator

@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parent.parent
 # sets, kept here so the preview cannot drift from what ships.
 WINDOW = (700, 400)
 ICON_SIZE = 92
-QDS_CENTRE = (190, 185)
+QIS_CENTRE = (190, 185)
 APPLICATIONS_CENTRE = (510, 185)
 LABEL_OFFSET = 34  # baseline below the glyph's bottom edge
 
@@ -68,7 +68,7 @@ def main() -> int:
         print(f"warning: background is {canvas.size}, expected {(WINDOW[0] * 2, WINDOW[1] * 2)}")
 
     glyph = ICON_SIZE * SCALE
-    qds = _icon(ROOT / "assets" / "icons" / "icon.icns", glyph)
+    qis = _icon(ROOT / "assets" / "icons" / "icon.icns", glyph)
     applications = _applications_icon(glyph)
 
     draw = ImageDraw.Draw(canvas, "RGBA")
@@ -76,7 +76,7 @@ def main() -> int:
     font = ImageFont.truetype(font_path, round(12.5 * SCALE)) if Path(font_path).exists() else None
 
     for image, (cx, cy), label in (
-        (qds, QDS_CENTRE, "QDS"),
+        (qis, QIS_CENTRE, "QIS"),
         (applications, APPLICATIONS_CENTRE, "Applications"),
     ):
         x = round(cx * SCALE - glyph / 2)
@@ -96,7 +96,7 @@ def main() -> int:
         )
         draw.text((cx * SCALE - width / 2, text_y), label, font=font, fill=(242, 244, 248, 255))
 
-    out = Path("/tmp/qds-dmg-preview.png")
+    out = Path("/tmp/qis-dmg-preview.png")
     canvas.convert("RGB").save(out)
     print(f"    {out}")
     return 0

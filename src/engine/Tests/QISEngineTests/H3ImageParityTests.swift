@@ -93,7 +93,7 @@ final class H3ImageParityTests: XCTestCase {
     // MARK: - 2. Conditioner (bf16, 51 layers)
 
     func test02ConditionerBF16Parity() throws {
-        let paths = try TestPaths.requireH3ImagePaths()
+        let paths = try TestPaths.requireH3TextEncoderShards()
         let textGolden = try TestPaths.loadGolden("h3image/h3image_text.safetensors")
         let refEmbeds = textGolden["prompt_embeds"]!
 

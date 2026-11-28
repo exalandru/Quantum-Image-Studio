@@ -3,7 +3,7 @@
 
 The disk image shipped no window settings at all, so Finder opened it with its
 defaults: two icons parked top-left in whatever order the filesystem returned
-them, which put **Applications to the left of QDS.app** — a drag that reads
+them, which put **Applications to the left of QIS.app** — a drag that reads
 right-to-left, backwards from every installer people have used. Fixing the
 layout needs a `.DS_Store`; giving the window a face needs a picture, and this
 draws it.
@@ -24,13 +24,13 @@ images on any machine. Regenerating is a deliberate, rare act:
 
 That split also contains the one thing here that is *not* reproducible. The
 wordmark is real text, so it depends on the build machine's fonts — the very
-reason `pack-app-icon.mjs` documents for the app icon. Committing
+reason `scripts/pack-app-icon.mjs` documents for the app icon. Committing
 the render pins it once instead of re-rolling that dice on every build.
 
 ## What is deliberately absent
 
 **The version.** It would have to be redrawn every release, and a stale one is
-worse than none. The volume is already named `QDS <version>`, so Finder puts the
+worse than none. The volume is already named `Quantum Image Studio <version>`, so Finder puts the
 version in the title bar and the sidebar — where it is derived from the bundle
 rather than written down a second time.
 """
@@ -109,7 +109,7 @@ PATHBAR_LANE = (372, HEIGHT)
 #: Where the bands come from: unresolved particles, `(x, y, radius, colour)`.
 #:
 #: Kept out of `CLEAR_LANE` for the same reason the bands are, and pushed left of
-#: the QDS icon (which spans x=144..236): a particle behind a glyph is not
+#: the QIS icon (which spans x=144..236): a particle behind a glyph is not
 #: atmosphere, it is a speck of dirt on the screen.
 PARTICLES = [
     # Above the lane.
@@ -137,7 +137,7 @@ GLOW = (546, 200, 230, 150, 0.30)
 ARROW_Y = 185
 ARROW_X0, ARROW_X1 = 268, 420
 
-WORDMARK = "QUANTUM DIFFUSION SERVER"
+WORDMARK = "QUANTUM IMAGE STUDIO"
 #: Tried in order. `SFNS` is the system typeface the rest of the product is set
 #: in; the others are fallbacks so a machine without it still renders something
 #: rather than failing the build.

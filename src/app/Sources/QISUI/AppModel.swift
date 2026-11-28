@@ -331,22 +331,24 @@ public final class AppModel {
            FileManager.default.isExecutableFile(atPath: bundled.path) {
             return bundled
         }
-        let devCandidates = [
-            "$QUANTUM_DEV_DATA/Projects/Quantum-Diffusion-Server/src/engine/.build/release/qis-engine",
-            "$QUANTUM_DEV_DATA/Projects/Quantum-Diffusion-Server/src/engine/.build/out/Products/Release/qis-engine",
-            "$QUANTUM_DEV_DATA/Projects/Quantum-Diffusion-Server/src/engine/.build/arm64-apple-macosx/release/qis-engine",
-        ]
-        for path in devCandidates where FileManager.default.isExecutableFile(atPath: path) {
-            return URL(fileURLWithPath: path)
+        // Development runs (`swift run`) can point at a built engine with `QIS_ENGINE_PATH`.
+        if let override = ProcessInfo.processInfo.environment["QIS_ENGINE_PATH"], !override.isEmpty,
+           FileManager.default.isExecutableFile(atPath: override) {
+            return URL(fileURLWithPath: override)
         }
         return Bundle.main.executableURL?
             .deletingLastPathComponent()
             .appendingPathComponent("qis-engine")
-            ?? URL(fileURLWithPath: devCandidates[0])
+            ?? URL(fileURLWithPath: "qis-engine")
     }
 
     static func defaultQDSPlaygroundDirectory() -> URL {
-        FileManager.default.homeDirectoryForCurrentUser
+        // `QIS_QDS_PLAYGROUND_DIR` redirects (or, pointed at an empty folder, disables) the QDS import;
+        // used by screenshots and tests so a developer's real QDS library is never pulled in.
+        if let override = ProcessInfo.processInfo.environment["QIS_QDS_PLAYGROUND_DIR"], !override.isEmpty {
+            return URL(fileURLWithPath: override, isDirectory: true)
+        }
+        return FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/com.exalandru.qds/playground", isDirectory: true)
     }
 

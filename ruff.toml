@@ -1,0 +1,12 @@
+# Lints the repository's Python: tools/ (goldens, bench) and scripts/ (DMG artwork).
+# tools/goldens/reference is a frozen copy of the retired QDS server, used only as
+# ground truth for the goldens; it is not linted.
+line-length = 110
+target-version = "py312"
+extend-exclude = ["tools/goldens/reference", "build", "dist", "images"]
+
+[lint]
+select = ["E", "F", "I", "UP", "B"]
+# Research/capture scripts: long tensor expressions are fine, and zip() over equal-length
+# tensors / unused loop indices are idiomatic there. Real defects (F, B023, imports) stay on.
+ignore = ["E501", "B905", "B007"]

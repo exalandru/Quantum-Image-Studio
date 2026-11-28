@@ -1,24 +1,12 @@
-# Logs
-mflux.log
-*.log
-
-# Generated images served for response_format="url"
-images/
-
-# Playground sessions database and images, when `playground_store` is set to a
-# relative path or a test leaves one behind. The shipped default puts the store
-# beside `server-config.json`, not here. Anchored on purpose:
-# `src/dashboard/src/playground/` is source, and a bare `playground/` would
-# swallow it.
-/playground/
-/src/server/playground/
-admin-token
-
 # Project outputs
 dist/
 build/
 .build/
 *.zip
+*.log
+
+# Local generated images / scratch
+images/
 
 # Python
 __pycache__/
@@ -32,11 +20,5 @@ venv/
 .ruff_cache/
 .mypy_cache/
 
-# Node
-node_modules/
-
 # macOS
 .DS_Store
-
-# Built dashboard, shipped as package data by `make build-server`.
-src/server/qds/_dashboard/

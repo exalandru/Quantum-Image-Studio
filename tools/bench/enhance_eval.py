@@ -15,16 +15,15 @@ import random
 import re
 import statistics
 import subprocess
-import sys
 import time
 from pathlib import Path
 from typing import Any
 
-REPO_ROOT = Path("$QUANTUM_DEV_DATA/Projects/Quantum-Diffusion-Server")
+REPO_ROOT = Path(__file__).resolve().parents[2]
 REWRITE_BIN = REPO_ROOT / "src/engine/.build/release/qis-rewrite"
 PROMPTS_DIR = REPO_ROOT / "src/engine/Resources/rewrite"
 PROMPTS_JSON = REPO_ROOT / "tools/bench/enhance_prompts.json"
-MODELS_ROOT = Path("$QUANTUM_DEV_DATA/QIS/llm-eval")
+MODELS_ROOT = Path(os.environ.get("QIS_LLM_EVAL", "$QUANTUM_DEV_DATA/QIS/llm-eval"))
 OUT_DIR = REPO_ROOT / "build/agents/p1-enhance"
 RESULTS_JSON = OUT_DIR / "results.json"
 GATE_JSON = OUT_DIR / "gate.json"
@@ -100,7 +99,7 @@ QBENCH_PROMPTS = [
     },
 ]
 
-# QDS register rule (exact mirror of src/server/qds/rewrite/prompt.py)
+# QDS register rule (exact mirror of the retired QDS server rewrite prompt)
 REGISTER_RULE = (
     "\n\n"
     "The user named the medium themselves, in these words: {register}. Those "
@@ -385,7 +384,7 @@ def run_eval(candidates: list[dict[str, Any]], gate_results: dict[str, Any]) -> 
         banner = json.loads(ready_line)
         print(f"[eval] {key} ready in {banner.get('load_seconds', 0):.2f}s (peak {banner.get('peak_memory_gb', 0):.2f} GB)", flush=True)
 
-        def send_req(payload: dict[str, Any]) -> dict[str, Any]:
+        def send_req(payload: dict[str, Any], proc=proc, key=key) -> dict[str, Any]:
             proc.stdin.write(json.dumps(payload, ensure_ascii=False) + "\n")
             proc.stdin.flush()
             resp_line = proc.stdout.readline()
