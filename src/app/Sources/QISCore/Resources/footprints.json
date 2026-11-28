@@ -8,14 +8,14 @@
       "family": "anima",
       "precisions": {
         "6": {
-          "convertedBytes": 4386226187,
-          "measured": false,
-          "peakMemoryGB": 6.65
+          "convertedBytes": 4386069623,
+          "measured": true,
+          "peakMemoryGB": 6.85
         },
         "8": {
           "convertedBytes": 5474295783,
           "measured": true,
-          "peakMemoryGB": 7.13
+          "peakMemoryGB": 7.19
         }
       }
     },
@@ -52,9 +52,9 @@
           "peakMemoryGB": 23.15
         },
         "6": {
-          "convertedBytes": 51946992083,
-          "measured": false,
-          "peakMemoryGB": 30.78
+          "convertedBytes": 51160093126,
+          "measured": true,
+          "peakMemoryGB": 31.4
         },
         "8": {
           "convertedBytes": 67211613217,
@@ -69,14 +69,14 @@
       "family": "ideogram4",
       "precisions": {
         "4": {
-          "convertedBytes": 15465451746,
-          "measured": false,
-          "peakMemoryGB": 20.86
+          "convertedBytes": 15914514233,
+          "measured": true,
+          "peakMemoryGB": 24.79
         },
         "6": {
-          "convertedBytes": 22041208077,
-          "measured": false,
-          "peakMemoryGB": 27.43
+          "convertedBytes": 22265738785,
+          "measured": true,
+          "peakMemoryGB": 29.4
         },
         "8": {
           "convertedBytes": 28616964409,
@@ -113,19 +113,19 @@
       "family": "qwen21",
       "precisions": {
         "4": {
-          "convertedBytes": 10510234440,
-          "measured": false,
-          "peakMemoryGB": 10.38
+          "convertedBytes": 10521708549,
+          "measured": true,
+          "peakMemoryGB": 14.34
         },
         "6": {
-          "convertedBytes": 14025454408,
-          "measured": false,
-          "peakMemoryGB": 12.16
+          "convertedBytes": 14037006614,
+          "measured": true,
+          "peakMemoryGB": 16.32
         },
         "8": {
-          "convertedBytes": 17540674376,
-          "measured": false,
-          "peakMemoryGB": 13.94
+          "convertedBytes": 17552227158,
+          "measured": true,
+          "peakMemoryGB": 17.89
         }
       }
     }

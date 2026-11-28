@@ -172,7 +172,9 @@ def main() -> None:
             conv = convs.get(conv_key)
             peak = max_measured_footprint(runs, family, bits, res)
 
-            if family == "anima":
+            # Measured runs win for every family; Anima's constants are only the fallback
+            # for a precision the bench has not run yet.
+            if family == "anima" and not (conv is not None and peak is not None):
                 if bits == 8:
                     precisions["8"] = {
                         "convertedBytes": ANIMA_Q8_BYTES,

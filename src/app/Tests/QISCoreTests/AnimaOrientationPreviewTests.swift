@@ -27,12 +27,12 @@ final class AnimaOrientationPreviewTests: XCTestCase {
         XCTAssertEqual(anima.companionRepoID, "circlestone-labs/Anima-Base-v1.0-Diffusers")
         XCTAssertTrue(anima.requiresCompanion)
 
-        // Footprints table has 8 (measured) and 6 (estimated), never 4
+        // Footprints table has 8 and 6 (both measured overnight 2026-11-28), never 4
         let table = try FootprintTable.loadBundled()
         let fp8 = try XCTUnwrap(table.footprint(modelID: "anima", bits: 8))
         let fp6 = try XCTUnwrap(table.footprint(modelID: "anima", bits: 6))
         XCTAssertTrue(fp8.measured)
-        XCTAssertFalse(fp6.measured)
+        XCTAssertTrue(fp6.measured)
         XCTAssertNil(table.footprint(modelID: "anima", bits: 4))
 
         // Recommendation table across EVERY RAM tier (including tiny RAM): 4 bits is NEVER offered

@@ -132,12 +132,14 @@ final class ModelInstallerTests: XCTestCase {
         XCTAssertTrue(table.footprint(modelID: "krea-2-turbo", bits: 8)?.measured == true)
         XCTAssertTrue(table.footprint(modelID: "flux-3-image-klein", bits: 4)?.measured == true)
         XCTAssertTrue(table.footprint(modelID: "ideogram-4", bits: 8)?.measured == true)
-        XCTAssertTrue(table.footprint(modelID: "ideogram-4", bits: 6)?.measured == false)
-        XCTAssertTrue(table.footprint(modelID: "ideogram-4", bits: 4)?.measured == false)
-        XCTAssertTrue(table.footprint(modelID: "qwen-image-2.1", bits: 8)?.measured == false)
+        XCTAssertTrue(table.footprint(modelID: "ideogram-4", bits: 6)?.measured == true)
+        XCTAssertTrue(table.footprint(modelID: "ideogram-4", bits: 4)?.measured == true)
+        XCTAssertTrue(table.footprint(modelID: "qwen-image-2.1", bits: 8)?.measured == true)
+        XCTAssertTrue(table.footprint(modelID: "anima", bits: 6)?.measured == true)
         XCTAssertTrue(table.footprint(modelID: "h3-image", bits: 4)?.measured == true)
+        XCTAssertTrue(table.footprint(modelID: "h3-image", bits: 6)?.measured == true)
+        // H3 q8 (67 GB on disk) has not been run: the only estimate left.
         XCTAssertTrue(table.footprint(modelID: "h3-image", bits: 8)?.measured == false)
-        XCTAssertTrue(table.footprint(modelID: "h3-image", bits: 6)?.measured == false)
     }
 
     // MARK: - Recommendation Logic Table (16/24/32/48/64/96/128 GB x all models + Anima-like)
@@ -147,17 +149,18 @@ final class ModelInstallerTests: XCTestCase {
         let tiers: [Double] = [16, 24, 32, 48, 64, 96, 128]
 
         // Expected recommended bits (nil = does not fit / State E) given 8 GB headroom:
+        // (measured overnight 2026-11-28, footprints.json):
         //   flux-3-image-klein: q8=10.50, q6=9.08, q4=7.72
-        //   qwen-image-2.1:     q8=13.94, q6=12.16, q4=10.38
+        //   qwen-image-2.1:     q8=17.89, q6=16.32, q4=14.34
         //   krea-2-turbo:       q8=19.31, q6=16.04, q4=13.00
-        //   ideogram-4:         q8=34.01, q6=27.43, q4=20.86
-        //   h3-image:           q8=38.41, q6=30.78, q4=23.15
+        //   ideogram-4:         q8=34.01, q6=29.40, q4=24.79
+        //   h3-image:           q8=~38.41, q6=31.40, q4=23.15
         let expected: [String: [Double: Int?]] = [
-            "flux-3-image-klein": [16: 4,   24: 8,   32: 8,  48: 8, 64: 8, 96: 8, 128: 8],
-            "qwen-image-2.1":     [16: nil, 24: 8,   32: 8,  48: 8, 64: 8, 96: 8, 128: 8],
-            "krea-2-turbo":       [16: nil, 24: 4,   32: 8,  48: 8, 64: 8, 96: 8, 128: 8],
-            "ideogram-4":         [16: nil, 24: nil, 32: 4,  48: 8, 64: 8, 96: 8, 128: 8],
-            "h3-image":           [16: nil, 24: nil, 32: 4,  48: 8, 64: 8, 96: 8, 128: 8],
+            "flux-3-image-klein": [16: 4,   24: 8,   32: 8,   48: 8, 64: 8, 96: 8, 128: 8],
+            "qwen-image-2.1":     [16: nil, 24: 4,   32: 8,   48: 8, 64: 8, 96: 8, 128: 8],
+            "krea-2-turbo":       [16: nil, 24: 4,   32: 8,   48: 8, 64: 8, 96: 8, 128: 8],
+            "ideogram-4":         [16: nil, 24: nil, 32: nil, 48: 8, 64: 8, 96: 8, 128: 8],
+            "h3-image":           [16: nil, 24: nil, 32: 4,   48: 8, 64: 8, 96: 8, 128: 8],
         ]
 
         for (modelID, tierMap) in expected {
