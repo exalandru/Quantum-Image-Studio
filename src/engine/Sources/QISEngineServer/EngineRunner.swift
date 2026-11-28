@@ -315,6 +315,7 @@ final class EngineRunner {
                     steps: req.steps,
                     guidance: req.guidance,
                     seeds: seeds,
+                    references: req.references,
                     onPreview: onPreview,
                     shouldCancel: shouldCancel,
                     onEvent: onEvent
@@ -332,6 +333,7 @@ final class EngineRunner {
                     height: req.height,
                     steps: req.steps,
                     seeds: seeds,
+                    references: req.references,
                     onPreview: onPreview,
                     shouldCancel: shouldCancel,
                     onEvent: onEvent

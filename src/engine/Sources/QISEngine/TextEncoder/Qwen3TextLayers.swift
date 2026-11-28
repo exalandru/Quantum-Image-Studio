@@ -25,28 +25,53 @@ final class Qwen3RMSNorm {
     }
 }
 
-/// Matches `Qwen3TextRotaryEmbedding` in `mflux/models/flux2/model/flux2_text_encoder/qwen3_text_rotary_embedding.py`.
+/// Matches `Qwen3TextRotaryEmbedding` in `mflux/models/flux2/model/flux2_text_encoder/qwen3_text_rotary_embedding.py`
+/// and `_TextRotaryEmbedding` (3D multimodal mRoPE) in `src/server/qds/qwen21/conditioner.py`.
 final class Qwen3TextRotaryEmbedding {
     let dim: Int
     let base: Float
     let scalingFactor: Float
     let outputFloat32: Bool
+    let mropeSection: [Int]
     let invFreq: MLXArray
 
-    init(dim: Int, base: Float = 5_000_000.0, scalingFactor: Float = 1.0, outputFloat32: Bool = false) {
+    init(
+        dim: Int,
+        base: Float = 5_000_000.0,
+        scalingFactor: Float = 1.0,
+        outputFloat32: Bool = false,
+        mropeSection: [Int] = [24, 20, 20]
+    ) {
         self.dim = dim
         self.base = base
         self.scalingFactor = scalingFactor
         self.outputFloat32 = outputFloat32
+        self.mropeSection = mropeSection
         self.invFreq = ropeInverseFrequencies(base: Double(base), dim: dim)
     }
 
     func callAsFunction(_ x: MLXArray, positionIds: MLXArray) -> (cos: MLXArray, sin: MLXArray) {
-        let pos2D = positionIds.ndim == 1 ? positionIds.expandedDimensions(axis: 0) : positionIds
-        let invFreq3D = invFreq.expandedDimensions(axes: [0, 1])  // [1, 1, dim/2]
-        let pos3D = pos2D.asType(.float32).expandedDimensions(axis: -1)  // [B, L, 1]
-        let freqs = pos3D * invFreq3D  // [B, L, dim/2]
-        let emb = concatenated([freqs, freqs], axis: -1)  // [B, L, dim]
+        let emb: MLXArray
+        if positionIds.ndim == 3 {
+            // 3D multimodal mRoPE: positionIds has shape [3, B, L]
+            let pos = positionIds.asType(.float32)  // [3, B, L]
+            let freqs = pos.expandedDimensions(axis: -1) * invFreq.expandedDimensions(axes: [0, 1, 2])  // [3, B, L, dim/2]
+            var mixed = freqs[0]  // [B, L, dim/2]
+            let freqCount = invFreq.dim(0)
+            let freqIdx = MLXArray(Int32(0) ..< Int32(freqCount))
+            for axis in 1 ... 2 {
+                let sectionEnd = Int32(mropeSection[axis] * 3)
+                let axisMask = ((freqIdx % Int32(3)) .== Int32(axis)) .&& (freqIdx .< sectionEnd)
+                mixed = which(axisMask.expandedDimensions(axes: [0, 1]), freqs[axis], mixed)
+            }
+            emb = concatenated([mixed, mixed], axis: -1)  // [B, L, dim]
+        } else {
+            let pos2D = positionIds.ndim == 1 ? positionIds.expandedDimensions(axis: 0) : positionIds
+            let invFreq3D = invFreq.expandedDimensions(axes: [0, 1])  // [1, 1, dim/2]
+            let pos3D = pos2D.asType(.float32).expandedDimensions(axis: -1)  // [B, L, 1]
+            let freqs = pos3D * invFreq3D  // [B, L, dim/2]
+            emb = concatenated([freqs, freqs], axis: -1)  // [B, L, dim]
+        }
         let cosVal = scalingFactor == 1.0 ? cos(emb) : cos(emb) * scalingFactor
         let sinVal = scalingFactor == 1.0 ? sin(emb) : sin(emb) * scalingFactor
         if outputFloat32 {

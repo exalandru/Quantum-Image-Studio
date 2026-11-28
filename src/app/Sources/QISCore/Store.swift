@@ -45,6 +45,8 @@ public struct GenerationParams: Codable, Equatable, Sendable {
     public var upscaleModel: String?
     public var sourceGenerationID: String?
     public var sourceImageFilename: String?
+    /// Reference image filenames stored in the library (`images/`) for reference-image edits.
+    public var referenceImages: [String]?
 
     enum CodingKeys: String, CodingKey {
         case sampler
@@ -60,6 +62,7 @@ public struct GenerationParams: Codable, Equatable, Sendable {
         case upscaleModel = "upscale_model"
         case sourceGenerationID = "source_generation_id"
         case sourceImageFilename = "source_image_filename"
+        case referenceImages = "reference_images"
     }
 
     public init(
@@ -75,7 +78,8 @@ public struct GenerationParams: Codable, Equatable, Sendable {
         upscaleScale: Int? = nil,
         upscaleModel: String? = nil,
         sourceGenerationID: String? = nil,
-        sourceImageFilename: String? = nil
+        sourceImageFilename: String? = nil,
+        referenceImages: [String]? = nil
     ) {
         self.sampler = sampler
         self.preset = preset
@@ -90,6 +94,7 @@ public struct GenerationParams: Codable, Equatable, Sendable {
         self.upscaleModel = upscaleModel
         self.sourceGenerationID = sourceGenerationID
         self.sourceImageFilename = sourceImageFilename
+        self.referenceImages = referenceImages
     }
 }
 
@@ -203,6 +208,23 @@ public struct Generation: Codable, Equatable, Sendable, Identifiable {
             return ctx
         }
         return nil
+    }
+
+    /// Reference image filenames for reference-image editing (native or imported QDS edits).
+    public var referenceImageFilenames: [String] {
+        guard !isRefinement, kind != "upscale" else { return [] }
+        if let refs = params.referenceImages, !refs.isEmpty {
+            return refs.filter { !$0.isEmpty }
+        }
+        if let ctx = contextImage, !ctx.isEmpty {
+            return [ctx]
+        }
+        return []
+    }
+
+    /// True when this generation was conditioned on one or more reference images (not img2img/upscale).
+    public var isReferenceEdit: Bool {
+        !referenceImageFilenames.isEmpty
     }
 
     public init(
@@ -1645,12 +1667,19 @@ public final class Store: @unchecked Sendable {
         }
 
         let ctxStmt = try prepare(
-            "SELECT context_image FROM generations WHERE project_id = ? AND context_image IS NOT NULL;"
+            "SELECT context_image, params FROM generations WHERE project_id = ?;"
         )
         defer { sqlite3_finalize(ctxStmt) }
         bindText(ctxStmt, 1, id)
         while sqlite3_step(ctxStmt) == SQLITE_ROW {
-            names.append(columnText(ctxStmt, 0))
+            if let ctx = columnOptionalText(ctxStmt, 0), !ctx.isEmpty {
+                names.append(ctx)
+            }
+            if let paramsJSON = columnOptionalText(ctxStmt, 1),
+               let p = try? JSONDecoder().decode(GenerationParams.self, from: Data(paramsJSON.utf8)),
+               let refs = p.referenceImages {
+                names.append(contentsOf: refs.filter { !$0.isEmpty })
+            }
         }
         return names
     }
@@ -1658,6 +1687,18 @@ public final class Store: @unchecked Sendable {
     private func filterUnreferenced(_ candidates: [String]) throws -> [String] {
         var unique = Array(Set(candidates))
         var unreferenced: [String] = []
+        // Collect all reference_images filenames still referenced by surviving generations.
+        var survivingRefs = Set<String>()
+        let refStmt = try prepare("SELECT params FROM generations WHERE params LIKE '%reference_images%';")
+        defer { sqlite3_finalize(refStmt) }
+        while sqlite3_step(refStmt) == SQLITE_ROW {
+            if let json = columnOptionalText(refStmt, 0),
+               let p = try? JSONDecoder().decode(GenerationParams.self, from: Data(json.utf8)),
+               let refs = p.referenceImages {
+                survivingRefs.formUnion(refs)
+            }
+        }
+
         let stmt = try prepare(
             """
             SELECT 1 FROM images WHERE filename = ?
@@ -1669,6 +1710,7 @@ public final class Store: @unchecked Sendable {
         defer { sqlite3_finalize(stmt) }
         unique.sort()
         for name in unique {
+            if survivingRefs.contains(name) { continue }
             sqlite3_reset(stmt)
             sqlite3_clear_bindings(stmt)
             bindText(stmt, 1, name)

@@ -81,6 +81,12 @@ enum QISVerifyCLI {
                 exit(2)
             }
             mode = .refineVerify(outDir: URL(fileURLWithPath: args[2], isDirectory: true))
+        } else if args[1] == "--edit-verify" {
+            guard args.count >= 3 else {
+                fputs("Usage: qis-verify --edit-verify <out-dir>\n", stderr)
+                exit(2)
+            }
+            mode = .editVerify(outDir: URL(fileURLWithPath: args[2], isDirectory: true))
         } else {
             mode = .fullWorkspace(outDir: URL(fileURLWithPath: args[1], isDirectory: true))
         }
@@ -142,6 +148,7 @@ enum VerifyMode {
     case livePreview(outDir: URL)
     case upscaleVerify(outDir: URL)
     case refineVerify(outDir: URL)
+    case editVerify(outDir: URL)
     case fullWorkspace(outDir: URL)
 }
 
@@ -158,13 +165,20 @@ final class VerifyDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let modelPaths: Paths
-        if case .refineVerify = mode {
+        switch mode {
+        case .refineVerify, .editVerify:
             let tmp = FileManager.default.temporaryDirectory
-                .appendingPathComponent("qis-r1-verify-\(UUID().uuidString)", isDirectory: true)
+                .appendingPathComponent("qis-verify-\(UUID().uuidString)", isDirectory: true)
             tempRoot = tmp
             modelPaths = Paths(root: tmp)
             try? modelPaths.ensureDirectories()
-        } else {
+            if case .editVerify = mode {
+                let stdSettings = Paths.standard().settingsURL
+                if FileManager.default.fileExists(atPath: stdSettings.path) {
+                    try? FileManager.default.copyItem(at: stdSettings, to: modelPaths.settingsURL)
+                }
+            }
+        default:
             modelPaths = Paths.standard()
         }
         let model = AppModel(paths: modelPaths)
@@ -201,6 +215,8 @@ final class VerifyDelegate: NSObject, NSApplicationDelegate {
                 await runUpscaleVerifyCapture(app: model, win: win, outDir: outDir)
             case .refineVerify(let outDir):
                 await runRefineVerifyCapture(app: model, win: win, outDir: outDir)
+            case .editVerify(let outDir):
+                await runEditVerifyCapture(app: model, win: win, outDir: outDir)
             case .fullWorkspace(let outDir):
                 await runFullWorkspaceCapture(app: model, win: win, outputDir: outDir)
             }
@@ -606,6 +622,92 @@ final class VerifyDelegate: NSObject, NSApplicationDelegate {
             where k.contains("refine") || k.contains("Refined")
         {
             fputs(String(format: "[qis-verify] FRAME %@: w=%.1f h=%.1f\n", k, rect.width, rect.height), stderr)
+        }
+
+        app.shutdownOnQuit()
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        NSApp.terminate(nil)
+    }
+
+    private func runEditVerifyCapture(app: AppModel, win: NSWindow, outDir: URL) async {
+        defer {
+            if let tmp = tempRoot {
+                try? FileManager.default.removeItem(at: tmp)
+            }
+        }
+        try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+        setWindowSize(win, width: 1440, height: 900)
+        try? await Task.sleep(nanoseconds: 350_000_000)
+
+        let repoRoot = URL(fileURLWithPath: "$QUANTUM_DEV_DATA/Projects/Quantum-Diffusion-Server")
+        let ref1Src = repoRoot.appendingPathComponent("tools/goldens/fixtures/edit_ref_landscape.png")
+        let ref2Src = repoRoot.appendingPathComponent("tools/goldens/fixtures/edit_ref_portrait.png")
+        let editedSrc = URL(fileURLWithPath: "$QUANTUM_DEV_DATA/QIS/goldens/qwen21/edit_2ref_e2e_512x512.png")
+
+        if let proj = try? app.store.createProject(title: "Editorial Reference Study") {
+            let ref1Name = "e1-ref-landscape.png"
+            let ref2Name = "e1-ref-portrait.png"
+            let editedName = "e1-edited-result.png"
+
+            for (src, dstName) in [(ref1Src, ref1Name), (ref2Src, ref2Name), (editedSrc, editedName)] {
+                if FileManager.default.fileExists(atPath: src.path) {
+                    let dst = app.paths.imageURL(dstName)
+                    try? FileManager.default.copyItem(at: src, to: dst)
+                    _ = try? ThumbnailGenerator.generate(from: dst, to: app.paths.thumbnailURL(dstName))
+                }
+            }
+
+            if let editGen = try? app.store.appendGeneration(
+                projectID: proj.id,
+                prompt: "place the ceramic subject from the first reference inside the sunlit studio from the second reference, editorial photography",
+                modelID: "qwen-image-2.1",
+                kind: "edit",
+                n: 1,
+                width: 1024,
+                height: 1024,
+                steps: 40,
+                params: GenerationParams(referenceImages: [ref1Name, ref2Name]),
+                seeds: [42],
+                contextImage: ref1Name,
+                createdAt: Date().timeIntervalSince1970 - 30
+            ) {
+                _ = try? app.store.transitionGeneration(id: editGen.id, to: .running)
+                _ = try? app.store.addImage(
+                    generationID: editGen.id,
+                    position: 0,
+                    filename: editedName,
+                    seed: 42,
+                    width: 1024,
+                    height: 1024
+                )
+                _ = try? app.store.transitionGeneration(id: editGen.id, to: .completed)
+            }
+
+            app.selectProject(proj.id)
+            app.setWorkspaceTab(.prompts)
+            app.toast = nil
+
+            // 1. Edited entry with its 2 reference chips (composer Context row empty)
+            app.composerReferenceFilenames = []
+            app.prompt = ""
+            app.selectModel("qwen-image-2.1")
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            capture(win: win, to: outDir.appendingPathComponent("e1-edited-entry-chips.png"))
+            fputs("[qis-verify] captured e1-edited-entry-chips.png\n", stderr)
+
+            // 2. Context row with 2 reference chips for Qwen-Image 2.1
+            app.composerReferenceFilenames = [ref1Name, ref2Name]
+            app.prompt = "combine both references into a warm afternoon architectural still life"
+            app.selectModel("qwen-image-2.1")
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            capture(win: win, to: outDir.appendingPathComponent("e1-context-qwen-2chips.png"))
+            fputs("[qis-verify] captured e1-context-qwen-2chips.png (hint=\(app.contextRowHint))\n", stderr)
+
+            // 3. Context row with 2 reference chips for Ideogram 4 (hint + non-disabled Generate button)
+            app.selectModel("ideogram-4")
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            capture(win: win, to: outDir.appendingPathComponent("e1-context-ideogram-hint.png"))
+            fputs("[qis-verify] captured e1-context-ideogram-hint.png (hint=\(app.contextRowHint), btn=\(app.generateButtonTitle))\n", stderr)
         }
 
         app.shutdownOnQuit()

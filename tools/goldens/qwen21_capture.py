@@ -26,9 +26,15 @@ import numpy as np
 from mlx import nn
 from PIL import Image
 
-from qds.qwen21.conditioner import DROP_IDX, IMAGE_PAD_TOKEN_ID, encode_prompt, format_prompt
+from qds.qwen21.conditioner import (
+    DROP_IDX,
+    IMAGE_PAD_TOKEN_ID,
+    build_position_ids,
+    encode_prompt,
+    format_prompt,
+)
 from qds.qwen21.latent_creator import Qwen21LatentCreator
-from qds.qwen21.model import Qwen21
+from qds.qwen21.model import Qwen21, prepare_condition_images
 from qds.qwen21.scheduler import Qwen21FlowMatchScheduler
 from qds.qwen21.transformer import Qwen21KVCache
 
@@ -593,9 +599,236 @@ def part_vae(model: Qwen21, out: Path, meta: dict) -> None:
     }
 
 
+EDIT_PROMPT = "combine the geometric shapes into a minimalist poster on warm cream paper"
+FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
+EDIT_FIXTURES = [
+    FIXTURES_DIR / "edit_ref_landscape.png",
+    FIXTURES_DIR / "edit_ref_portrait.png",
+]
+
+
+def part_edit(model: Qwen21, out: Path, meta: dict) -> None:
+    """Capture 1-ref and 2-ref edit goldens: vision/text conditioning, ref latents, step-0 transformer, 512² e2e."""
+    print("[edit]")
+    te = model.text_encoder
+    proc = model.tokenizers["processor"]
+    tr = model.transformer
+    width, height, steps = 512, 512, 8
+    output_resolution = 1024
+
+    for n_refs in (1, 2):
+        ref_paths = EDIT_FIXTURES[:n_refs]
+        tag_prefix = f"edit_{n_refs}ref"
+        print(f"  [{tag_prefix}] {[p.name for p in ref_paths]}")
+
+        raw_imgs = [Image.open(p) for p in ref_paths]
+        vae_imgs, vision_imgs, ref_sizes = prepare_condition_images(
+            raw_imgs,
+            output_resolution=output_resolution,
+        )
+
+        # 1. Text + Vision conditioning capture
+        formatted = format_prompt(EDIT_PROMPT, num_images=len(vision_imgs))
+        inputs = proc(
+            text=[formatted],
+            images=vision_imgs,
+            padding=True,
+            padding_side="left",
+            return_tensors="np",
+        )
+        input_ids = mx.array(inputs["input_ids"])
+        attention_mask = mx.array(inputs["attention_mask"])
+        pixel_values = mx.array(inputs["pixel_values"])
+        image_grid_thw = mx.array(inputs["image_grid_thw"])
+        mm_token_type_ids = mx.array(inputs["mm_token_type_ids"])
+
+        position_ids = build_position_ids(
+            input_ids=input_ids,
+            mm_token_type_ids=mm_token_type_ids,
+            image_grid_thw=image_grid_thw,
+            attention_mask=attention_mask,
+            spatial_merge_size=te.model.visual.spatial_merge_size,
+        )
+        image_embeds, deepstack_embeds = te.model.visual(
+            pixel_values,
+            image_grid_thw,
+            return_deepstack=True,
+        )
+        prompt_embeds, prompt_mask, image_pad_mask = encode_prompt(
+            text_encoder=te,
+            processor=proc,
+            prompt=EDIT_PROMPT,
+            images=vision_imgs,
+        )
+        mx.eval(image_embeds, *(deepstack_embeds or []), prompt_embeds, prompt_mask, image_pad_mask, position_ids)
+
+        text_tensors: dict[str, mx.array | np.ndarray] = {
+            "input_ids": input_ids.astype(mx.int32),
+            "attention_mask": attention_mask.astype(mx.int32),
+            "mm_token_type_ids": mm_token_type_ids.astype(mx.int32),
+            "pixel_values": pixel_values,
+            "image_grid_thw": image_grid_thw.astype(mx.int32),
+            "position_ids": position_ids.astype(mx.int32),
+            "image_embeds": image_embeds,
+            "prompt_embeds": prompt_embeds,
+            "prompt_mask": prompt_mask.astype(mx.int32),
+            "image_pad_mask": image_pad_mask.astype(mx.int32),
+        }
+        for ds_i, ds_t in enumerate(deepstack_embeds or []):
+            text_tensors[f"deepstack_{ds_i}"] = ds_t
+        save(out / f"{tag_prefix}_text.safetensors", text_tensors)
+
+        # 2. VAE encode reference images
+        vae_latent_list = []
+        for idx_r, vimg in enumerate(vae_imgs):
+            arr = mx.array(np.array(vimg)).astype(mx.float32) / 127.5 - 1.0
+            arr = arr.transpose(2, 0, 1)[None, :, :, :]
+            clean = model.vae.encode(arr)
+            if clean.ndim == 5:
+                clean = clean.squeeze(2)
+            vae_latent_list.append(Qwen21LatentCreator.pack_latents(clean))
+        input_images_latents = mx.concatenate(vae_latent_list, axis=1)
+        img_shapes = [
+            [
+                *[(1, h // 16, w // 16) for w, h in ref_sizes],
+                (1, height // 16, width // 16),
+            ]
+        ]
+        img_shapes_arr = np.array(img_shapes[0], dtype=np.int32)
+
+        latents = Qwen21LatentCreator.create_noise(seed=SEED, height=height, width=width)
+        flow_scheduler = Qwen21FlowMatchScheduler(
+            num_inference_steps=steps,
+            image_seq_len=latents.shape[1],
+        )
+        target_slots = mx.ones((1, latents.shape[1] // 4), dtype=mx.bool_)
+        full_pad_mask = mx.concatenate([image_pad_mask, target_slots], axis=1)
+        mx.eval(input_images_latents, latents, full_pad_mask)
+
+        # 3. Transformer step 0 stage-by-stage trace (kv extract mode)
+        num_blocks = len(tr.transformer_blocks)
+        ts0 = mx.array([flow_scheduler.timesteps[0] / 1000.0], dtype=latents.dtype)
+        latent_input0 = mx.concatenate([input_images_latents, latents], axis=1)
+        trace_cache = Qwen21KVCache(num_blocks)
+        ref_cache = Qwen21KVCache(num_blocks)
+        trace_out, tr_rec = _transformer_trace(
+            tr,
+            hidden_states=latent_input0,
+            encoder_hidden_states=prompt_embeds,
+            timestep=ts0,
+            img_shapes=img_shapes,
+            img_mask=full_pad_mask,
+            kv_cache=trace_cache,
+            kv_cache_mode="extract",
+        )
+        ref_out = tr(
+            hidden_states=latent_input0,
+            timestep=ts0,
+            encoder_hidden_states=prompt_embeds,
+            encoder_hidden_states_mask=prompt_mask,
+            img_shapes=img_shapes,
+            img_mask=full_pad_mask,
+            kv_cache=ref_cache,
+            kv_cache_mode="extract",
+        )
+        mx.eval(trace_out, ref_out)
+        tr_diff = float(mx.max(mx.abs(trace_out.astype(mx.float32) - ref_out.astype(mx.float32))))
+        assert tr_diff == 0.0, f"{tag_prefix} transformer s0 mirror mismatch: {tr_diff}"
+        tr_rec["out_module"] = ref_out
+        tr_rec["input_images_latents"] = input_images_latents
+        tr_rec["img_shapes"] = img_shapes_arr
+        save(out / f"{tag_prefix}_transformer_s0.safetensors", tr_rec)
+
+        # 4. End-to-end 8-step 512x512 edit mirror + generate_image check
+        e2e_rec: dict[str, mx.array | np.ndarray] = {
+            "sigmas": flow_scheduler.sigmas.astype(np.float32),
+            "timesteps": flow_scheduler.timesteps.astype(np.float32),
+            "noise": latents,
+            "input_images_latents": input_images_latents,
+            "img_shapes": img_shapes_arr,
+            "prompt_embeds": prompt_embeds,
+            "image_pad_mask": full_pad_mask.astype(mx.int32),
+        }
+        cond_cache = Qwen21KVCache(num_blocks)
+        cur_latents = latents
+        t0 = time.perf_counter()
+        for i, t in enumerate(flow_scheduler.timesteps):
+            kv_mode = "extract" if i == 0 else "cached"
+            timestep = mx.array([t / 1000.0], dtype=cur_latents.dtype)
+            latent_input = mx.concatenate([input_images_latents, cur_latents], axis=1)
+            noise_pred = tr(
+                hidden_states=latent_input,
+                timestep=timestep,
+                encoder_hidden_states=prompt_embeds,
+                encoder_hidden_states_mask=prompt_mask,
+                img_shapes=img_shapes,
+                img_mask=full_pad_mask,
+                kv_cache=cond_cache,
+                kv_cache_mode=kv_mode,
+            )
+            noise_pred = noise_pred[:, -cur_latents.shape[1] :]
+            cur_latents = flow_scheduler.step(noise=noise_pred, timestep_idx=i, latents=cur_latents)
+            mx.eval(noise_pred, cur_latents)
+            e2e_rec[f"noise_pred_{i}"] = noise_pred
+            e2e_rec[f"latents_{i}"] = cur_latents
+        denoise_s = time.perf_counter() - t0
+
+        unpacked = Qwen21LatentCreator.unpack_latents(cur_latents, height=height, width=width)
+        decoded = model.vae.decode(unpacked)
+        if decoded.ndim == 5:
+            decoded = decoded.squeeze(2)
+        mx.eval(decoded)
+        e2e_rec["decoded"] = decoded
+        save(out / f"{tag_prefix}_e2e_512x512.safetensors", e2e_rec)
+
+        decoded_hwc = decoded.transpose(0, 2, 3, 1)
+        pixel_array = mx.clip((decoded_hwc[0] + 1.0) * 127.5, 0, 255).astype(mx.uint8)
+        mx.eval(pixel_array)
+        pil_img = Image.fromarray(np.array(pixel_array, copy=True), mode="RGBA")
+        pil_img.save(out / f"{tag_prefix}_e2e_512x512.png")
+
+        # Cross-check against Qwen21.generate_image
+        gen_ref = model.generate_image(
+            seed=SEED,
+            prompt=EDIT_PROMPT,
+            image_paths=ref_paths,
+            num_inference_steps=steps,
+            height=height,
+            width=width,
+            guidance=1.0,
+            output_resolution=output_resolution,
+        )
+        d = np.abs(np.asarray(gen_ref.image.convert("RGBA")).astype(np.int16) - np.asarray(pil_img).astype(np.int16))
+        max_d = int(d.max())
+        print(f"  {tag_prefix} mirror vs generate_image: max {max_d} mean {float(d.mean()):.3f} (uint8)")
+        assert max_d == 0, f"{tag_prefix} e2e mirror vs generate_image mismatch: max_abs={max_d}"
+
+        meta[tag_prefix] = {
+            "prompt": EDIT_PROMPT,
+            "fixtures": [p.name for p in ref_paths],
+            "ref_sizes": [list(s) for s in ref_sizes],
+            "img_shapes": [list(s) for s in img_shapes[0]],
+            "output_resolution": output_resolution,
+            "seed": SEED,
+            "steps": steps,
+            "w": width,
+            "h": height,
+            "denoise_s": round(denoise_s, 2),
+            "transformer_s0_mirror_diff": tr_diff,
+            "e2e_mirror_max_abs_u8": max_d,
+            "dtype": dtype_of(model),
+        }
+
+
 def _patch_processor_without_torchvision() -> None:
-    """Allow `AutoProcessor.from_pretrained` to load text-only `AutoTokenizer` when torchvision is absent."""
-    from transformers import AutoProcessor, AutoTokenizer
+    """Allow `AutoProcessor.from_pretrained` to load image+text `Qwen3VLProcessor` when torchvision is absent."""
+    from transformers import AutoProcessor, AutoTokenizer, Qwen2VLImageProcessor, Qwen3VLProcessor
+
+    class _ImageOnlyQwen3VLProcessor(Qwen3VLProcessor):
+        def check_argument_for_proper_class(self, argument_name, argument):
+            if argument_name == "video_processor" and argument is None:
+                return
+            super().check_argument_for_proper_class(argument_name, argument)
 
     orig_from_pretrained = AutoProcessor.from_pretrained.__func__
 
@@ -606,7 +839,9 @@ def _patch_processor_without_torchvision() -> None:
         except ImportError as exc:
             if "Torchvision" not in str(exc) and "torchvision" not in str(exc):
                 raise
-            return AutoTokenizer.from_pretrained(pretrained_model_name_or_path, *args, **kwargs)
+            ip = Qwen2VLImageProcessor.from_pretrained(pretrained_model_name_or_path, *args, **kwargs)
+            tok = AutoTokenizer.from_pretrained(pretrained_model_name_or_path, *args, **kwargs)
+            return _ImageOnlyQwen3VLProcessor(image_processor=ip, tokenizer=tok, video_processor=None)
 
     AutoProcessor.from_pretrained = _from_pretrained
 
@@ -615,7 +850,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--model-path", type=str, default=DEFAULT_MODEL_PATH)
-    ap.add_argument("--part", default="all", choices=["text", "transformer", "e2e", "vae", "all"])
+    ap.add_argument("--part", default="all", choices=["text", "transformer", "e2e", "vae", "edit", "all"])
     args = ap.parse_args()
 
     exact_rope.install()
@@ -632,9 +867,9 @@ def main() -> None:
     meta["weights_dtype"] = dtype_of(model)
     meta["model_path"] = args.model_path
 
-    parts = ["text", "transformer", "e2e", "vae"] if args.part == "all" else [args.part]
+    parts = ["text", "transformer", "e2e", "vae", "edit"] if args.part == "all" else [args.part]
     for p in parts:
-        {"text": part_text, "transformer": part_transformer, "e2e": part_e2e, "vae": part_vae}[p](
+        {"text": part_text, "transformer": part_transformer, "e2e": part_e2e, "vae": part_vae, "edit": part_edit}[p](
             model, args.out, meta
         )
         meta_path.write_text(json.dumps(meta, indent=2))

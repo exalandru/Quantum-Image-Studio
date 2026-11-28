@@ -12,6 +12,8 @@ public enum Flux3Constants {
     public static let textOutputHiddenIndices: [Int] = [4, 8, 12, 16, 20, 24, 28, 32]
     public static let textMaxLength: Int = 4096
     public static let textPadMultiple: Int = 80
+    /// Published ceiling on edit reference images (`Flux3ReferenceImages.MAX_REFERENCES` in mflux 0.24).
+    public static let maxReferenceImages: Int = 10
 }
 
 /// Configuration for `Flux3Transformer` matching `transformer/config.json` and mflux `Flux3Transformer`.

@@ -230,6 +230,39 @@ private struct FeedEntryCard: View {
                         .accessibilityIdentifier("feed.refinedFromChip")
                         .trackControlFrame("feed.refinedFromChip")
                     }
+                    if root.isReferenceEdit {
+                        ForEach(Array(root.referenceImageFilenames.enumerated()), id: \.offset) { idx, refFile in
+                            Button {
+                                app.revealRefinedSource(filename: refFile)
+                            } label: {
+                                HStack(spacing: Theme.s1) {
+                                    if let nsImg = ImageCache.thumbnail(for: refFile, paths: app.paths) {
+                                        Image(nsImage: nsImg)
+                                            .resizable()
+                                            .scaledToFill()
+                                            .frame(width: 20, height: 20)
+                                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                                    } else {
+                                        RoundedRectangle(cornerRadius: 4)
+                                            .fill(Theme.bg)
+                                            .frame(width: 20, height: 20)
+                                    }
+                                    Text("Ref \(idx + 1)")
+                                        .font(Theme.fontXS(.medium))
+                                        .foregroundStyle(Theme.muted)
+                                }
+                                .padding(.leading, 4)
+                                .padding(.trailing, 8)
+                                .frame(height: Theme.controlSm)
+                                .background(RoundedRectangle(cornerRadius: Theme.radius).fill(Theme.sunken))
+                                .overlay(RoundedRectangle(cornerRadius: Theme.radius).stroke(Theme.line, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                            .help("Reference image \(idx + 1)")
+                            .accessibilityIdentifier("feed.referenceChip.\(idx)")
+                            .trackControlFrame("feed.referenceChip.\(idx)")
+                        }
+                    }
                     ForEach(uniqueModels) { m in
                         Tag(text: m.label, dotColor: Theme.modelColor(for: m.family))
                     }
@@ -458,6 +491,15 @@ private struct ImageTileView: View {
                 VStack {
                     HStack(spacing: 4) {
                         Spacer()
+                        OverlayIconButton(
+                            symbol: "photo.badge.plus",
+                            help: "Use as reference"
+                        ) {
+                            app.addReferenceImage(filename: item.storedImage.filename)
+                        }
+                        .accessibilityIdentifier("feed.tileAction.useAsReference")
+                        .trackControlFrame("feed.tileAction.useAsReference")
+
                         if app.canRefine(item) {
                             OverlayIconButton(
                                 symbol: "sparkles",

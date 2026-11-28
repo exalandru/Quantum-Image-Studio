@@ -150,6 +150,8 @@ public final class Qwen21Pipeline {
         steps: Int = Qwen21Constants.defaultSteps,
         guidance: Float = Qwen21Constants.defaultGuidance,
         seeds: [UInt64],
+        references: [URL] = [],
+        outputResolution: Int = Qwen21Constants.defaultOutputResolution,
         useKVCache: Bool = true,
         progress: ((Int, Int, MLXArray) -> Void)? = nil,
         onPreview: ((_ imageIndex: Int, _ step: Int, _ steps: Int, _ unpackedX0: MLXArray) -> Void)? = nil,
@@ -163,6 +165,12 @@ public final class Qwen21Pipeline {
         var totalDecodeSeconds = 0.0
 
         try Qwen21LatentCreator.validateDimensions(width: width, height: height)
+        if references.count > Qwen21Constants.maxReferenceImages {
+            throw Qwen21ReferenceError.tooManyReferences(
+                count: references.count,
+                max: Qwen21Constants.maxReferenceImages
+            )
+        }
 
         guard !seeds.isEmpty else {
             return Qwen21GenerationMetrics(
@@ -174,6 +182,10 @@ public final class Qwen21Pipeline {
                 peakMemoryBytes: Memory.peakMemory
             )
         }
+
+        let preparedRefs: Qwen21PreparedReferences? = references.isEmpty
+            ? nil
+            : try Qwen21ReferenceImages.prepare(urls: references, outputResolution: outputResolution)
 
         // 1. Load conditioner, encode prompt (and negative prompt if true CFG) once, then release
         //    and clear cache before loading/running the transformer.
@@ -224,18 +236,42 @@ public final class Qwen21Pipeline {
             if shouldCancel?() == true { throw QISCancelled() }
             onEvent?(.stage(.encode))
             let encStart = CFAbsoluteTimeGetCurrent()
-            let pos = activeConditioner.encodePrompt(prompt)
+            let visionImgs = preparedRefs?.visionRGBImages ?? []
+            let pos = activeConditioner.encodePrompt(prompt, images: visionImgs)
             posPadMask = pos.imagePadMask + targetSlots
             eval(pos.promptEmbeds)
             posEncoded = pos
 
             if doTrueCFG, let negativePrompt {
-                let neg = activeConditioner.encodePrompt(negativePrompt)
+                let neg = activeConditioner.encodePrompt(negativePrompt, images: visionImgs)
                 eval(neg.promptEmbeds)
                 negEncoded = neg
                 negPadMask = neg.imagePadMask + targetSlots
             }
             encodeSeconds = CFAbsoluteTimeGetCurrent() - encStart
+        }
+
+        // 1b. If references are provided, ensure VAE is loaded and encode reference images once.
+        let inputImagesLatents: MLXArray?
+        if let preparedRefs, !preparedRefs.vaeRGBAImages.isEmpty {
+            if shouldCancel?() == true { throw QISCancelled() }
+            let activeVAE = try ensureVAE(loadSeconds: &loadSeconds, onEvent: onEvent)
+            var vaeLatentList: [MLXArray] = []
+            vaeLatentList.reserveCapacity(preparedRefs.vaeRGBAImages.count)
+            for ref in preparedRefs.vaeRGBAImages {
+                let arr = Qwen21ReferenceImages.vaeInputArray(width: ref.width, height: ref.height, rgba: ref.rgba)
+                var clean = activeVAE.encode(arr)
+                if clean.ndim == 5 {
+                    clean = clean.squeezed(axis: 2)
+                }
+                vaeLatentList.append(Qwen21LatentCreator.packLatents(clean))
+            }
+            let combined = vaeLatentList.count == 1 ? vaeLatentList[0] : concatenated(vaeLatentList, axis: 1)
+            eval(combined)
+            inputImagesLatents = combined
+            Memory.clearCache()
+        } else {
+            inputImagesLatents = nil
         }
 
         // 2. Ensure transformer is loaded.
@@ -271,7 +307,10 @@ public final class Qwen21Pipeline {
             numInferenceSteps: steps,
             imageSeqLen: imageSeqLen
         )
-        let imgShapes: [(t: Int, h: Int, w: Int)] = [(t: 1, h: latentH, w: latentW)]
+        let refShapes: [(t: Int, h: Int, w: Int)] = (preparedRefs?.sizes ?? []).map {
+            (t: 1, h: $0.height / Qwen21Constants.vaeScaleFactor, w: $0.width / Qwen21Constants.vaeScaleFactor)
+        }
+        let imgShapes: [(t: Int, h: Int, w: Int)] = refShapes + [(t: 1, h: latentH, w: latentW)]
         let cacheEnabled = useKVCache && activeTransformer.config.causalCondition
         stepSeconds.reserveCapacity(steps * seeds.count)
 
@@ -293,9 +332,15 @@ public final class Qwen21Pipeline {
                     let stepStart = CFAbsoluteTimeGetCurrent()
                     let kvMode: Qwen21KVCacheMode? = cacheEnabled ? (i == 0 ? .extract : .cached) : nil
                     let ts = MLXArray([Float(scheduler.timesteps[i] / 1000.0)]).asType(latents.dtype)
+                    let latentInput: MLXArray
+                    if let refLatents = inputImagesLatents {
+                        latentInput = concatenated([refLatents, latents], axis: 1)
+                    } else {
+                        latentInput = latents
+                    }
 
                     let rawPred = activeTransformer(
-                        hiddenStates: latents,
+                        hiddenStates: latentInput,
                         encoderHiddenStates: posEncoded.promptEmbeds,
                         timestep: ts,
                         imgShapes: imgShapes,
@@ -308,7 +353,7 @@ public final class Qwen21Pipeline {
 
                     if doTrueCFG, let negEncoded, let negPadMask {
                         let rawNeg = activeTransformer(
-                            hiddenStates: latents,
+                            hiddenStates: latentInput,
                             encoderHiddenStates: negEncoded.promptEmbeds,
                             timestep: ts,
                             imgShapes: imgShapes,
@@ -340,26 +385,7 @@ public final class Qwen21Pipeline {
             Memory.clearCache()
 
             if shouldCancel?() == true { throw QISCancelled() }
-            let activeVAE: QwenImage21VAE
-            if let existing = vae {
-                activeVAE = existing
-            } else {
-                onEvent?(.loading(component: .vae))
-                let vaeLoadStart = CFAbsoluteTimeGetCurrent()
-                let vaeURL: URL
-                switch source {
-                case .original(let paths, _):
-                    vaeURL = paths.vaeURL
-                case .converted(let model):
-                    vaeURL = try model.safetensorsURLs(for: .vae)[0]
-                }
-                let loaded = try QwenImage21VAE(safetensors: vaeURL)
-                let dt = CFAbsoluteTimeGetCurrent() - vaeLoadStart
-                loadSeconds += dt
-                vae = loaded
-                activeVAE = loaded
-                onEvent?(.loaded(component: .vae, seconds: dt))
-            }
+            let activeVAE = try ensureVAE(loadSeconds: &loadSeconds, onEvent: onEvent)
 
             if shouldCancel?() == true { throw QISCancelled() }
             onEvent?(.stage(.decode))
@@ -385,5 +411,29 @@ public final class Qwen21Pipeline {
             totalSeconds: totalSeconds,
             peakMemoryBytes: Memory.peakMemory
         )
+    }
+
+    private func ensureVAE(
+        loadSeconds: inout Double,
+        onEvent: ((QISPipelineEvent) -> Void)?
+    ) throws -> QwenImage21VAE {
+        if let existing = vae {
+            return existing
+        }
+        onEvent?(.loading(component: .vae))
+        let vaeLoadStart = CFAbsoluteTimeGetCurrent()
+        let vaeURL: URL
+        switch source {
+        case .original(let paths, _):
+            vaeURL = paths.vaeURL
+        case .converted(let model):
+            vaeURL = try model.safetensorsURLs(for: .vae)[0]
+        }
+        let loaded = try QwenImage21VAE(safetensors: vaeURL)
+        let dt = CFAbsoluteTimeGetCurrent() - vaeLoadStart
+        loadSeconds += dt
+        vae = loaded
+        onEvent?(.loaded(component: .vae, seconds: dt))
+        return loaded
     }
 }

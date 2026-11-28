@@ -15,6 +15,9 @@ public struct Qwen3TextConfig: Sendable, Equatable {
     public let useFP8Linear: Bool
     public let loadFinalNorm: Bool
     public let ropeOutputFloat32: Bool
+    public let loadVisionTower: Bool
+    public let visionConfig: Qwen3VLVisionConfig?
+    public let mropeSection: [Int]
 
     public init(
         vocabSize: Int = 151_936,
@@ -28,7 +31,10 @@ public struct Qwen3TextConfig: Sendable, Equatable {
         headDim: Int = 128,
         useFP8Linear: Bool = false,
         loadFinalNorm: Bool = true,
-        ropeOutputFloat32: Bool = false
+        ropeOutputFloat32: Bool = false,
+        loadVisionTower: Bool = false,
+        visionConfig: Qwen3VLVisionConfig? = nil,
+        mropeSection: [Int] = [24, 20, 20]
     ) {
         self.vocabSize = vocabSize
         self.hiddenSize = hiddenSize
@@ -42,6 +48,9 @@ public struct Qwen3TextConfig: Sendable, Equatable {
         self.useFP8Linear = useFP8Linear
         self.loadFinalNorm = loadFinalNorm
         self.ropeOutputFloat32 = ropeOutputFloat32
+        self.loadVisionTower = loadVisionTower
+        self.visionConfig = visionConfig
+        self.mropeSection = mropeSection
     }
 
     public static let krea2 = Qwen3TextConfig()
@@ -77,9 +86,9 @@ public struct Qwen3TextConfig: Sendable, Equatable {
         loadFinalNorm: false
     )
 
-    /// Qwen-Image 2.1 conditioner: Qwen3-VL 8B (36 × 4096, bf16), tapped at the final decoder layer
-    /// before the final RMSNorm (`hidden_states[36]`). Uses float32 RoPE cos/sin matching
-    /// `qds/qwen21/conditioner.py`'s `_TextRotaryEmbedding`.
+    /// Qwen-Image 2.1 conditioner: Qwen3-VL 8B (36 × 4096, bf16) + 27-layer vision tower,
+    /// tapped at the final decoder layer before the final RMSNorm (`hidden_states[36]`).
+    /// Uses float32 RoPE cos/sin matching `qds/qwen21/conditioner.py`'s `_TextRotaryEmbedding`.
     public static let qwen21 = Qwen3TextConfig(
         vocabSize: 151_936,
         hiddenSize: 4096,
@@ -92,7 +101,10 @@ public struct Qwen3TextConfig: Sendable, Equatable {
         headDim: 128,
         useFP8Linear: false,
         loadFinalNorm: false,
-        ropeOutputFloat32: true
+        ropeOutputFloat32: true,
+        loadVisionTower: true,
+        visionConfig: .qwen21,
+        mropeSection: [24, 20, 20]
     )
 
     /// FLUX 3 Image Klein conditioner: Qwen3-VL-4B language tower truncated to decoder layers 0..31

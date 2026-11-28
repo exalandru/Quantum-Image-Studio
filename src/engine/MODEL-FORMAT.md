@@ -1,8 +1,13 @@
-# QIS Converted Model Format (v1)
+# QIS Converted Model Format (v2)
 
 QIS converts official HuggingFace model snapshots on-device into prequantized MLX affine directories
 (8, 6, or 4 bits, group size 64) and deletes the downloaded originals afterwards. Nothing is
 published.
+
+- **Format v2** (current): adds the Qwen3-VL vision tower (`model.visual.*`, 351 tensors) to
+  `qwen21`'s `text_encoder/` component so reference-image editing works offline. `qwen21` requires
+  `formatVersion >= 2` (v1 directories are treated as "needs update"); all other families
+  (`krea2`, `flux3`, `anima`, `ideogram4`, `h3image`) remain compatible with `formatVersion >= 1`.
 
 ## Directory Layout
 
@@ -98,9 +103,11 @@ Each quantized `.safetensors` shard stores MLX affine quantized tensors (`mode =
 ## Per-Family Quantization Predicates (`predicateVersion = 1`)
 
 Common rule: only 2D `.weight` tensors with `shape[1] % 64 == 0` are eligible. VAEs are always kept
-in their original dtype. Unused Qwen3-VL keys (`visual.*`, `model.visual.*`, `lm_head.*`, and
-truncated tail layers beyond each family's `Qwen3TextConfig.numHiddenLayers`) are omitted during
-conversion.
+in their original dtype. Unused Qwen3-VL keys (`lm_head.*`, truncated tail layers beyond each
+family's `Qwen3TextConfig.numHiddenLayers`, and `visual.*` / `model.visual.*` for text-only families)
+are omitted during conversion. For `qwen21` (v2), `model.visual.*` is retained in `text_encoder/`
+with its 2D linears (`shape[1] % 64 == 0`) quantized and `pos_embed.weight`, `patch_embed.proj.*`,
+`mlp.linear_fc2.*` (`in=4304`), norms, and biases kept in bf16.
 
 | Family | Component | Quantized | Kept Unquantized (and why) | Divergence vs mflux 0.24 |
 |---|---|---|---|---|

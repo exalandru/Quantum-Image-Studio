@@ -136,6 +136,8 @@ public final class AppModel {
     public var composerInitImageFilename: String? = nil
     public var composerInitStrength: Double = Catalogue.defaultRefineStrength
     public var composerInitSourceGenerationID: String? = nil
+    /// Reference images attached in the composer Context row (stored as filenames in `paths.imagesDir`).
+    public var composerReferenceFilenames: [String] = []
     public var forceHoverTileFilename: String? = nil
     var promptError: Bool = false
     var generateErrorLabel: String?
@@ -600,6 +602,7 @@ public final class AppModel {
     enum ModelInstallState: Equatable {
         case loaded
         case onDisk
+        case needsUpdate
         case notDownloaded
         case comingSoon
     }
@@ -611,8 +614,13 @@ public final class AppModel {
         if loadedModelID == model.id && engine.isRunning {
             return .loaded
         }
-        if let resolved = weightsByModelID[model.id], resolved.allFilesPresent {
-            return .onDisk
+        if let resolved = weightsByModelID[model.id] {
+            if resolved.allFilesPresent {
+                return .onDisk
+            }
+            if resolved.needsUpdate {
+                return .needsUpdate
+            }
         }
         return .notDownloaded
     }
@@ -633,16 +641,18 @@ public final class AppModel {
         switch model.family {
         case .krea2:
             parts.append("\(model.capabilities.defaultSteps) steps")
+            parts.append("image-to-image from one image")
             if let maxD = model.capabilities.sizeRules.maxDimension {
                 parts.append("max \(maxD) px")
             }
-            parts.append("fast distilled")
         case .qwen21:
             parts.append("\(model.capabilities.defaultSteps) steps")
+            parts.append("edits with reference images")
             parts.append("negative prompt + guidance")
         case .flux3:
             parts.append("\(model.capabilities.defaultSteps) steps")
-            parts.append("fast distilled · no guidance")
+            parts.append("edits with reference images")
+            parts.append("fast distilled")
         case .ideogram4:
             parts.append("presets 12 / 20 / 48 steps")
             if let maxD = model.capabilities.sizeRules.maxDimension {
@@ -655,10 +665,10 @@ public final class AppModel {
             parts.append("high-res native")
         case .anima:
             parts.append("Aesthetic 30 / Turbo 10 steps")
+            parts.append("image-to-image from one image")
             if let maxD = model.capabilities.sizeRules.maxDimension {
                 parts.append("max \(maxD) px")
             }
-            parts.append("negative prompt + guidance")
         default:
             if model.capabilities.defaultSteps > 1 {
                 parts.append("\(model.capabilities.defaultSteps) steps")
@@ -858,15 +868,139 @@ public final class AppModel {
         }
     }
 
-    var generateButtonTitle: String {
+    public var contextRowHint: String {
+        Catalogue.referenceImageHint(for: selectedModel, count: composerReferenceFilenames.count)
+    }
+
+    public var isReferenceChipExcessOrIgnored: (Int) -> Bool {
+        let behavior = Catalogue.referenceImageBehavior(for: selectedModel)
+        return { index in
+            switch behavior {
+            case .edit(let maxImages):
+                return index >= maxImages
+            case .imageToImage:
+                return index > 0
+            case .unsupported:
+                return true
+            }
+        }
+    }
+
+    public func addReferenceImage(filename: String) {
+        guard !filename.isEmpty else { return }
+        composerReferenceFilenames.append(filename)
+        if selectedModel.capabilities.supportsImageToImage && composerReferenceFilenames.count == 1 {
+            composerInitImageFilename = filename
+        }
+        showToast("Added as reference (\(composerReferenceFilenames.count))")
+    }
+
+    public func removeReferenceImage(at index: Int) {
+        guard composerReferenceFilenames.indices.contains(index) else { return }
+        composerReferenceFilenames.remove(at: index)
+        if composerReferenceFilenames.isEmpty {
+            clearComposerInitImage()
+        } else if selectedModel.capabilities.supportsImageToImage {
+            composerInitImageFilename = composerReferenceFilenames.first
+        }
+    }
+
+    public func clearComposerReferences() {
+        composerReferenceFilenames.removeAll()
+        clearComposerInitImage()
+    }
+
+    /// Copies external image URL(s) into the library (`paths.imagesDir`) as PNGs and attaches them to the Context row.
+    @discardableResult
+    public func importReferenceImages(from urls: [URL]) -> [String] {
+        var added: [String] = []
+        let fm = FileManager.default
+        try? fm.createDirectory(at: paths.imagesDir, withIntermediateDirectories: true)
+        for url in urls {
+            guard let nsImg = NSImage(contentsOf: url),
+                  let filename = saveImageToLibraryAsPNG(nsImg) else {
+                continue
+            }
+            composerReferenceFilenames.append(filename)
+            added.append(filename)
+        }
+        if !added.isEmpty {
+            if selectedModel.capabilities.supportsImageToImage {
+                composerInitImageFilename = composerReferenceFilenames.first
+            }
+            showToast(added.count == 1 ? "Added reference image" : "Added \(added.count) reference images")
+        }
+        return added
+    }
+
+    /// Pastes an image from the system clipboard into the Context row, returning true if an image was handled.
+    @discardableResult
+    public func pasteReferenceImageFromPasteboard() -> Bool {
+        let pb = NSPasteboard.general
+        if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] {
+            let imageURLs = urls.filter { url in
+                let ext = url.pathExtension.lowercased()
+                return ["png", "jpg", "jpeg", "webp", "tiff", "heic", "bmp"].contains(ext)
+            }
+            if !imageURLs.isEmpty {
+                return !importReferenceImages(from: imageURLs).isEmpty
+            }
+        }
+        if let nsImg = NSImage(pasteboard: pb),
+           let filename = saveImageToLibraryAsPNG(nsImg) {
+            composerReferenceFilenames.append(filename)
+            if selectedModel.capabilities.supportsImageToImage {
+                composerInitImageFilename = composerReferenceFilenames.first
+            }
+            showToast("Pasted reference image")
+            return true
+        }
+        return false
+    }
+
+    private func saveImageToLibraryAsPNG(_ image: NSImage) -> String? {
+        guard let tiff = image.tiffRepresentation,
+              let rep = NSBitmapImageRep(data: tiff),
+              let pngData = rep.representation(using: .png, properties: [:]) else {
+            return nil
+        }
+        let filename = "ref-\(UUID().uuidString.lowercased()).png"
+        let dst = paths.imageURL(filename)
+        do {
+            try FileManager.default.createDirectory(at: paths.imagesDir, withIntermediateDirectories: true)
+            try pngData.write(to: dst, options: .atomic)
+            return filename
+        } catch {
+            return nil
+        }
+    }
+
+    public var generateButtonTitle: String {
         if let err = generateErrorLabel {
             return err
         }
-        if installState(for: selectedModel) == .notDownloaded {
+        let state = installState(for: selectedModel)
+        if state == .needsUpdate {
+            if installProgress?.modelID == selectedModel.id {
+                return "Updating…"
+            }
+            return "Update \(selectedModel.label)…"
+        }
+        if state == .notDownloaded {
             if installProgress?.modelID == selectedModel.id {
                 return "Installing…"
             }
             return "Download \(selectedModel.label)…"
+        }
+        if !composerReferenceFilenames.isEmpty {
+            switch Catalogue.referenceImageBehavior(for: selectedModel) {
+            case .edit(let maxImages) where composerReferenceFilenames.count > maxImages:
+                return "Max \(maxImages) reference images"
+            case .unsupported:
+                return "Ignores reference images"
+            default:
+                break
+            }
         }
         return "Generate"
     }
@@ -877,8 +1011,26 @@ public final class AppModel {
 
     public func submitGenerate() {
         let model = selectedModel
-        if installState(for: model) == .notDownloaded {
+        let state = installState(for: model)
+        if state == .needsUpdate {
+            openInstallSheet(for: model, replacingBits: installedBits(for: model))
+            return
+        }
+        if state == .notDownloaded {
             openInstallSheet(for: model)
+            return
+        }
+
+        let behavior = Catalogue.referenceImageBehavior(for: model)
+        if case .edit(let maxImages) = behavior, composerReferenceFilenames.count > maxImages {
+            generateErrorLabel = "Max \(maxImages) reference images"
+            errorLabelTask?.cancel()
+            errorLabelTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 1_800_000_000)
+                if !Task.isCancelled {
+                    self?.generateErrorLabel = nil
+                }
+            }
             return
         }
 
@@ -937,10 +1089,16 @@ public final class AppModel {
         let trimmedNeg = negativePrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let negOut: String? = (model.capabilities.supportsNegativePrompt && !trimmedNeg.isEmpty) ? trimmedNeg : nil
 
-        let activeInitFile: String? = model.capabilities.supportsImageToImage ? composerInitImageFilename : nil
+        let activeInitFile: String? = model.capabilities.supportsImageToImage
+            ? (composerReferenceFilenames.first ?? composerInitImageFilename)
+            : nil
         let kind: String
         let contextImage: String?
-        if let initFile = activeInitFile, !initFile.isEmpty {
+        if case .edit = behavior, !composerReferenceFilenames.isEmpty {
+            kind = "edit"
+            contextImage = composerReferenceFilenames.first
+            params.referenceImages = composerReferenceFilenames
+        } else if let initFile = activeInitFile, !initFile.isEmpty {
             kind = "img2img"
             contextImage = initFile
             params.imageStrength = composerInitStrength
@@ -1164,14 +1322,18 @@ public final class AppModel {
             resolutionMP = 4.0
         }
 
-        if generation.isRefinement,
-           resolvedModel.capabilities.supportsImageToImage,
-           let srcFile = generation.refineSourceFilename {
+        if generation.isReferenceEdit {
+            composerReferenceFilenames = generation.referenceImageFilenames
+            clearComposerInitImage()
+        } else if generation.isRefinement,
+                  resolvedModel.capabilities.supportsImageToImage,
+                  let srcFile = generation.refineSourceFilename {
+            composerReferenceFilenames = [srcFile]
             composerInitImageFilename = srcFile
             composerInitStrength = generation.params.imageStrength ?? Catalogue.defaultRefineStrength
             composerInitSourceGenerationID = generation.params.sourceGenerationID
         } else {
-            clearComposerInitImage()
+            clearComposerReferences()
         }
         showToast("Settings loaded into composer")
     }

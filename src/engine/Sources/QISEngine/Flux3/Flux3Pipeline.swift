@@ -131,6 +131,7 @@ public final class Flux3Pipeline {
         height: Int = 1024,
         steps: Int = Flux3Constants.defaultSteps,
         seeds: [UInt64],
+        references: [URL] = [],
         progress: ((Int, Int, MLXArray) -> Void)? = nil,
         onPreview: ((_ imageIndex: Int, _ step: Int, _ steps: Int, _ unpackedX0: MLXArray) -> Void)? = nil,
         shouldCancel: (() -> Bool)? = nil,
@@ -145,6 +146,12 @@ public final class Flux3Pipeline {
         let (h, w) = try Flux3LatentCreator.latentShape(height: height, width: width)
         precondition(steps >= 1, "steps must be >= 1, got \(steps)")
         precondition(!seeds.isEmpty, "seeds must be non-empty")
+        if references.count > Flux3Constants.maxReferenceImages {
+            throw Flux3ReferenceError.tooManyReferences(
+                count: references.count,
+                max: Flux3Constants.maxReferenceImages
+            )
+        }
 
         let checkCancel: () throws -> Void = {
             if shouldCancel?() == true {
@@ -244,6 +251,20 @@ public final class Flux3Pipeline {
         let latentIds = Flux3LatentCreator.prepareIds(h: h, w: w)
         eval(latentIds)
 
+        let condTokens: MLXArray?
+        let condIds: MLXArray?
+        if !references.isEmpty {
+            try checkCancel()
+            let prepared = try Flux3ReferenceImages.prepare(urls: references, cropToFit: false)
+            let (ct, ci) = try Flux3ReferenceImages.encodeReferences(vae: loadedVAE, references: prepared.images)
+            eval(ct, ci)
+            condTokens = ct
+            condIds = ci
+        } else {
+            condTokens = nil
+            condIds = nil
+        }
+
         var allStepSeconds: [Double] = []
         allStepSeconds.reserveCapacity(steps * seeds.count)
         var totalDecodeSeconds = 0.0
@@ -266,7 +287,9 @@ public final class Flux3Pipeline {
                     encoderHiddenStates: encoded.textTokens,
                     txtIds: encoded.textIds,
                     timestep: scheduler.timesteps[step ..< (step + 1)],
-                    targetTimestep: scheduler.timesteps[(step + 1) ..< (step + 2)]
+                    targetTimestep: scheduler.timesteps[(step + 1) ..< (step + 2)],
+                    condHiddenStates: condTokens,
+                    condIds: condIds
                 )
                 let prevLatents = latents
                 latents = scheduler.step(latents: prevLatents, velocity: velocity, step: step)

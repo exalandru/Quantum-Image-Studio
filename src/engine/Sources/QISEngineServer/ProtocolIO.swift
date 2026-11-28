@@ -50,6 +50,7 @@ struct GenerateRequest {
     let minArea: Int
     let guidance: Float
     let initImage: QISInitImage?
+    let references: [URL]
     let preview: Bool
 }
 
@@ -653,6 +654,62 @@ enum RequestValidator {
             initImage = QISInitImage(imageURL: URL(fileURLWithPath: imagePath), strength: strength)
         }
 
+        var references: [URL] = []
+        if let rawRefs = obj["references"] {
+            guard initImage == nil else {
+                throw RequestValidationError(
+                    id: id,
+                    code: .invalid,
+                    message: "'references' cannot be combined with 'init'"
+                )
+            }
+            let maxRefs: Int
+            switch family {
+            case .qwen21:
+                maxRefs = Qwen21Constants.maxReferenceImages
+            case .flux3:
+                maxRefs = Flux3Constants.maxReferenceImages
+            case .krea2, .ideogram4, .h3image, .anima:
+                throw RequestValidationError(
+                    id: id,
+                    code: .invalid,
+                    message: "'references' (reference-image editing) is only supported for families 'qwen21' and 'flux3', not '\(family.rawValue)'"
+                )
+            }
+            guard let refArray = rawRefs as? [Any] else {
+                throw RequestValidationError(
+                    id: id,
+                    code: .invalid,
+                    message: "'references' must be an array of absolute PNG file paths"
+                )
+            }
+            guard !refArray.isEmpty, refArray.count <= maxRefs else {
+                throw RequestValidationError(
+                    id: id,
+                    code: .invalid,
+                    message: "'references' for '\(family.rawValue)' must contain between 1 and \(maxRefs) paths, got \(refArray.count)"
+                )
+            }
+            references.reserveCapacity(refArray.count)
+            for (idx, rawPath) in refArray.enumerated() {
+                guard let path = rawPath as? String, !path.isEmpty, path.hasPrefix("/") else {
+                    throw RequestValidationError(
+                        id: id,
+                        code: .invalid,
+                        message: "references[\(idx)] must be an absolute path string"
+                    )
+                }
+                guard FileManager.default.fileExists(atPath: path) else {
+                    throw RequestValidationError(
+                        id: id,
+                        code: .invalid,
+                        message: "references[\(idx)] file not found: \(path)"
+                    )
+                }
+                references.append(URL(fileURLWithPath: path))
+            }
+        }
+
         var preview = false
         if let rawPreview = obj["preview"] {
             guard let num = rawPreview as? NSNumber, CFGetTypeID(num) == CFBooleanGetTypeID() else {
@@ -685,6 +742,7 @@ enum RequestValidator {
             minArea: minArea,
             guidance: guidance,
             initImage: initImage,
+            references: references,
             preview: preview
         )
     }

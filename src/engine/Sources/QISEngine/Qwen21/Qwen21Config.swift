@@ -7,6 +7,8 @@ public enum Qwen21Constants {
     public static let dimensionStep: Int = 32
     public static let defaultSteps: Int = 40
     public static let defaultGuidance: Float = 1.0
+    public static let maxReferenceImages: Int = 10
+    public static let defaultOutputResolution: Int = 1024
 
     public static let vaeScaleFactor: Int = 16
     public static let latentChannels: Int = 64

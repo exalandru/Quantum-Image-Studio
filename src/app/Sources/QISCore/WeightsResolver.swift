@@ -39,7 +39,22 @@ public struct QISComponentManifest: Codable, Equatable, Sendable {
 
 public struct QISModelManifest: Codable, Equatable, Sendable {
     public static let filename = "qis-model.json"
-    public static let currentFormatVersion = 1
+    public static let currentFormatVersion = 2
+
+    /// Minimum converted format version required per family.
+    /// Qwen-Image 2.1 requires v2 (includes the Qwen3-VL vision tower for reference-image editing).
+    /// Other families remain compatible with v1.
+    public static func minimumFormatVersion(for family: ModelFamily) -> Int {
+        switch family {
+        case .qwen21: return 2
+        default: return 1
+        }
+    }
+
+    public static func isFormatVersionSupported(_ version: Int, for family: ModelFamily) -> Bool {
+        let minVer = minimumFormatVersion(for: family)
+        return version >= minVer && version <= currentFormatVersion
+    }
 
     public var formatVersion: Int
     public var family: String
@@ -176,9 +191,16 @@ public struct SourceSnapshotResolution: Equatable, Sendable {
 public struct ResolvedWeights: Equatable, Sendable {
     public var model: ModelEntry
     public var installed: InstalledModelInfo?
+    /// Present when an older converted directory exists on disk (e.g. Qwen-Image 2.1 v1 without
+    /// the vision tower) and must be reconverted from the install sheet.
+    public var outdatedInstalled: InstalledModelInfo?
 
     public var isInstalled: Bool {
         installed != nil
+    }
+
+    public var needsUpdate: Bool {
+        installed == nil && outdatedInstalled != nil
     }
 
     /// Backwards-compatible alias: true iff a valid converted model directory is on disk.
@@ -192,11 +214,11 @@ public struct ResolvedWeights: Equatable, Sendable {
     }
 
     public var installedBits: Int? {
-        installed?.bits
+        installed?.bits ?? outdatedInstalled?.bits
     }
 
     public var totalPresentBytes: Int64 {
-        installed?.totalBytes ?? 0
+        installed?.totalBytes ?? outdatedInstalled?.totalBytes ?? 0
     }
 
     public var weightPaths: ResolvedWeightPaths? {
@@ -204,9 +226,10 @@ public struct ResolvedWeights: Equatable, Sendable {
         return ResolvedWeightPaths(converted: installed.directory)
     }
 
-    public init(model: ModelEntry, installed: InstalledModelInfo?) {
+    public init(model: ModelEntry, installed: InstalledModelInfo?, outdatedInstalled: InstalledModelInfo? = nil) {
         self.model = model
         self.installed = installed
+        self.outdatedInstalled = outdatedInstalled
     }
 }
 
@@ -230,7 +253,8 @@ public enum WeightsResolver {
     /// Resolves whether a valid converted model exists for `model` in `settings.modelsDirectory`.
     public static func resolve(model: ModelEntry, settings: Settings) -> ResolvedWeights {
         let installed = resolveInstalled(model: model, modelsDirectory: settings.modelsDirectoryURL)
-        return ResolvedWeights(model: model, installed: installed)
+        let outdated = installed == nil ? resolveOutdated(model: model, modelsDirectory: settings.modelsDirectoryURL) : nil
+        return ResolvedWeights(model: model, installed: installed, outdatedInstalled: outdated)
     }
 
     /// Returns the highest-precision valid converted installation for `model` under `modelsDirectory`, or `nil`.
@@ -239,6 +263,25 @@ public enum WeightsResolver {
         for bits in precisions {
             let dir = convertedDirectory(for: model, bits: bits, in: modelsDirectory)
             if let info = validateConvertedDirectory(dir, expectedModel: model, expectedBits: bits) {
+                return info
+            }
+        }
+        return nil
+    }
+
+    /// Returns the highest-precision outdated (older `formatVersion`) installation for `model`, or `nil`.
+    public static func resolveOutdated(model: ModelEntry, modelsDirectory: URL) -> InstalledModelInfo? {
+        let minVer = QISModelManifest.minimumFormatVersion(for: model.family)
+        guard minVer > 1 else { return nil }
+        let precisions = model.allowedPrecisions.isEmpty ? [8, 6, 4] : model.allowedPrecisions.sorted(by: >)
+        for bits in precisions {
+            let dir = convertedDirectory(for: model, bits: bits, in: modelsDirectory)
+            if let info = validateConvertedDirectory(
+                dir,
+                expectedModel: model,
+                expectedBits: bits,
+                allowOutdatedFormatVersion: true
+            ), info.manifest.formatVersion < minVer {
                 return info
             }
         }
@@ -258,7 +301,8 @@ public enum WeightsResolver {
     public static func validateConvertedDirectory(
         _ directory: URL,
         expectedModel: ModelEntry,
-        expectedBits: Int? = nil
+        expectedBits: Int? = nil,
+        allowOutdatedFormatVersion: Bool = false
     ) -> InstalledModelInfo? {
         let fm = FileManager.default
         let manifestURL = directory.appendingPathComponent(QISModelManifest.filename, isDirectory: false)
@@ -267,7 +311,10 @@ public enum WeightsResolver {
         else {
             return nil
         }
-        guard manifest.formatVersion == QISModelManifest.currentFormatVersion,
+        let versionOK = allowOutdatedFormatVersion
+            ? (manifest.formatVersion >= 1 && manifest.formatVersion <= QISModelManifest.currentFormatVersion)
+            : QISModelManifest.isFormatVersionSupported(manifest.formatVersion, for: expectedModel.family)
+        guard versionOK,
               manifest.family == expectedModel.family.rawValue,
               [8, 6, 4].contains(manifest.bits),
               !manifest.components.isEmpty
@@ -316,7 +363,10 @@ public enum WeightsResolver {
             throw ManifestVerificationError.missingManifest(manifestURL)
         }
         let manifest = try QISModelManifest.load(from: directory)
-        guard manifest.formatVersion == QISModelManifest.currentFormatVersion else {
+        let resolvedFamily = expectedFamily ?? ModelFamily(rawValue: manifest.family)
+        let versionOK = resolvedFamily.map { QISModelManifest.isFormatVersionSupported(manifest.formatVersion, for: $0) }
+            ?? (manifest.formatVersion == QISModelManifest.currentFormatVersion)
+        guard versionOK else {
             throw ManifestVerificationError.invalidFormatVersion(manifest.formatVersion)
         }
         if let expectedFamily, manifest.family != expectedFamily.rawValue {

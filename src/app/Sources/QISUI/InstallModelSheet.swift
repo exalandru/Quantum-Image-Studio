@@ -125,7 +125,11 @@ struct InstallModelSheet: View {
             }
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(app.installSheetReplacingBits != nil ? "Change precision · \(model.label)" : "Install \(model.label)")
+                Text(
+                    app.installState(for: model) == .needsUpdate
+                        ? "Update \(model.label)"
+                        : (app.installSheetReplacingBits != nil ? "Change precision · \(model.label)" : "Install \(model.label)")
+                )
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(Theme.text)
                 if !model.subtitle.isEmpty {

@@ -522,6 +522,22 @@ public final class GenerationQueue: @unchecked Sendable {
             )
         }
 
+        var resolvedReferences: [String]?
+        let refFilenames = runningJob.referenceImageFilenames
+        if !refFilenames.isEmpty && resolvedInit == nil {
+            var refPaths: [String] = []
+            refPaths.reserveCapacity(refFilenames.count)
+            for name in refFilenames {
+                let refURL = paths.imageURL(name)
+                guard FileManager.default.fileExists(atPath: refURL.path) else {
+                    finish(id: runningJob.id, status: .failed, error: "Reference image not found on disk: \(name)")
+                    return
+                }
+                refPaths.append(refURL.path)
+            }
+            resolvedReferences = refPaths
+        }
+
         let genParams: GenerationParameters
         switch model.family {
         case .krea2:
@@ -534,6 +550,7 @@ public final class GenerationQueue: @unchecked Sendable {
                 steps: runningJob.steps,
                 sampler: runningJob.params.sampler,
                 initImage: resolvedInit,
+                references: resolvedReferences,
                 preview: true
             )
         case .ideogram4:
@@ -545,6 +562,7 @@ public final class GenerationQueue: @unchecked Sendable {
                 height: runningJob.height,
                 preset: runningJob.params.preset,
                 initImage: resolvedInit,
+                references: resolvedReferences,
                 preview: true
             )
         case .h3image:
@@ -556,6 +574,7 @@ public final class GenerationQueue: @unchecked Sendable {
                 height: runningJob.height,
                 minArea: runningJob.params.minArea,
                 initImage: resolvedInit,
+                references: resolvedReferences,
                 preview: true
             )
         case .qwen21:
@@ -568,6 +587,7 @@ public final class GenerationQueue: @unchecked Sendable {
                 height: runningJob.height,
                 steps: runningJob.steps,
                 initImage: resolvedInit,
+                references: resolvedReferences,
                 preview: true
             )
         case .flux3:
@@ -578,6 +598,7 @@ public final class GenerationQueue: @unchecked Sendable {
                 height: runningJob.height,
                 steps: runningJob.steps,
                 initImage: resolvedInit,
+                references: resolvedReferences,
                 preview: true
             )
         case .anima:

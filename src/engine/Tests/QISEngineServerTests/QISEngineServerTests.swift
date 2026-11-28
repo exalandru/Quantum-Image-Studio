@@ -1962,4 +1962,109 @@ final class QISEngineServerTests: XCTestCase {
         try engine.sendJSON(["cmd": "quit"])
         XCTAssertEqual(engine.waitForExit(timeout: 5.0), 0)
     }
+
+    func testReferencesProtocolValidationAndRefusal() throws {
+        let exe = try engineExecutableURL()
+        let engine = try EngineProcess(executableURL: exe)
+        defer { engine.terminateAndWait() }
+
+        let ready = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ready["event"] as? String, "ready")
+
+        let dummyRef = tempDir.appendingPathComponent("ref.png")
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: dummyRef)
+        let outPNG = tempDir.appendingPathComponent("out.png").path
+        let missingRoot = tempDir.appendingPathComponent("missing-weights").path
+
+        // 1. Unsupported families refuse `references` with code: "invalid"
+        for family in ["krea2", "ideogram4", "h3image", "anima"] {
+            var payload: [String: Any] = [
+                "cmd": "generate",
+                "id": "refuse-refs-\(family)",
+                "family": family,
+                "weights": ["root": missingRoot],
+                "prompt": "test prompt",
+                "width": 512,
+                "height": 512,
+                "references": [dummyRef.path],
+                "images": [["seed": 1, "out": outPNG]],
+            ]
+            if family == "anima" { payload["variant"] = "turbo" }
+            try engine.sendJSON(payload)
+            let ev = try XCTUnwrap(try engine.nextEvent())
+            XCTAssertEqual(ev["event"] as? String, "error")
+            XCTAssertEqual(ev["id"] as? String, "refuse-refs-\(family)")
+            XCTAssertEqual(ev["code"] as? String, "invalid", "family \(family) must refuse references")
+        }
+
+        // 2. Invalid references on qwen21 & flux3 -> code: "invalid"
+        let elevenRefs = Array(repeating: dummyRef.path, count: 11)
+        let badRefs: [(String, String, Any)] = [
+            ("empty-qwen21", "qwen21", []),
+            ("empty-flux3", "flux3", []),
+            ("too-many-qwen21", "qwen21", elevenRefs),
+            ("too-many-flux3", "flux3", elevenRefs),
+            ("not-array", "qwen21", dummyRef.path),
+            ("rel-path", "flux3", ["relative.png"]),
+            ("missing-file", "qwen21", [tempDir.appendingPathComponent("nope.png").path]),
+        ]
+        for (reqId, family, badVal) in badRefs {
+            try engine.sendJSON([
+                "cmd": "generate",
+                "id": reqId,
+                "family": family,
+                "weights": ["root": missingRoot],
+                "prompt": "test prompt",
+                "width": 512,
+                "height": 512,
+                "references": badVal,
+                "images": [["seed": 1, "out": outPNG]],
+            ])
+            let ev = try XCTUnwrap(try engine.nextEvent())
+            XCTAssertEqual(ev["event"] as? String, "error")
+            XCTAssertEqual(ev["id"] as? String, reqId)
+            XCTAssertEqual(ev["code"] as? String, "invalid", "case \(reqId) must fail with invalid")
+        }
+
+        // 3. Combining `references` and `init` is refused with code: "invalid"
+        try engine.sendJSON([
+            "cmd": "generate",
+            "id": "both-init-and-refs",
+            "family": "krea2",
+            "weights": ["root": missingRoot],
+            "prompt": "test prompt",
+            "width": 512,
+            "height": 512,
+            "init": ["image": dummyRef.path, "strength": 0.4],
+            "references": [dummyRef.path],
+            "images": [["seed": 1, "out": outPNG]],
+        ])
+        let bothEv = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(bothEv["event"] as? String, "error")
+        XCTAssertEqual(bothEv["code"] as? String, "invalid")
+
+        // 4. Valid references on qwen21 & flux3 (with batched seeds + preview) reach weights validation
+        for family in ["qwen21", "flux3"] {
+            let out2 = tempDir.appendingPathComponent("out2-\(family).png").path
+            try engine.sendJSON([
+                "cmd": "generate",
+                "id": "ok-refs-\(family)",
+                "family": family,
+                "weights": ["root": missingRoot],
+                "prompt": "test prompt",
+                "width": 512,
+                "height": 512,
+                "references": [dummyRef.path, dummyRef.path],
+                "preview": true,
+                "images": [["seed": 1, "out": outPNG], ["seed": 2, "out": out2]],
+            ])
+            let ev = try XCTUnwrap(try engine.nextEvent())
+            XCTAssertEqual(ev["event"] as? String, "error")
+            XCTAssertEqual(ev["id"] as? String, "ok-refs-\(family)")
+            XCTAssertEqual(ev["code"] as? String, "weights", "valid references for \(family) should pass validation")
+        }
+
+        try engine.sendJSON(["cmd": "quit"])
+        XCTAssertEqual(engine.waitForExit(timeout: 5.0), 0)
+    }
 }

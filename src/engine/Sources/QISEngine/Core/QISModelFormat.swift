@@ -90,9 +90,10 @@ public enum QISQuantizationPredicate {
             return false
 
         case .textEncoder:
-            // All 6 families share Qwen3TextEncoder. Quantize all 7 decoder-layer linears;
-            // keep token embeddings (`embed_tokens.weight`) in bfloat16.
-            if key.hasSuffix("embed_tokens.weight") {
+            // All 6 families share Qwen3TextEncoder; Qwen-Image 2.1 also includes the Qwen3-VL
+            // vision tower (`model.visual.*`). Quantize all 2D linears with `shape[1] % 64 == 0`;
+            // keep token/vision position embeddings (`embed_tokens.weight`, `pos_embed.weight`) in bf16.
+            if key.hasSuffix("embed_tokens.weight") || key.hasSuffix("pos_embed.weight") {
                 return false
             }
             return true
@@ -226,8 +227,18 @@ public struct QISComponentManifest: Codable, Sendable, Equatable {
 }
 
 public struct QISModelManifest: Codable, Sendable, Equatable {
-    public static let currentFormatVersion = 1
+    public static let currentFormatVersion = 2
     public static let filename = "qis-model.json"
+
+    /// Minimum converted format version required by each family.
+    /// Qwen-Image 2.1 requires v2 (includes the Qwen3-VL vision tower for reference-image editing).
+    /// Other families remain compatible with v1 converted directories.
+    public static func minimumFormatVersion(for family: QISModelFamily) -> Int {
+        switch family {
+        case .qwen21: return 2
+        case .krea2, .ideogram4, .h3image, .flux3, .anima: return 1
+        }
+    }
 
     public let formatVersion: Int
     public let family: String
@@ -269,7 +280,13 @@ public struct QISModelManifest: Codable, Sendable, Equatable {
         let url = directory.appendingPathComponent(Self.filename)
         let data = try Data(contentsOf: url)
         let manifest = try JSONDecoder().decode(QISModelManifest.self, from: data)
-        guard manifest.formatVersion == Self.currentFormatVersion else {
+        let minVersion: Int
+        if let fam = QISModelFamily(rawValue: manifest.family) {
+            minVersion = Self.minimumFormatVersion(for: fam)
+        } else {
+            minVersion = Self.currentFormatVersion
+        }
+        guard manifest.formatVersion >= minVersion && manifest.formatVersion <= Self.currentFormatVersion else {
             throw QISModelFormatError.unsupportedFormatVersion(manifest.formatVersion)
         }
         guard QISQuantizationPredicate.supportedBits.contains(manifest.bits) else {

@@ -37,8 +37,8 @@ private func printUsage() {
           qis-bench krea2 --prompt "..." --width 1024 --height 1024 --steps 8 --seed 42 --scheduler er_sde --out /path/x.png [--init-image /path/in.png [--strength 0.4]] [--converted /path | --original --snapshot /path] [--save-latent /path.safetensors]
           qis-bench ideogram4 --prompt-file caption.json --width 1024 --height 1024 --preset V4_DEFAULT_20 --seed 42 --out /path/x.png [--converted /path | --original --snapshot /path] [--save-latent /path.safetensors]
           qis-bench h3image --prompt "..." --width 2048 --height 2048 --seed 42 --min-area 1024 --out /path/x.png [--converted /path | --original --snapshot /path --text-encoder /path] [--save-latent /path.safetensors]
-          qis-bench qwen21 --prompt "..." [--negative-prompt "..."] --width 1024 --height 1024 --steps 40 --guidance 1.0 --seed 42 --out /path/x.png [--converted /path | --original --snapshot /path] [--save-latent /path.safetensors]
-          qis-bench flux3 --prompt "..." --width 1024 --height 1024 --steps 16 --seed 42 --out /path/x.png [--converted /path | --original --snapshot /path] [--save-latent /path.safetensors]
+          qis-bench qwen21 --prompt "..." [--negative-prompt "..."] --width 1024 --height 1024 --steps 40 --guidance 1.0 --seed 42 --out /path/x.png [--reference /path/ref.png ...] [--converted /path | --original --snapshot /path] [--save-latent /path.safetensors]
+          qis-bench flux3 --prompt "..." --width 1024 --height 1024 --steps 16 --seed 42 --out /path/x.png [--reference /path/ref.png ...] [--converted /path | --original --snapshot /path] [--save-latent /path.safetensors]
           qis-bench anima --variant aesthetic|turbo --prompt "..." [--negative-prompt "..."] --width 1024 --height 1024 [--steps N] [--guidance G] --seed 42 --out /path/x.png [--init-image /path/in.png [--strength 0.4]] [--converted /path | --original --snapshot /path [--companion /path]] [--save-latent /path.safetensors]
           qis-bench upscale --model photo|illustration --input /path/in.png --scale 2|4 --out /path/out.png [--weights /path/dir]
         """
@@ -509,6 +509,7 @@ private func runQwen21(_ args: [String]) throws {
     var guidance: Float = Qwen21Constants.defaultGuidance
     var seed: UInt64 = 42
     var outPath: String?
+    var referencePaths: [String] = []
     var convertedPath: String?
     var saveLatentPath: String?
     var snapshotPath = ProcessInfo.processInfo.environment["QIS_QWEN21_SNAPSHOT"] ?? defaultQwen21SnapshotPath
@@ -546,6 +547,7 @@ private func runQwen21(_ args: [String]) throws {
             guard let v = UInt64(val) else { fputs("Invalid --seed: \(val)\n", stderr); exit(2) }
             seed = v
         case "--out": outPath = val
+        case "--reference": referencePaths.append(val)
         case "--converted": convertedPath = val
         case "--snapshot": snapshotPath = val
         case "--save-latent": saveLatentPath = val
@@ -576,6 +578,7 @@ private func runQwen21(_ args: [String]) throws {
         mode = "bf16"
     }
 
+    let referenceURLs = referencePaths.map { URL(fileURLWithPath: $0) }
     var finalLatent: MLXArray?
     let outURL = URL(fileURLWithPath: outPath)
     let metrics = try pipeline.generate(
@@ -586,6 +589,7 @@ private func runQwen21(_ args: [String]) throws {
         steps: steps,
         guidance: guidance,
         seeds: [seed],
+        references: referenceURLs,
         progress: { _, stepIdx, latents in
             if saveLatentPath != nil && stepIdx == steps - 1 {
                 finalLatent = latents
@@ -618,6 +622,7 @@ private func runFlux3(_ args: [String]) throws {
     var steps = Flux3Constants.defaultSteps
     var seed: UInt64 = 42
     var outPath: String?
+    var referencePaths: [String] = []
     var convertedPath: String?
     var saveLatentPath: String?
     var snapshotPath = ProcessInfo.processInfo.environment["QIS_FLUX3_SNAPSHOT"] ?? defaultFlux3SnapshotPath
@@ -651,6 +656,7 @@ private func runFlux3(_ args: [String]) throws {
             guard let v = UInt64(val) else { fputs("Invalid --seed: \(val)\n", stderr); exit(2) }
             seed = v
         case "--out": outPath = val
+        case "--reference": referencePaths.append(val)
         case "--converted": convertedPath = val
         case "--snapshot": snapshotPath = val
         case "--save-latent": saveLatentPath = val
@@ -681,6 +687,7 @@ private func runFlux3(_ args: [String]) throws {
         mode = "bf16"
     }
 
+    let referenceURLs = referencePaths.map { URL(fileURLWithPath: $0) }
     var finalLatent: MLXArray?
     let outURL = URL(fileURLWithPath: outPath)
     let metrics = try pipeline.generate(
@@ -689,6 +696,7 @@ private func runFlux3(_ args: [String]) throws {
         height: height,
         steps: steps,
         seeds: [seed],
+        references: referenceURLs,
         progress: { _, stepIdx, latents in
             if saveLatentPath != nil && stepIdx == steps - 1 {
                 finalLatent = latents

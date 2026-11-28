@@ -68,6 +68,7 @@ public struct ModelCapabilities: Codable, Equatable, Sendable {
     public var supportsNegativePrompt: Bool
     public var supportsGuidance: Bool
     public var supportsImageToImage: Bool
+    public var maxReferenceImages: Int
     public var defaultGuidance: Double?
     public var guidanceMin: Double?
     public var guidanceMax: Double?
@@ -84,10 +85,13 @@ public struct ModelCapabilities: Codable, Equatable, Sendable {
     public var defaultMinArea: Int?
     public var minAreaMinimum: Int?
 
+    public var supportsReferenceImages: Bool { maxReferenceImages > 0 }
+
     public init(
         supportsNegativePrompt: Bool,
         supportsGuidance: Bool = false,
         supportsImageToImage: Bool = false,
+        maxReferenceImages: Int = 0,
         defaultGuidance: Double? = nil,
         guidanceMin: Double? = nil,
         guidanceMax: Double? = nil,
@@ -107,6 +111,7 @@ public struct ModelCapabilities: Codable, Equatable, Sendable {
         self.supportsNegativePrompt = supportsNegativePrompt
         self.supportsGuidance = supportsGuidance
         self.supportsImageToImage = supportsImageToImage
+        self.maxReferenceImages = maxReferenceImages
         self.defaultGuidance = defaultGuidance
         self.guidanceMin = guidanceMin
         self.guidanceMax = guidanceMax
@@ -123,6 +128,12 @@ public struct ModelCapabilities: Codable, Equatable, Sendable {
         self.defaultMinArea = defaultMinArea
         self.minAreaMinimum = minAreaMinimum
     }
+}
+
+public enum ReferenceImageBehavior: Equatable, Sendable {
+    case edit(maxImages: Int)
+    case imageToImage
+    case unsupported
 }
 
 public struct ModelEntry: Codable, Equatable, Sendable, Identifiable {
@@ -246,6 +257,7 @@ public struct GenerationParameters: Codable, Equatable, Sendable {
     public var variant: String?
     public var minArea: Int?
     public var initImage: EngineGenerateInit?
+    public var references: [String]?
     public var preview: Bool?
 
     public init(
@@ -261,6 +273,7 @@ public struct GenerationParameters: Codable, Equatable, Sendable {
         variant: String? = nil,
         minArea: Int? = nil,
         initImage: EngineGenerateInit? = nil,
+        references: [String]? = nil,
         preview: Bool? = nil
     ) {
         self.requestID = requestID
@@ -275,6 +288,7 @@ public struct GenerationParameters: Codable, Equatable, Sendable {
         self.variant = variant
         self.minArea = minArea
         self.initImage = initImage
+        self.references = references
         self.preview = preview
     }
 }
@@ -315,6 +329,7 @@ public struct EngineGenerateRequest: Codable, Equatable, Sendable {
     public var variant: String?
     public var minArea: Int?
     public var initImage: EngineGenerateInit?
+    public var references: [String]?
     public var preview: Bool?
 
     enum CodingKeys: String, CodingKey {
@@ -334,6 +349,7 @@ public struct EngineGenerateRequest: Codable, Equatable, Sendable {
         case variant
         case minArea
         case initImage = "init"
+        case references
         case preview
     }
 
@@ -370,6 +386,10 @@ public enum CatalogueRequestError: Error, LocalizedError, Equatable {
     case imageToImageUnsupported(modelID: String)
     case invalidInitImagePath(String)
     case invalidImageStrength(Double)
+    case referenceImagesUnsupported(modelID: String)
+    case tooManyReferenceImages(count: Int, max: Int, modelID: String)
+    case invalidReferenceImagePath(String)
+    case cannotCombineInitAndReferences
     case unsupportedParameter(parameter: String, family: ModelFamily)
     case serializationFailed
 
@@ -409,6 +429,14 @@ public enum CatalogueRequestError: Error, LocalizedError, Equatable {
             return "Init image path must be an absolute path, got '\(path)'"
         case .invalidImageStrength(let value):
             return "imageStrength (\(value)) must be a finite number in 0...1"
+        case .referenceImagesUnsupported(let modelID):
+            return "Model '\(modelID)' does not support reference-image editing"
+        case .tooManyReferenceImages(let count, let maxCount, let modelID):
+            return "Model '\(modelID)' accepts at most \(maxCount) reference images, got \(count)"
+        case .invalidReferenceImagePath(let path):
+            return "Reference image path must be an absolute path, got '\(path)'"
+        case .cannotCombineInitAndReferences:
+            return "Cannot combine 'init' (image-to-image) with 'references'"
         case .unsupportedParameter(let param, let family):
             return "Parameter '\(param)' is not supported by family '\(family.rawValue)'"
         case .serializationFailed:
@@ -425,6 +453,41 @@ public enum Catalogue {
     public static func supportsImageToImage(modelID: String) -> Bool {
         let entry = resolveForHistory(modelID: modelID)
         return entry.status == .available && entry.capabilities.supportsImageToImage
+    }
+
+    /// Returns the maximum number of reference images supported by `modelID` (0 if unsupported).
+    public static func maxReferenceImages(modelID: String) -> Int {
+        let entry = resolveForHistory(modelID: modelID)
+        return entry.status == .available ? entry.capabilities.maxReferenceImages : 0
+    }
+
+    /// Returns how `model` treats images attached in the composer Context row.
+    public static func referenceImageBehavior(for model: ModelEntry) -> ReferenceImageBehavior {
+        if model.capabilities.maxReferenceImages > 0 {
+            return .edit(maxImages: model.capabilities.maxReferenceImages)
+        }
+        if model.capabilities.supportsImageToImage {
+            return .imageToImage
+        }
+        return .unsupported
+    }
+
+    /// Human-readable hint shown in the composer Context row for `model` with `count` attached images.
+    public static func referenceImageHint(for model: ModelEntry, count: Int) -> String {
+        switch referenceImageBehavior(for: model) {
+        case .edit(let maxImages):
+            if count > maxImages {
+                return "\(model.label) supports at most \(maxImages) reference images (\(count) attached)"
+            }
+            return "\(model.label) edits with up to \(maxImages) reference images"
+        case .imageToImage:
+            if count > 1 {
+                return "Starts from the first image (image-to-image); extra images are ignored"
+            }
+            return "Starts from this image (image-to-image)"
+        case .unsupported:
+            return "This model ignores reference images"
+        }
     }
 
     /// Computes actual denoising steps executed for `(steps, strength)` matching `QISImg2Img.actualStepCount`.
@@ -535,6 +598,7 @@ public enum Catalogue {
             capabilities: ModelCapabilities(
                 supportsNegativePrompt: true,
                 supportsGuidance: true,
+                maxReferenceImages: 10,
                 defaultGuidance: 1.0,
                 guidanceMin: 0.0,
                 guidanceMax: 10.0,
@@ -582,6 +646,7 @@ public enum Catalogue {
             capabilities: ModelCapabilities(
                 supportsNegativePrompt: false,
                 supportsGuidance: false,
+                maxReferenceImages: 10,
                 stepsMin: 1,
                 stepsMax: 50,
                 defaultSteps: 16,
@@ -918,6 +983,29 @@ public enum Catalogue {
             initOut = initImg
         }
 
+        var referencesOut: [String]?
+        if let refs = parameters.references, !refs.isEmpty {
+            if initOut != nil {
+                throw CatalogueRequestError.cannotCombineInitAndReferences
+            }
+            guard model.capabilities.supportsReferenceImages else {
+                throw CatalogueRequestError.referenceImagesUnsupported(modelID: model.id)
+            }
+            guard refs.count <= model.capabilities.maxReferenceImages else {
+                throw CatalogueRequestError.tooManyReferenceImages(
+                    count: refs.count,
+                    max: model.capabilities.maxReferenceImages,
+                    modelID: model.id
+                )
+            }
+            for path in refs {
+                guard !path.isEmpty, path.hasPrefix("/") else {
+                    throw CatalogueRequestError.invalidReferenceImagePath(path)
+                }
+            }
+            referencesOut = refs
+        }
+
         let wireWeights = EngineGenerateWeights(converted: weights.converted.path)
         var stepsOut: Int?
         var samplerOut: String?
@@ -1086,6 +1174,7 @@ public enum Catalogue {
             variant: variantOut,
             minArea: minAreaOut,
             initImage: initOut,
+            references: referencesOut,
             preview: parameters.preview
         )
     }

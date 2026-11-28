@@ -65,14 +65,25 @@ public final class Qwen21Conditioner {
         )
     }
 
-    public static func formatPrompt(_ prompt: String) -> String {
-        "<|im_start|>system\n\(Qwen21Constants.sysPrompt)<|im_end|>\n"
-            + "<|im_start|>user\n\(prompt)<|im_end|>\n"
+    public static func formatPrompt(_ prompt: String, numImages: Int = 0) -> String {
+        if numImages == 0 {
+            return "<|im_start|>system\n\(Qwen21Constants.sysPrompt)<|im_end|>\n"
+                + "<|im_start|>user\n\(prompt)<|im_end|>\n"
+                + "<|im_start|>assistant\n"
+        }
+        var replace = "<image1><|vision_start|><|image_pad|><|vision_end|>"
+        if numImages >= 2 {
+            for i in 2 ... numImages {
+                replace += " <image\(i)><|vision_start|><|image_pad|><|vision_end|>"
+            }
+        }
+        return "<|im_start|>system\n\(Qwen21Constants.sysPrompt)<|im_end|>\n"
+            + "<|im_start|>user\n\(replace)\(prompt)<|im_end|>\n"
             + "<|im_start|>assistant\n"
     }
 
     public static func tokenize(_ prompt: String, with tokenizer: any Tokenizer) -> [Int32] {
-        let formatted = formatPrompt(prompt)
+        let formatted = formatPrompt(prompt, numImages: 0)
         let ids = tokenizer.encode(text: formatted, addSpecialTokens: true)
         return ids.map { Int32($0) }
     }
@@ -84,6 +95,39 @@ public final class Qwen21Conditioner {
         return (inputIds, attentionMask)
     }
 
+    /// Tokenizes a multimodal edit prompt and expands each `<|image_pad|>` token into
+    /// `(t * h * w) / (mergeSize * mergeSize)` pad tokens, returning `inputIds`, `attentionMask`,
+    /// and `mmTokenTypeIds` matching `Qwen3VLProcessor.__call__`.
+    public func tokenizeMultimodal(
+        _ prompt: String,
+        imageGridTHW: [(t: Int, h: Int, w: Int)],
+        mergeSize: Int = Qwen21ReferenceImages.visionMergeSize
+    ) -> (inputIds: MLXArray, attentionMask: MLXArray, mmTokenTypeIds: [Int32]) {
+        let formatted = Self.formatPrompt(prompt, numImages: imageGridTHW.count)
+        let rawIds = tokenizer.encode(text: formatted, addSpecialTokens: true).map { Int32($0) }
+        let mergeUnit = mergeSize * mergeSize
+        var expanded: [Int32] = []
+        var mmTypes: [Int32] = []
+        var imageIdx = 0
+        for id in rawIds {
+            if id == Qwen21Constants.imagePadTokenId {
+                precondition(imageIdx < imageGridTHW.count, "More <|image_pad|> placeholders than reference images")
+                let g = imageGridTHW[imageIdx]
+                imageIdx += 1
+                let tokenCount = (g.t * g.h * g.w) / mergeUnit
+                expanded.append(contentsOf: repeatElement(Qwen21Constants.imagePadTokenId, count: tokenCount))
+                mmTypes.append(contentsOf: repeatElement(Int32(1), count: tokenCount))
+            } else {
+                expanded.append(id)
+                mmTypes.append(0)
+            }
+        }
+        precondition(imageIdx == imageGridTHW.count, "Fewer <|image_pad|> placeholders than reference images")
+        let inputIds = MLXArray(expanded).reshaped(1, expanded.count)
+        let attentionMask = MLXArray.ones([1, expanded.count], dtype: .int32)
+        return (inputIds, attentionMask, mmTypes)
+    }
+
     /// Runs the decoder stack and extracts the post-drop prompt embeddings, attention mask, and image pad mask.
     public func encode(inputIds: MLXArray, attentionMask: MLXArray? = nil) -> Qwen21EncodedPrompt {
         let mask = attentionMask ?? MLXArray.ones(inputIds.shape, dtype: .int32)
@@ -92,8 +136,49 @@ public final class Qwen21Conditioner {
             attentionMask: mask,
             tapLayers: [encoder.config.numHiddenLayers - 1]
         )[0]
+        return Self.extractPromptOutputs(finalLayer: finalLayer, inputIds: inputIds, attentionMask: mask)
+    }
 
-        let maskRow = mask[0].asType(.int32)
+    /// Multimodal conditioning path (vision tower + DeepStack + 3D mRoPE) for reference-image editing.
+    public func encodeMultimodal(
+        prompt: String,
+        visionImages: [RGBImageU8]
+    ) -> (
+        encoded: Qwen21EncodedPrompt,
+        visionInputs: Qwen21VisionInputs,
+        inputIds: MLXArray,
+        mmTokenTypeIds: [Int32],
+        positionIds: MLXArray,
+        imageEmbeds: MLXArray,
+        deepstackEmbeds: [MLXArray]
+    ) {
+        let visionInputs = Qwen21ReferenceImages.preprocessVisionImages(visionImages)
+        let (inputIds, attentionMask, mmTypes) = tokenizeMultimodal(
+            prompt,
+            imageGridTHW: visionInputs.imageGridTHW
+        )
+        let (finalLayer, imageEmbeds, deepstackEmbeds, positionIds) = encoder.forwardMultimodal(
+            inputIds: inputIds,
+            attentionMask: attentionMask,
+            pixelValues: visionInputs.pixelValues,
+            imageGridTHW: visionInputs.imageGridTHW,
+            mmTokenTypeIds: mmTypes,
+            imageTokenId: Qwen21Constants.imagePadTokenId
+        )
+        let encoded = Self.extractPromptOutputs(
+            finalLayer: finalLayer,
+            inputIds: inputIds,
+            attentionMask: attentionMask
+        )
+        return (encoded, visionInputs, inputIds, mmTypes, positionIds, imageEmbeds, deepstackEmbeds)
+    }
+
+    private static func extractPromptOutputs(
+        finalLayer: MLXArray,
+        inputIds: MLXArray,
+        attentionMask: MLXArray
+    ) -> Qwen21EncodedPrompt {
+        let maskRow = attentionMask[0].asType(.int32)
         let idsRow = inputIds[0].asType(.int32)
         eval(maskRow, idsRow)
         let maskValues = maskRow.asArray(Int32.self)
@@ -126,9 +211,12 @@ public final class Qwen21Conditioner {
         )
     }
 
-    /// Full text-to-image conditioning path.
-    public func encodePrompt(_ prompt: String) -> Qwen21EncodedPrompt {
-        let (inputIds, attentionMask) = tokenize(prompt)
-        return encode(inputIds: inputIds, attentionMask: attentionMask)
+    /// Full text-to-image or multimodal conditioning path.
+    public func encodePrompt(_ prompt: String, images: [RGBImageU8] = []) -> Qwen21EncodedPrompt {
+        if images.isEmpty {
+            let (inputIds, attentionMask) = tokenize(prompt)
+            return encode(inputIds: inputIds, attentionMask: attentionMask)
+        }
+        return encodeMultimodal(prompt: prompt, visionImages: images).encoded
     }
 }

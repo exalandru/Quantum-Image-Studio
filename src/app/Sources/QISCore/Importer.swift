@@ -99,6 +99,11 @@ public enum Importer {
             if let ctx = gen.contextImage, !ctx.isEmpty {
                 referencedFiles.insert(ctx)
             }
+            if let refs = gen.params.referenceImages {
+                for r in refs where !r.isEmpty {
+                    referencedFiles.insert(r)
+                }
+            }
         }
 
         let sourceImagesDir = sourceDirectory.appendingPathComponent("images", isDirectory: true)
@@ -258,6 +263,7 @@ public enum Importer {
         let negExpr = cols.contains("negative_prompt") ? "negative_prompt" : "NULL"
         let rewExpr = cols.contains("rewritten_prompt") ? "rewritten_prompt" : "NULL"
         let rewErrExpr = cols.contains("rewrite_error") ? "rewrite_error" : "NULL"
+        let ctxImagesExpr = cols.contains("context_images") ? "context_images" : "NULL"
 
         let sql = """
         SELECT
@@ -265,7 +271,7 @@ public enum Importer {
             \(rewExpr), \(rewErrExpr), model, kind, n,
             width, height, steps, steps_from_preset, seeds,
             image_strength, context_image, status, error,
-            created_at, started_at, finished_at
+            created_at, started_at, finished_at, \(ctxImagesExpr)
         FROM generations
         ORDER BY created_at ASC, rowid ASC;
         """
@@ -311,6 +317,7 @@ public enum Importer {
             let createdAt = sqlite3_column_double(stmt, 19)
             let startedAt = readOptionalDouble(stmt, 20)
             var finishedAt = readOptionalDouble(stmt, 21)
+            let contextImagesJSON = readOptionalText(stmt, 22)
 
             let status: GenerationStatus
             if rawStatus == "queued" || rawStatus == "running" {
@@ -325,9 +332,19 @@ public enum Importer {
                 error = error ?? "Unknown QDS status '\(rawStatus)'"
             }
 
+            var refList: [String] = []
+            if let contextImagesJSON, !contextImagesJSON.isEmpty,
+               let parsedRefs = try? JSONDecoder().decode([String].self, from: Data(contextImagesJSON.utf8)) {
+                refList = parsedRefs.filter { !$0.isEmpty }
+            }
+            if refList.isEmpty, let ctx = contextImage, !ctx.isEmpty, kind != "upscale", kind != "img2img", imageStrength == nil {
+                refList = [ctx]
+            }
+
             let params = GenerationParams(
                 imageStrength: imageStrength,
-                stepsFromPreset: stepsFromPreset
+                stepsFromPreset: stepsFromPreset,
+                referenceImages: refList.isEmpty ? nil : refList
             )
 
             generations.append(

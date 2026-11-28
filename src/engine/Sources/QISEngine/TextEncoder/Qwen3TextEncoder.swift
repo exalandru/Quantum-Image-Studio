@@ -24,8 +24,10 @@ public final class Qwen3TextEncoder {
     ]
 
     private static let candidatePrefixes = ["model.language_model.", "language_model.", "model."]
+    private static let visionCandidatePrefixes = ["model.visual.", "visual."]
 
     public let config: Qwen3TextConfig
+    public let visionModel: Qwen3VLVisionModel?
     private let embedTokensWeight: MLXArray  // [vocabSize, hiddenSize], bf16
     private let layers: [Qwen3DecoderLayer]
     private let norm: Qwen3RMSNorm?
@@ -60,13 +62,28 @@ public final class Qwen3TextEncoder {
             store.skip(prefix: "\(prefix)norm.")
         }
 
+        if config.loadVisionTower {
+            let vPrefix = Self.detectVisionPrefix(in: store.tensors.keys)
+            self.visionModel = try Qwen3VLVisionModel(
+                store: store,
+                prefix: vPrefix,
+                config: config.visionConfig ?? .qwen21
+            )
+        } else {
+            self.visionModel = nil
+        }
+
         self.rotaryEmb = Qwen3TextRotaryEmbedding(
             dim: config.headDim,
             base: config.ropeTheta,
-            outputFloat32: config.ropeOutputFloat32
+            outputFloat32: config.ropeOutputFloat32,
+            mropeSection: config.mropeSection
         )
 
         for entry in Self.skippedKeyPrefixes {
+            if config.loadVisionTower && (entry.prefix == "visual." || entry.prefix == "model.visual.") {
+                continue
+            }
             store.skip(prefix: entry.prefix)
         }
         Self.skipTruncatedLayers(in: store, prefix: prefix, numHiddenLayers: config.numHiddenLayers)
@@ -102,13 +119,27 @@ public final class Qwen3TextEncoder {
             quantizedStore.skip(prefix: "\(prefix)norm.")
         }
 
+        if config.loadVisionTower, let vPrefix = Self.findVisionPrefix(in: quantizedStore.allKeys) {
+            self.visionModel = try Qwen3VLVisionModel(
+                quantizedStore: quantizedStore,
+                prefix: vPrefix,
+                config: config.visionConfig ?? .qwen21
+            )
+        } else {
+            self.visionModel = nil
+        }
+
         self.rotaryEmb = Qwen3TextRotaryEmbedding(
             dim: config.headDim,
             base: config.ropeTheta,
-            outputFloat32: config.ropeOutputFloat32
+            outputFloat32: config.ropeOutputFloat32,
+            mropeSection: config.mropeSection
         )
 
         for entry in Self.skippedKeyPrefixes {
+            if config.loadVisionTower && (entry.prefix == "visual." || entry.prefix == "model.visual.") {
+                continue
+            }
             quantizedStore.skip(prefix: entry.prefix)
         }
     }
@@ -181,7 +212,11 @@ public final class Qwen3TextEncoder {
         let allKeys = weightMap.keys.sorted()
         let prefix = detectPrefix(in: allKeys)
 
-        let expected = expectedConsumedKeys(prefix: prefix, config: config)
+        let expected = expectedConsumedKeys(
+            prefix: prefix,
+            visionPrefix: config.loadVisionTower ? findVisionPrefix(in: allKeys) : nil,
+            config: config
+        )
         var consumed = 0
         var skippedCounts: [String: Int] = [:]
         var unexpected: [String] = []
@@ -320,6 +355,202 @@ public final class Qwen3TextEncoder {
         return (h, attentionMask4D, positionEmbeddings)
     }
 
+    /// Runs the full multimodal Qwen3-VL encoder (vision tower + DeepStack injection + 3D mRoPE),
+    /// matching `Qwen21TextEncoder.__call__` in `src/server/qds/qwen21/conditioner.py`.
+    public func forwardMultimodal(
+        inputIds: MLXArray,
+        attentionMask: MLXArray? = nil,
+        pixelValues: MLXArray,
+        imageGridTHW: [(t: Int, h: Int, w: Int)],
+        mmTokenTypeIds: [Int32],
+        imageTokenId: Int32 = 151_655
+    ) -> (hiddenStates: MLXArray, imageEmbeds: MLXArray, deepstackEmbeds: [MLXArray], positionIds: MLXArray) {
+        guard let visionModel else {
+            preconditionFailure("forwardMultimodal requires a loaded Qwen3VLVisionModel (config.loadVisionTower == true)")
+        }
+        let batchSize = inputIds.dim(0)
+        let seqLen = inputIds.dim(1)
+        precondition(batchSize == 1, "forwardMultimodal supports batchSize == 1")
+
+        var inputsEmbeds = embedTokensWeight[inputIds]  // [1, L, hiddenSize], bf16
+        let (imageEmbeds, deepstackEmbeds) = visionModel(
+            pixelValues: pixelValues,
+            gridTHW: imageGridTHW,
+            returnDeepstack: true
+        )
+
+        let idsRow = inputIds[0].asType(.int32)
+        eval(idsRow)
+        let idValues = idsRow.asArray(Int32.self)
+        let visualMask = idValues.map { $0 == imageTokenId }
+
+        inputsEmbeds = Self.replaceVisualTokens(
+            hiddenStates: inputsEmbeds,
+            visualMask: visualMask,
+            visualFeatures: imageEmbeds,
+            add: false
+        )
+
+        let mask2D = attentionMask ?? MLXArray.ones([batchSize, seqLen], dtype: .int32)
+        let maskDType = inputsEmbeds.dtype
+        let zerosPad = MLXArray.zeros(mask2D.shape, dtype: maskDType)
+        let negInfPad = MLXArray.full(mask2D.shape, values: MLXArray(-Float.infinity, dtype: maskDType))
+        let paddingMask = which(mask2D .== 1, zerosPad, negInfPad).expandedDimensions(axes: [1, 2])
+
+        let idx = MLXArray(Int32(0) ..< Int32(seqLen))
+        let causal = idx.expandedDimensions(axis: 0) .> idx.expandedDimensions(axis: 1)
+        let negInfCausal = MLXArray.full([seqLen, seqLen], values: MLXArray(-Float.infinity, dtype: maskDType))
+        let zerosCausal = MLXArray.zeros([seqLen, seqLen], dtype: maskDType)
+        let causalMask = broadcast(
+            which(causal, negInfCausal, zerosCausal).expandedDimensions(axes: [0, 1]),
+            to: [batchSize, 1, seqLen, seqLen]
+        )
+        let attentionMask4D = causalMask + paddingMask
+
+        let maskRow = mask2D[0].asType(.int32)
+        eval(maskRow)
+        let maskValues = maskRow.asArray(Int32.self)
+        let positionIds = Self.buildPositionIds(
+            mmTokenTypeIds: mmTokenTypeIds,
+            imageGridTHW: imageGridTHW,
+            attentionMask: maskValues,
+            spatialMergeSize: visionModel.config.spatialMergeSize
+        )
+        let positionEmbeddings = rotaryEmb(inputsEmbeds, positionIds: positionIds)
+
+        var h = inputsEmbeds
+        for (layerIdx, layer) in layers.enumerated() {
+            h = layer(h, attentionMask: attentionMask4D, positionEmbeddings: positionEmbeddings)
+            if layerIdx < deepstackEmbeds.count {
+                h = Self.replaceVisualTokens(
+                    hiddenStates: h,
+                    visualMask: visualMask,
+                    visualFeatures: deepstackEmbeds[layerIdx],
+                    add: true
+                )
+            }
+        }
+        return (h, imageEmbeds, deepstackEmbeds, positionIds)
+    }
+
+    /// Builds 3D `[3, 1, L]` temporal/height/width position IDs matching `build_position_ids` in `qds/qwen21/conditioner.py`.
+    public static func buildPositionIds(
+        mmTokenTypeIds: [Int32],
+        imageGridTHW: [(t: Int, h: Int, w: Int)],
+        attentionMask: [Int32],
+        spatialMergeSize: Int
+    ) -> MLXArray {
+        let seqLen = mmTokenTypeIds.count
+        var posT = [Int32](repeating: 0, count: seqLen)
+        var posH = [Int32](repeating: 0, count: seqLen)
+        var posW = [Int32](repeating: 0, count: seqLen)
+
+        let validIndices = attentionMask.enumerated().compactMap { $0.element != 0 ? $0.offset : nil }
+        var currentPos: Int32 = 0
+        var gridIndex = 0
+        var i = 0
+        while i < validIndices.count {
+            let modality = mmTokenTypeIds[validIndices[i]]
+            var j = i + 1
+            while j < validIndices.count && mmTokenTypeIds[validIndices[j]] == modality {
+                j += 1
+            }
+            let groupLen = j - i
+            if modality == 0 {
+                for k in 0 ..< groupLen {
+                    let slot = validIndices[i + k]
+                    let p = currentPos + Int32(k)
+                    posT[slot] = p
+                    posH[slot] = p
+                    posW[slot] = p
+                }
+                currentPos += Int32(groupLen)
+            } else {
+                precondition(modality == 1, "Unsupported modality \(modality)")
+                precondition(gridIndex < imageGridTHW.count, "Image token groups outnumber imageGridTHW")
+                let (t, h, w) = imageGridTHW[gridIndex]
+                gridIndex += 1
+                let llmH = h / spatialMergeSize
+                let llmW = w / spatialMergeSize
+                precondition(groupLen == t * llmH * llmW, "Image token group length mismatch")
+                var k = 0
+                for ti in 0 ..< t {
+                    for hi in 0 ..< llmH {
+                        for wi in 0 ..< llmW {
+                            let slot = validIndices[i + k]
+                            posT[slot] = currentPos + Int32(ti)
+                            posH[slot] = currentPos + Int32(hi)
+                            posW[slot] = currentPos + Int32(wi)
+                            k += 1
+                        }
+                    }
+                }
+                currentPos += Int32(max(h, w) / spatialMergeSize)
+            }
+            i = j
+        }
+        precondition(gridIndex == imageGridTHW.count, "imageGridTHW entries outnumber image token groups")
+        let flat = posT + posH + posW
+        return MLXArray(flat, [3, 1, seqLen])
+    }
+
+    /// Replaces or adds `visualFeatures` `[N, D]` at positions where `visualMask` is `true` in `hiddenStates` `[1, L, D]`.
+    private static func replaceVisualTokens(
+        hiddenStates: MLXArray,
+        visualMask: [Bool],
+        visualFeatures: MLXArray,
+        add: Bool
+    ) -> MLXArray {
+        let seqLen = visualMask.count
+        let hidden = hiddenStates.dim(-1)
+        let targetDType: DType = (hiddenStates.dtype == .float32 || visualFeatures.dtype == .float32)
+            ? .float32
+            : hiddenStates.dtype
+        let flat = hiddenStates.asType(targetDType).reshaped(seqLen, hidden)
+        let features = visualFeatures.asType(targetDType)
+        precondition(visualMask.filter { $0 }.count == features.dim(0), "Visual feature count mismatch")
+
+        var chunks: [MLXArray] = []
+        var featOffset = 0
+        var idx = 0
+        while idx < seqLen {
+            let isVis = visualMask[idx]
+            var end = idx + 1
+            while end < seqLen && visualMask[end] == isVis {
+                end += 1
+            }
+            let runLen = end - idx
+            if isVis {
+                let featSlice = features[featOffset ..< (featOffset + runLen)]
+                if add {
+                    chunks.append(flat[idx ..< end] + featSlice)
+                } else {
+                    chunks.append(featSlice)
+                }
+                featOffset += runLen
+            } else {
+                chunks.append(flat[idx ..< end])
+            }
+            idx = end
+        }
+        let merged = chunks.count == 1 ? chunks[0] : concatenated(chunks, axis: 0)
+        return merged.reshaped(hiddenStates.shape)
+    }
+
+    private static func detectVisionPrefix<S: Sequence>(in keys: S) -> String where S.Element == String {
+        findVisionPrefix(in: keys) ?? "model.visual."
+    }
+
+    private static func findVisionPrefix<S: Sequence>(in keys: S) -> String? where S.Element == String {
+        let keySet = Set(keys)
+        for candidate in visionCandidatePrefixes {
+            if keySet.contains("\(candidate)pos_embed.weight") {
+                return candidate
+            }
+        }
+        return nil
+    }
+
     private static func detectPrefix(in store: WeightStore) -> String {
         detectPrefix(in: store.tensors.keys)
     }
@@ -343,6 +574,9 @@ public final class Qwen3TextEncoder {
     }
 
     public static func isNeededKey(_ key: String, prefix: String, config: Qwen3TextConfig) -> Bool {
+        if config.loadVisionTower && (key.hasPrefix("model.visual.") || key.hasPrefix("visual.")) {
+            return true
+        }
         if key == "\(prefix)embed_tokens.weight" {
             return true
         }
@@ -373,7 +607,11 @@ public final class Qwen3TextEncoder {
         }
     }
 
-    private static func expectedConsumedKeys(prefix: String, config: Qwen3TextConfig) -> Set<String> {
+    private static func expectedConsumedKeys(
+        prefix: String,
+        visionPrefix: String? = nil,
+        config: Qwen3TextConfig
+    ) -> Set<String> {
         var keys = Set<String>()
         keys.insert("\(prefix)embed_tokens.weight")
         if config.loadFinalNorm {
@@ -396,11 +634,17 @@ public final class Qwen3TextEncoder {
                 }
             }
         }
+        if config.loadVisionTower, let visionPrefix {
+            keys.formUnion(Qwen3VLVisionModel.expectedKeys(prefix: visionPrefix, config: config.visionConfig ?? .qwen21))
+        }
         return keys
     }
 
     private static func matchedSkippedPrefix(_ key: String, prefix: String, config: Qwen3TextConfig) -> String? {
         for entry in skippedKeyPrefixes where key.hasPrefix(entry.prefix) {
+            if config.loadVisionTower && (entry.prefix == "visual." || entry.prefix == "model.visual.") {
+                continue
+            }
             return entry.prefix
         }
         if !config.loadFinalNorm && key.hasPrefix("\(prefix)norm.") {

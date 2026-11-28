@@ -6,16 +6,22 @@ public struct Flux3TransformerTrace {
     public let vecImage: MLXArray
     public let vecContext: MLXArray
     public let earlyImageMod: (shift: MLXArray, scale: MLXArray, gate: MLXArray)
+    public let earlyImageCondMod: (shift: MLXArray, scale: MLXArray, gate: MLXArray)
     public let earlyTxtMod: (shift: MLXArray, scale: MLXArray, gate: MLXArray)
     public let singleImageMod: (shift: MLXArray, scale: MLXArray, gate: MLXArray)
+    public let singleImageCondMod: (shift: MLXArray, scale: MLXArray, gate: MLXArray)
     public let singleTxtMod: (shift: MLXArray, scale: MLXArray, gate: MLXArray)
     public let imgIn: MLXArray
+    public let condIn: MLXArray?
     public let txtIn: MLXArray
     public let imgCos: MLXArray
     public let imgSin: MLXArray
+    public let condCos: MLXArray?
+    public let condSin: MLXArray?
     public let txtCos: MLXArray
     public let txtSin: MLXArray
     public let modeImgBlocks: [Int: MLXArray]
+    public let modeCondBlocks: [Int: MLXArray]
     public let modeTxtBlocks: [Int: MLXArray]
     public let singleCos: MLXArray
     public let singleSin: MLXArray
@@ -248,6 +254,7 @@ public final class Flux3Transformer {
         if hasCond, let condH = condHiddenStates {
             condStream = xEmbedderImageCond(condH.asType(.bfloat16))
         }
+        let condIn = condStream
         var txtStream = contextEmbedder(encoderHiddenStates.asType(.bfloat16))
         let txtIn = txtStream
 
@@ -256,6 +263,7 @@ public final class Flux3Transformer {
         let txtRotary = posEmbed(txtIds)
 
         var recordedModeImg: [Int: MLXArray] = [:]
+        var recordedModeCond: [Int: MLXArray] = [:]
         var recordedModeTxt: [Int: MLXArray] = [:]
         for d in 0 ..< config.numLayers {
             imgStream = imageModeBlocks[d](imgStream, rotaryEmb: imgRotary, mod: earlyImg)
@@ -267,6 +275,10 @@ public final class Flux3Transformer {
                 eval(imgStream, txtStream)
                 recordedModeImg[d] = imgStream
                 recordedModeTxt[d] = txtStream
+                if let cs = condStream {
+                    eval(cs)
+                    recordedModeCond[d] = cs
+                }
             }
         }
 
@@ -318,16 +330,22 @@ public final class Flux3Transformer {
             vecImage: vecImage,
             vecContext: vecContext,
             earlyImageMod: earlyImg,
+            earlyImageCondMod: earlyCond,
             earlyTxtMod: earlyTxt,
             singleImageMod: singleImg,
+            singleImageCondMod: singleCond,
             singleTxtMod: singleTxt,
             imgIn: imgIn,
+            condIn: condIn,
             txtIn: txtIn,
             imgCos: imgRotary.cos,
             imgSin: imgRotary.sin,
+            condCos: condRotary?.cos,
+            condSin: condRotary?.sin,
             txtCos: txtRotary.cos,
             txtSin: txtRotary.sin,
             modeImgBlocks: recordedModeImg,
+            modeCondBlocks: recordedModeCond,
             modeTxtBlocks: recordedModeTxt,
             singleCos: singleRotary.cos,
             singleSin: singleRotary.sin,

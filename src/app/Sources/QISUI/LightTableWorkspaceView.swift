@@ -485,6 +485,14 @@ struct LightTableWorkspaceView: View {
                             }
 
                             actionButton(
+                                id: "lt.action.useAsReference",
+                                symbol: "photo.badge.plus",
+                                title: "Use as reference"
+                            ) {
+                                app.addReferenceImage(filename: item.storedImage.filename)
+                            }
+
+                            actionButton(
                                 id: "lt.action.upscale",
                                 symbol: "arrow.up.left.and.arrow.down.right",
                                 title: "Upscale…"

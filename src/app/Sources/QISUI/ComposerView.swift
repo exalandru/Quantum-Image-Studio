@@ -1,206 +1,376 @@
+import AppKit
 import QISCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ComposerView: View {
     @Bindable var app: AppModel
+    @State private var isDropTargeted = false
+    @State private var pasteMonitor: Any?
 
     private var model: ModelEntry { app.selectedModel }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.s2) {
-            if let initFile = app.composerInitImageFilename, model.capabilities.supportsImageToImage {
+        VStack(alignment: .leading, spacing: Theme.s1 + 2) {
+            contextRow
+
+            VStack(alignment: .leading, spacing: Theme.s2) {
+                // Prompt input
+                // A growing TextField, not a TextEditor: NSTextView draws a legacy scroller track when the
+                // system shows scroll bars always (mouse attached), and SwiftUI cannot hide it.
+                TextField("", text: $app.prompt, prompt: Text("Describe the image…").foregroundStyle(Theme.faint), axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .font(Theme.fontMD())
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(3...8)
+                    .padding(.horizontal, Theme.s1)
+                    .padding(.vertical, Theme.s1)
+                    .frame(minHeight: 66, alignment: .topLeading)
+                    .accessibilityIdentifier("composer.prompt")
+                .overlay(
+                    RoundedRectangle(cornerRadius: Theme.radius)
+                        .stroke(app.promptError ? Theme.down : .clear, lineWidth: 1)
+                )
+
+                // Controls row
                 HStack(spacing: Theme.s2) {
-                    HStack(spacing: Theme.s1) {
-                        if let nsImg = ImageCache.thumbnail(for: initFile, paths: app.paths) {
-                            Image(nsImage: nsImg)
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: 22, height: 22)
-                                .clipShape(RoundedRectangle(cornerRadius: 4))
-                        } else {
-                            RoundedRectangle(cornerRadius: 4)
-                                .fill(Theme.bg)
-                                .frame(width: 22, height: 22)
-                        }
-                        Text("Refining")
-                            .font(Theme.fontSM(.medium))
-                            .foregroundStyle(Theme.text)
-                        Text(String(format: "strength %.2g", app.composerInitStrength))
-                            .font(Theme.mono)
-                            .foregroundStyle(Theme.muted)
-                        Button {
-                            app.clearComposerInitImage()
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: Theme.iconSm - 2, weight: .medium))
+                    // Model picker button + upward menu
+                    Button {
+                        app.showModelMenu.toggle()
+                        app.showSettingsPopover = false
+                        app.showQueuePopover = false
+                    } label: {
+                        HStack(spacing: Theme.s2) {
+                            ModelDot(color: Theme.modelColor(for: model.family))
+                            Text(app.modelPickerLabel(for: model))
+                                .font(Theme.fontSM())
+                                .foregroundStyle(Theme.text)
+                                .lineLimit(1)
+                            Spacer(minLength: Theme.s1)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: Theme.iconSm, weight: .regular))
                                 .foregroundStyle(Theme.muted)
-                                .frame(width: 20, height: 20)
+                        }
+                        .padding(.horizontal, 12)
+                        .frame(minWidth: 200)
+                        .frame(height: Theme.controlH)
+                        .background(RoundedRectangle(cornerRadius: Theme.radius).fill(Theme.sunken))
+                        .overlay(RoundedRectangle(cornerRadius: Theme.radius).stroke(Theme.line, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("composer.modelPicker")
+                    .trackControlFrame("composer.modelPicker")
+                    .overlay(alignment: .bottomLeading) {
+                        if app.showModelMenu {
+                            ModelPickerMenu(app: app)
+                                .offset(y: -(Theme.controlH + 8))
+                                .zIndex(25)
+                        }
+                    }
+
+                    // Generation settings button + upward popover
+                    Button {
+                        app.showSettingsPopover.toggle()
+                        app.showModelMenu = false
+                        app.showQueuePopover = false
+                    } label: {
+                        HStack(spacing: Theme.s1) {
+                            Image(systemName: "slider.horizontal.3")
+                                .font(.system(size: Theme.icon, weight: .regular))
+                                .foregroundStyle(Theme.muted)
+                            Text(app.composerSettingsSummary)
+                                .font(Theme.fontSM())
+                                .foregroundStyle(Theme.text)
+                                .lineLimit(1)
+                        }
+                    }
+                    .buttonStyle(QISButtonStyle(kind: .normal, size: .l))
+                    .accessibilityIdentifier("composer.settings")
+                    .trackControlFrame("composer.settings")
+                    .help("Size, steps, seed")
+                    .overlay(alignment: .bottomLeading) {
+                        if app.showSettingsPopover {
+                            GenerationSettingsPopover(app: app)
+                                .offset(y: -(Theme.controlH + 8))
+                                .zIndex(25)
+                        }
+                    }
+
+                    Spacer(minLength: Theme.s1)
+
+                    // "N images" stepper (1...16), height 32 pt
+                    HStack(spacing: 0) {
+                        Button {
+                            app.adjustImageCount(-1)
+                        } label: {
+                            Image(systemName: "minus")
+                                .font(.system(size: Theme.icon, weight: .regular))
+                                .foregroundStyle(app.imageCount > 1 ? Theme.muted : Theme.faint)
+                                .frame(width: Theme.controlH, height: Theme.controlH)
                         }
                         .buttonStyle(.plain)
-                        .help("Clear source image")
-                        .accessibilityIdentifier("composer.initChip.clear")
+                        .disabled(app.imageCount <= 1)
+                        .accessibilityIdentifier("composer.stepperMinus")
+
+                        Text("\(app.imageCount) image\(app.imageCount == 1 ? "" : "s")")
+                            .font(Theme.fontSM())
+                            .foregroundStyle(Theme.text)
+                            .frame(minWidth: 64)
+
+                        Button {
+                            app.adjustImageCount(1)
+                        } label: {
+                            Image(systemName: "plus")
+                                .font(.system(size: Theme.icon, weight: .regular))
+                                .foregroundStyle(app.imageCount < 16 ? Theme.muted : Theme.faint)
+                                .frame(width: Theme.controlH, height: Theme.controlH)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(app.imageCount >= 16)
+                        .accessibilityIdentifier("composer.stepperPlus")
                     }
-                    .padding(.leading, 5)
-                    .padding(.trailing, 6)
                     .frame(height: Theme.controlH)
                     .background(RoundedRectangle(cornerRadius: Theme.radius).fill(Theme.sunken))
                     .overlay(RoundedRectangle(cornerRadius: Theme.radius).stroke(Theme.line, lineWidth: 1))
-                    .accessibilityIdentifier("composer.initChip")
-                    Spacer()
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("composer.stepper")
+                    .trackControlFrame("composer.stepper")
+                    .help("Images per prompt (1–16)")
+
+                    // Generate button (never disabled; states what is missing)
+                    Button {
+                        app.submitGenerate()
+                    } label: {
+                        HStack(spacing: Theme.s1) {
+                            Text(app.generateButtonTitle)
+                            if app.generateErrorLabel == nil
+                                && app.installState(for: model) != .notDownloaded
+                                && app.installState(for: model) != .needsUpdate
+                                && !(Catalogue.referenceImageBehavior(for: model) == .unsupported && !app.composerReferenceFilenames.isEmpty) {
+                                KbdBadge(text: "⌘↩", dark: true)
+                            }
+                        }
+                        .frame(minWidth: 132)
+                    }
+                    .buttonStyle(QISButtonStyle(kind: .primary, size: .l))
+                    .accessibilityIdentifier("composer.generate")
+                    .trackControlFrame("composer.generate")
                 }
             }
-
-            // Prompt input
-            // A growing TextField, not a TextEditor: NSTextView draws a legacy scroller track when the
-            // system shows scroll bars always (mouse attached), and SwiftUI cannot hide it.
-            TextField("", text: $app.prompt, prompt: Text("Describe the image…").foregroundStyle(Theme.faint), axis: .vertical)
-                .textFieldStyle(.plain)
-                .font(Theme.fontMD())
-                .foregroundStyle(Theme.text)
-                .lineLimit(3...8)
-                .padding(.horizontal, Theme.s1)
-                .padding(.vertical, Theme.s1)
-                .frame(minHeight: 66, alignment: .topLeading)
-                .accessibilityIdentifier("composer.prompt")
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.radius)
-                    .stroke(app.promptError ? Theme.down : .clear, lineWidth: 1)
+            .padding(Theme.s2 + 2)
+            .background(
+                RoundedRectangle(cornerRadius: Theme.radiusXl)
+                    .fill(Theme.panel.opacity(0.92))
+                    .shadow(color: .black.opacity(0.75), radius: 32, y: 14)
             )
+            .overlay(
+                RoundedRectangle(cornerRadius: Theme.radiusXl)
+                    .stroke(isDropTargeted ? Theme.accent : Theme.line, lineWidth: isDropTargeted ? 2 : 1)
+            )
+        }
+        .frame(maxWidth: 880)
+        .onDrop(of: [.fileURL, .image], isTargeted: $isDropTargeted) { providers in
+            handleDrop(providers: providers)
+        }
+        .onAppear { installPasteMonitor() }
+        .onDisappear { removePasteMonitor() }
+    }
 
-            // Controls row
-            HStack(spacing: Theme.s2) {
-                // Model picker button + upward menu
-                Button {
-                    app.showModelMenu.toggle()
-                    app.showSettingsPopover = false
-                    app.showQueuePopover = false
-                } label: {
-                    HStack(spacing: Theme.s2) {
-                        ModelDot(color: Theme.modelColor(for: model.family))
-                        Text(app.modelPickerLabel(for: model))
-                            .font(Theme.fontSM())
-                            .foregroundStyle(Theme.text)
-                            .lineLimit(1)
-                        Spacer(minLength: Theme.s1)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: Theme.iconSm, weight: .regular))
-                            .foregroundStyle(Theme.muted)
-                    }
-                    .padding(.horizontal, 12)
-                    .frame(minWidth: 200)
-                    .frame(height: Theme.controlH)
-                    .background(RoundedRectangle(cornerRadius: Theme.radius).fill(Theme.sunken))
-                    .overlay(RoundedRectangle(cornerRadius: Theme.radius).stroke(Theme.line, lineWidth: 1))
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("composer.modelPicker")
-                .trackControlFrame("composer.modelPicker")
-                .overlay(alignment: .bottomLeading) {
-                    if app.showModelMenu {
-                        ModelPickerMenu(app: app)
-                            .offset(y: -(Theme.controlH + 8))
-                            .zIndex(25)
-                    }
-                }
+    private var contextRow: some View {
+        let behavior = Catalogue.referenceImageBehavior(for: model)
+        let isExcess = app.isReferenceChipExcessOrIgnored
+        return HStack(spacing: Theme.s2) {
+            HeaderLabel(text: "Context")
 
-                // Generation settings button + upward popover
-                Button {
-                    app.showSettingsPopover.toggle()
-                    app.showModelMenu = false
-                    app.showQueuePopover = false
-                } label: {
+            if !app.composerReferenceFilenames.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: Theme.s1) {
-                        Image(systemName: "slider.horizontal.3")
-                            .font(.system(size: Theme.icon, weight: .regular))
-                            .foregroundStyle(Theme.muted)
-                        Text(app.composerSettingsSummary)
-                            .font(Theme.fontSM())
-                            .foregroundStyle(Theme.text)
-                            .lineLimit(1)
-                    }
-                }
-                .buttonStyle(QISButtonStyle(kind: .normal, size: .l))
-                .accessibilityIdentifier("composer.settings")
-                .trackControlFrame("composer.settings")
-                .help("Size, steps, seed")
-                .overlay(alignment: .bottomLeading) {
-                    if app.showSettingsPopover {
-                        GenerationSettingsPopover(app: app)
-                            .offset(y: -(Theme.controlH + 8))
-                            .zIndex(25)
-                    }
-                }
-
-                Spacer(minLength: Theme.s1)
-
-                // "N images" stepper (1...16), height 32 pt
-                HStack(spacing: 0) {
-                    Button {
-                        app.adjustImageCount(-1)
-                    } label: {
-                        Image(systemName: "minus")
-                            .font(.system(size: Theme.icon, weight: .regular))
-                            .foregroundStyle(app.imageCount > 1 ? Theme.muted : Theme.faint)
-                            .frame(width: Theme.controlH, height: Theme.controlH)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(app.imageCount <= 1)
-                    .accessibilityIdentifier("composer.stepperMinus")
-
-                    Text("\(app.imageCount) image\(app.imageCount == 1 ? "" : "s")")
-                        .font(Theme.fontSM())
-                        .foregroundStyle(Theme.text)
-                        .frame(minWidth: 64)
-
-                    Button {
-                        app.adjustImageCount(1)
-                    } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: Theme.icon, weight: .regular))
-                            .foregroundStyle(app.imageCount < 16 ? Theme.muted : Theme.faint)
-                            .frame(width: Theme.controlH, height: Theme.controlH)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(app.imageCount >= 16)
-                    .accessibilityIdentifier("composer.stepperPlus")
-                }
-                .frame(height: Theme.controlH)
-                .background(RoundedRectangle(cornerRadius: Theme.radius).fill(Theme.sunken))
-                .overlay(RoundedRectangle(cornerRadius: Theme.radius).stroke(Theme.line, lineWidth: 1))
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("composer.stepper")
-                .trackControlFrame("composer.stepper")
-                .help("Images per prompt (1–16)")
-
-                // Generate button (never disabled; states what is missing)
-                Button {
-                    app.submitGenerate()
-                } label: {
-                    HStack(spacing: Theme.s1) {
-                        Text(app.generateButtonTitle)
-                        if app.generateErrorLabel == nil
-                            && app.installState(for: model) != .notDownloaded {
-                            KbdBadge(text: "⌘↩", dark: true)
+                        ForEach(Array(app.composerReferenceFilenames.enumerated()), id: \.offset) { idx, filename in
+                            ReferenceChipView(
+                                filename: filename,
+                                label: chipLabel(index: idx, behavior: behavior),
+                                isWarn: isExcess(idx),
+                                paths: app.paths,
+                                onRemove: { app.removeReferenceImage(at: idx) }
+                            )
+                            .accessibilityIdentifier("composer.refChip.\(idx)")
+                            .trackControlFrame("composer.refChip.\(idx)")
                         }
                     }
-                    .frame(minWidth: 132)
                 }
-                .buttonStyle(QISButtonStyle(kind: .primary, size: .l))
-                .accessibilityIdentifier("composer.generate")
-                .trackControlFrame("composer.generate")
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: 420, alignment: .leading)
             }
+
+            Button {
+                openReferenceImagePicker()
+            } label: {
+                HStack(spacing: Theme.s1) {
+                    Image(systemName: "photo.badge.plus")
+                        .font(.system(size: Theme.icon, weight: .regular))
+                    Text("Add image")
+                }
+            }
+            .buttonStyle(QISButtonStyle(kind: .normal, size: .l))
+            .accessibilityIdentifier("composer.addImage")
+            .trackControlFrame("composer.addImage")
+            .help("Add reference image (or drag & drop / paste ⌘V)")
+
+            Spacer(minLength: Theme.s1)
+
+            Text(app.contextRowHint)
+                .font(Theme.fontXS())
+                .foregroundStyle(hintColor(behavior: behavior))
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .accessibilityIdentifier("composer.contextHint")
         }
-        .padding(Theme.s2 + 2)
-        .frame(maxWidth: 880)
+        .padding(.horizontal, Theme.s2)
+        .padding(.vertical, 8)
+        .frame(minHeight: 50)
         .background(
-            RoundedRectangle(cornerRadius: Theme.radiusXl)
-                .fill(Theme.panel.opacity(0.92))
-                .shadow(color: .black.opacity(0.75), radius: 32, y: 14)
+            RoundedRectangle(cornerRadius: Theme.radiusLg)
+                .fill(Theme.panel.opacity(0.86))
+                .shadow(color: .black.opacity(0.55), radius: 20, y: 8)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: Theme.radiusXl)
-                .stroke(Theme.line, lineWidth: 1)
+            RoundedRectangle(cornerRadius: Theme.radiusLg)
+                .stroke(isDropTargeted ? Theme.accent : Theme.line, lineWidth: isDropTargeted ? 2 : 1)
         )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("composer.contextRow")
+        .trackControlFrame("composer.contextRow")
+    }
+
+    private func chipLabel(index: Int, behavior: ReferenceImageBehavior) -> String {
+        switch behavior {
+        case .edit:
+            return "Picture \(index + 1)"
+        case .imageToImage:
+            return index == 0 ? "Source image" : "Ignored"
+        case .unsupported:
+            return "Image \(index + 1)"
+        }
+    }
+
+    private func hintColor(behavior: ReferenceImageBehavior) -> Color {
+        guard !app.composerReferenceFilenames.isEmpty else { return Theme.faint }
+        switch behavior {
+        case .edit(let maxImages):
+            return app.composerReferenceFilenames.count > maxImages ? Theme.warn : Theme.muted
+        case .imageToImage:
+            return app.composerReferenceFilenames.count > 1 ? Theme.warn : Theme.muted
+        case .unsupported:
+            return Theme.warn
+        }
+    }
+
+    private func openReferenceImagePicker() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.allowedContentTypes = [.png, .jpeg, .webP, .tiff, .heic]
+        panel.prompt = "Add"
+        if panel.runModal() == .OK {
+            app.importReferenceImages(from: panel.urls)
+        }
+    }
+
+    private func handleDrop(providers: [NSItemProvider]) -> Bool {
+        var accepted = false
+        for provider in providers {
+            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                accepted = true
+                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                    let url: URL?
+                    if let data = item as? Data {
+                        url = URL(dataRepresentation: data, relativeTo: nil)
+                    } else if let direct = item as? URL {
+                        url = direct
+                    } else {
+                        url = nil
+                    }
+                    if let url {
+                        Task { @MainActor in
+                            app.importReferenceImages(from: [url])
+                        }
+                    }
+                }
+            }
+        }
+        return accepted
+    }
+
+    private func installPasteMonitor() {
+        removePasteMonitor()
+        pasteMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            if event.modifierFlags.contains(.command),
+               event.charactersIgnoringModifiers?.lowercased() == "v" {
+                let pb = NSPasteboard.general
+                // Only intercept ⌘V when the pasteboard carries an image (not plain text).
+                let hasText = pb.string(forType: .string)?.isEmpty == false
+                if !hasText, app.pasteReferenceImageFromPasteboard() {
+                    return nil
+                }
+            }
+            return event
+        }
+    }
+
+    private func removePasteMonitor() {
+        if let monitor = pasteMonitor {
+            NSEvent.removeMonitor(monitor)
+            pasteMonitor = nil
+        }
+    }
+}
+
+private struct ReferenceChipView: View {
+    let filename: String
+    let label: String
+    let isWarn: Bool
+    let paths: Paths
+    let onRemove: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        HStack(spacing: Theme.s1 + 2) {
+            if let nsImg = ImageCache.thumbnail(for: filename, paths: paths) {
+                Image(nsImage: nsImg)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 26, height: 26)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+            } else {
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(Theme.bg)
+                    .frame(width: 26, height: 26)
+            }
+            Text(label)
+                .font(Theme.fontXS())
+                .foregroundStyle(Theme.muted)
+                .lineLimit(1)
+            Button(action: onRemove) {
+                Image(systemName: "xmark")
+                    .font(.system(size: Theme.iconSm - 2, weight: .medium))
+                    .foregroundStyle(hover ? Theme.text : Theme.faint)
+                    .frame(width: 24, height: 24)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(hover ? Theme.raised : .clear))
+            }
+            .buttonStyle(.plain)
+            .opacity(hover ? 1.0 : 0.7)
+            .help("Remove")
+        }
+        .padding(.leading, 3)
+        .padding(.trailing, 4)
+        .frame(height: Theme.controlH)
+        .background(RoundedRectangle(cornerRadius: Theme.radius).fill(Theme.sunken))
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.radius)
+                .stroke(isWarn ? Theme.warn.opacity(0.55) : Theme.line, lineWidth: 1)
+        )
+        .onHover { hover = $0 }
     }
 }
 
@@ -331,6 +501,8 @@ private struct ModelMenuRow: View {
             Tag(text: installedBits.map { "Loaded · \($0) bits" } ?? "Loaded", style: .live)
         case .onDisk:
             Tag(text: installedBits.map { "On disk · \($0) bits" } ?? "On disk", style: .plain)
+        case .needsUpdate:
+            Tag(text: "Needs update", style: .warn)
         case .notDownloaded:
             Tag(text: "Not downloaded", style: .warn)
         case .comingSoon:

@@ -152,6 +152,15 @@ private struct GalleryImageTile: View {
                 VStack {
                     HStack(spacing: 4) {
                         Spacer()
+                        OverlayIconButton(
+                            symbol: "photo.badge.plus",
+                            help: "Use as reference"
+                        ) {
+                            app.addReferenceImage(filename: item.storedImage.filename)
+                        }
+                        .accessibilityIdentifier("gallery.tileAction.useAsReference")
+                        .trackControlFrame("gallery.tileAction.useAsReference")
+
                         if app.canRefine(item) {
                             OverlayIconButton(
                                 symbol: "sparkles",

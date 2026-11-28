@@ -352,11 +352,225 @@ def part_vae(model, out: Path, meta: dict) -> None:
     }
 
 
+EDIT_PROMPT = "combine the geometric shapes into a minimalist poster on warm cream paper"
+FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
+EDIT_FIXTURES = [
+    FIXTURES_DIR / "edit_ref_landscape.png",
+    FIXTURES_DIR / "edit_ref_portrait.png",
+]
+
+
+def part_edit(model, out: Path, meta: dict) -> None:
+    """Capture 1-ref and 2-ref edit goldens: reference prep/encoding, step-0 transformer stages, 512² 16-step e2e."""
+    from mflux.models.common.config.model_config import ModelConfig
+    from mflux.models.flux3.latent_creator.flux3_latent_creator import Flux3LatentCreator
+    from mflux.models.flux3.latent_creator.flux3_reference_images import Flux3ReferenceImages
+    from mflux.models.flux3.model.flux3_scheduler.flux3_flow_map_scheduler import Flux3FlowMapScheduler
+    from mflux.models.flux3.variants.edit.flux3_klein_edit import Flux3KleinEdit
+
+    print("[edit]")
+    tr = model.transformer
+    dtype = ModelConfig.precision
+    w_px, h_px = 512, 512
+    h_lat, w_lat = Flux3LatentCreator.latent_shape(h_px, w_px)
+    text_tokens, text_ids = model._encode_prompt(EDIT_PROMPT)
+    latent_ids = Flux3LatentCreator.prepare_ids(h_lat, w_lat)
+    noise = Flux3LatentCreator.create_noise(SEED, h_px, w_px)
+    scheduler = Flux3FlowMapScheduler(num_inference_steps=STEPS)
+
+    # Flux3Klein and Flux3KleinEdit share the exact same _Flux3KleinCore state; switch class during edit capture.
+    orig_cls = model.__class__
+    model.__class__ = Flux3KleinEdit
+    try:
+        for n_refs in (1, 2):
+            ref_paths = EDIT_FIXTURES[:n_refs]
+            tag_prefix = f"edit_{n_refs}ref"
+            print(f"  [{tag_prefix}] {[p.name for p in ref_paths]}")
+
+            raw_imgs = [Image.open(p) for p in ref_paths]
+            references, box = Flux3ReferenceImages.prepare(raw_imgs)
+            res_w, res_h, crop_box = Flux3ReferenceImages.resolve_canvas(references, box, w_px, h_px)
+            assert (res_w, res_h, crop_box) == (w_px, h_px, None), f"unexpected canvas: {(res_w, res_h, crop_box)}"
+
+            cond_tokens, cond_ids = model.encode_references(references)
+            refs_rec: dict[str, mx.array | np.ndarray] = {
+                "cond_tokens": cond_tokens,
+                "cond_ids": cond_ids,
+                "text_tokens": text_tokens,
+                "text_ids": text_ids,
+            }
+            for idx_r, r_img in enumerate(references):
+                refs_rec[f"ref_img_{idx_r}"] = Flux3ReferenceImages.to_array(r_img)
+            save(out / f"{tag_prefix}_refs.safetensors", refs_rec)
+
+            # Step 0 transformer stage-by-stage trace with image_cond stream
+            ts = scheduler.timesteps[0:1]
+            target_ts = scheduler.timesteps[1:2]
+            tr_rec: dict[str, mx.array] = {
+                "latents": noise,
+                "latent_ids": latent_ids,
+                "cond_tokens": cond_tokens,
+                "cond_ids": cond_ids,
+                "text_tokens": text_tokens,
+                "text_ids": text_ids,
+                "timestep": ts,
+                "target_timestep": target_ts,
+            }
+            num_image = noise.shape[1]
+            vec_img = tr.timestep_embedder(ts)
+            vec_ctx = tr.timestep_embedder(mx.zeros_like(ts))
+            target = tr.target_timestep_embedder(target_ts)
+            vec_img = vec_img + target
+            vec_ctx = vec_ctx + target
+            tr_rec["vec_image"] = vec_img
+            tr_rec["vec_context"] = vec_ctx
+
+            vec_by_mode = {"image": vec_img, "image_cond": vec_ctx, "txt": vec_ctx}
+            early = {m: tr.early_stream_modulations[m](vec_by_mode[m]) for m in tr.MOD_MODES}
+            single = {m: tr.single_stream_modulations[m](vec_by_mode[m]) for m in tr.MOD_MODES}
+            for m in ("image", "image_cond", "txt"):
+                tr_rec[f"early_{m}_shift"], tr_rec[f"early_{m}_scale"], tr_rec[f"early_{m}_gate"] = early[m]
+                tr_rec[f"single_{m}_shift"], tr_rec[f"single_{m}_scale"], tr_rec[f"single_{m}_gate"] = single[m]
+
+            streams = {
+                "image": tr.x_embedders["image"](noise.astype(dtype)),
+                "image_cond": tr.x_embedders["image_cond"](cond_tokens.astype(dtype)),
+                "txt": tr.context_embedder(text_tokens.astype(dtype)),
+            }
+            ids = {"image": latent_ids, "image_cond": cond_ids, "txt": text_ids}
+            tr_rec["img_in"] = streams["image"]
+            tr_rec["cond_in"] = streams["image_cond"]
+            tr_rec["txt_in"] = streams["txt"]
+
+            rotary = {m: tr.pos_embed(ids[m]) for m in streams}
+            tr_rec["img_cos"], tr_rec["img_sin"] = rotary["image"]
+            tr_rec["cond_cos"], tr_rec["cond_sin"] = rotary["image_cond"]
+            tr_rec["txt_cos"], tr_rec["txt_sin"] = rotary["txt"]
+
+            keep_early = {0, len(tr.txt_mode_blocks) - 1}
+            for d in range(len(tr.txt_mode_blocks)):
+                for m in streams:
+                    block = tr.txt_mode_blocks[d] if m == "txt" else tr.mode_blocks[m][d]
+                    streams[m] = block(streams[m], rotary[m], early[m])
+                if d in keep_early:
+                    mx.eval(streams["image"], streams["image_cond"], streams["txt"])
+                    tr_rec[f"mode_img_{d:02d}"] = streams["image"]
+                    tr_rec[f"mode_cond_{d:02d}"] = streams["image_cond"]
+                    tr_rec[f"mode_txt_{d:02d}"] = streams["txt"]
+
+            order = list(streams)
+            x = mx.concatenate([streams[m] for m in order], axis=1)
+            single_rotary = tr.pos_embed(mx.concatenate([ids[m] for m in order], axis=0))
+            tr_rec["single_cos"], tr_rec["single_sin"] = single_rotary
+            single_mod = tuple(
+                mx.concatenate(
+                    [mx.broadcast_to(single[m][i], (x.shape[0], streams[m].shape[1], x.shape[-1])) for m in order],
+                    axis=1,
+                )
+                for i in range(3)
+            )
+
+            keep_single = {0, 1, len(tr.single_transformer_blocks) // 2, len(tr.single_transformer_blocks) - 1}
+            for i, block in enumerate(tr.single_transformer_blocks):
+                x = block(x, single_rotary, single_mod)
+                if i in keep_single:
+                    mx.eval(x)
+                    tr_rec[f"single_{i:02d}"] = x
+
+            normed = tr.norm_out(x[:, :num_image], vec_img)
+            out_v = tr.proj_out(normed)
+            tr_rec["norm_out"] = normed
+            tr_rec["out"] = out_v
+
+            ref_v = tr(
+                hidden_states=noise,
+                img_ids=latent_ids,
+                encoder_hidden_states=text_tokens,
+                txt_ids=text_ids,
+                timestep=ts,
+                target_timestep=target_ts,
+                cond_hidden_states=cond_tokens,
+                cond_ids=cond_ids,
+            )
+            mx.eval(out_v, ref_v)
+            tr_diff = float(mx.max(mx.abs(out_v.astype(mx.float32) - ref_v.astype(mx.float32))))
+            assert tr_diff == 0.0, f"{tag_prefix} transformer s0 mirror mismatch: {tr_diff}"
+            save(out / f"{tag_prefix}_transformer_s0.safetensors", tr_rec)
+
+            # End-to-end 16-step 512x512 edit
+            latents = noise
+            e2e_rec: dict[str, mx.array] = {
+                "timesteps": scheduler.timesteps,
+                "noise": noise,
+                "latent_ids": latent_ids,
+                "cond_tokens": cond_tokens,
+                "cond_ids": cond_ids,
+                "text_tokens": text_tokens,
+                "text_ids": text_ids,
+            }
+            t0 = time.perf_counter()
+            for t in range(STEPS):
+                velocity = tr(
+                    hidden_states=latents,
+                    img_ids=latent_ids,
+                    encoder_hidden_states=text_tokens,
+                    txt_ids=text_ids,
+                    timestep=scheduler.timesteps[t : t + 1],
+                    target_timestep=scheduler.timesteps[t + 1 : t + 2],
+                    cond_hidden_states=cond_tokens,
+                    cond_ids=cond_ids,
+                )
+                latents = scheduler.step(latents=latents, velocity=velocity, step=t)
+                mx.eval(latents)
+                e2e_rec[f"v_{t}"] = velocity
+                e2e_rec[f"latents_{t}"] = latents
+            denoise_s = time.perf_counter() - t0
+
+            decoded = model._decode_latents(latents, h_lat, w_lat)
+            mx.eval(decoded)
+            e2e_rec["decoded"] = decoded
+            save(out / f"{tag_prefix}_e2e_512x512.safetensors", e2e_rec)
+
+            mine_u8 = decoded_to_rgb_u8(decoded)
+            Image.fromarray(mine_u8).save(out / f"{tag_prefix}_e2e_512x512.png")
+
+            gen_ref = model.generate_image(
+                seed=SEED,
+                prompt=EDIT_PROMPT,
+                image_paths=ref_paths,
+                num_inference_steps=STEPS,
+                height=h_px,
+                width=w_px,
+            )
+            ref_u8 = np.asarray(gen_ref.image.convert("RGB"), dtype=np.int16)
+            d = np.abs(ref_u8 - mine_u8.astype(np.int16))
+            max_d, mean_d = int(d.max()), float(d.mean())
+            print(f"  {tag_prefix} mirror vs Flux3KleinEdit.generate_image: max {max_d} mean {mean_d:.4f} (uint8)")
+            assert max_d == 0, f"{tag_prefix} e2e mirror mismatch: max_abs_u8={max_d}"
+
+            meta[tag_prefix] = {
+                "prompt": EDIT_PROMPT,
+                "fixtures": [p.name for p in ref_paths],
+                "prepared_ref_sizes": [list(r.size) for r in references],
+                "single_ref_box": list(box) if box is not None else None,
+                "seed": SEED,
+                "steps": STEPS,
+                "w": w_px,
+                "h": h_px,
+                "denoise_s": round(denoise_s, 2),
+                "transformer_s0_mirror_diff": tr_diff,
+                "e2e_mirror_max_abs_u8": max_d,
+                "dtype": dtype_of(model),
+            }
+    finally:
+        model.__class__ = orig_cls
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--model-path", type=str, default=DEFAULT_MODEL_PATH)
-    ap.add_argument("--part", default="all", choices=["text", "transformer", "e2e", "vae", "all"])
+    ap.add_argument("--part", default="all", choices=["text", "transformer", "e2e", "vae", "edit", "all"])
     args = ap.parse_args()
 
     exact_rope.install()
@@ -375,9 +589,9 @@ def main() -> None:
     meta["model_path"] = args.model_path
     meta["weights_dtype"] = dtype_of(model)
 
-    parts = ["text", "transformer", "e2e", "vae"] if args.part == "all" else [args.part]
+    parts = ["text", "transformer", "e2e", "vae", "edit"] if args.part == "all" else [args.part]
     for p in parts:
-        {"text": part_text, "transformer": part_transformer, "e2e": part_e2e, "vae": part_vae}[p](
+        {"text": part_text, "transformer": part_transformer, "e2e": part_e2e, "vae": part_vae, "edit": part_edit}[p](
             model, args.out, meta
         )
         meta_path.write_text(json.dumps(meta, indent=2))
