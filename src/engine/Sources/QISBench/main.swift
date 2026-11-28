@@ -111,6 +111,7 @@ private func runConvert(_ args: [String]) throws {
         case .qwen21: return ProcessInfo.processInfo.environment["QIS_QWEN21_SNAPSHOT"] ?? defaultQwen21SnapshotPath
         case .flux3: return ProcessInfo.processInfo.environment["QIS_FLUX3_SNAPSHOT"] ?? defaultFlux3SnapshotPath
         case .anima: return ProcessInfo.processInfo.environment["QIS_ANIMA_SNAPSHOT"] ?? defaultAnimaSnapshotPath
+        case .fibo2: return ProcessInfo.processInfo.environment["QIS_FIBO2_DEV_SNAPSHOT"] ?? "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--briaai--Fibo-2.0-dev/snapshots/b01e5a34a0a9540c65f585c2c281535deabac16d"
         }
     }()
 

@@ -171,6 +171,7 @@ public final class AppModel {
     public var sampler: String = "er_sde"
     public var preset: String = "V4_DEFAULT_20"
     public var animaVariant: String = "aesthetic"
+    public var fibo2Variant: String = "dev"
     public var seedRandom: Bool = true
     public var seedText: String = ""
     public var imageCount: Int = 1
@@ -291,6 +292,10 @@ public final class AppModel {
         if let savedVariant = loadedSettings.composerAnimaVariant,
            ["aesthetic", "turbo"].contains(savedVariant) {
             self.animaVariant = savedVariant
+        }
+        if let savedFibo2 = loadedSettings.composerFibo2Variant,
+           ["dev", "turbo"].contains(savedFibo2) {
+            self.fibo2Variant = savedFibo2
         }
         self.composerEnhance = loadedSettings.composerEnhance
         self.suppressComposerPersistence = false
@@ -694,6 +699,10 @@ public final class AppModel {
             if let maxD = model.capabilities.sizeRules.maxDimension {
                 parts.append("max \(maxD) px")
             }
+        case .fibo2:
+            parts.append("Dev 50 / Turbo 4 steps")
+            parts.append("edits with reference images")
+            parts.append("structured VGL captions")
         default:
             if model.capabilities.defaultSteps > 1 {
                 parts.append("\(model.capabilities.defaultSteps) steps")
@@ -721,6 +730,7 @@ public final class AppModel {
         settings.composerOrientation = orientation.rawValue
         settings.composerResolutionMP = resolutionMP
         settings.composerAnimaVariant = animaVariant
+        settings.composerFibo2Variant = fibo2Variant
         settings.composerEnhance = composerEnhance
         try? settings.save(to: paths.settingsURL)
     }
@@ -756,12 +766,36 @@ public final class AppModel {
         }
     }
 
+    public var selectedVariant: String {
+        switch selectedModel.family {
+        case .fibo2: return fibo2Variant
+        default: return animaVariant
+        }
+    }
+
+    public func setSelectedVariant(_ variant: String) {
+        switch selectedModel.family {
+        case .fibo2: setFibo2Variant(variant)
+        default: setAnimaVariant(variant)
+        }
+    }
+
     public func setAnimaVariant(_ variant: String) {
         let normalized = (variant == "turbo") ? "turbo" : "aesthetic"
         animaVariant = normalized
         if selectedModel.family == .anima {
             steps = Self.defaultStepsForAnimaVariant(normalized)
             guidance = Self.defaultGuidanceForAnimaVariant(normalized)
+        }
+        persistComposerSettings()
+    }
+
+    public func setFibo2Variant(_ variant: String) {
+        let normalized = (variant == "turbo") ? "turbo" : "dev"
+        fibo2Variant = normalized
+        if selectedModel.family == .fibo2 {
+            steps = Self.defaultStepsForFibo2Variant(normalized)
+            guidance = Self.defaultGuidanceForFibo2Variant(normalized)
         }
         persistComposerSettings()
     }
@@ -774,9 +808,18 @@ public final class AppModel {
         variant == "turbo" ? 1.0 : 4.5
     }
 
+    public static func defaultStepsForFibo2Variant(_ variant: String) -> Int {
+        variant == "turbo" ? 4 : 50
+    }
+
+    public static func defaultGuidanceForFibo2Variant(_ variant: String) -> Double {
+        variant == "turbo" ? 1.0 : 5.0
+    }
+
     public func variantDisplayName(_ raw: String) -> String {
         switch raw {
         case "aesthetic": return "Aesthetic"
+        case "dev": return "Dev"
         case "turbo": return "Turbo"
         default: return raw.capitalized
         }
@@ -802,6 +845,9 @@ public final class AppModel {
         if model.family == .anima {
             steps = Self.defaultStepsForAnimaVariant(animaVariant)
             guidance = Self.defaultGuidanceForAnimaVariant(animaVariant)
+        } else if model.family == .fibo2 {
+            steps = Self.defaultStepsForFibo2Variant(fibo2Variant)
+            guidance = Self.defaultGuidanceForFibo2Variant(fibo2Variant)
         } else {
             steps = model.capabilities.defaultSteps
             guidance = model.capabilities.defaultGuidance ?? 1.0
@@ -895,6 +941,8 @@ public final class AppModel {
             detail = "\(m.capabilities.defaultSteps) steps"
         case .anima:
             detail = "\(variantDisplayName(animaVariant)) · \(steps) steps"
+        case .fibo2:
+            detail = "\(variantDisplayName(fibo2Variant)) · \(steps) steps"
         default:
             detail = "\(steps) steps"
         }
@@ -1152,6 +1200,9 @@ public final class AppModel {
         case .anima:
             params.variant = animaVariant
             params.guidance = guidance
+        case .fibo2:
+            params.variant = fibo2Variant
+            params.guidance = guidance
         default:
             break
         }
@@ -1361,6 +1412,10 @@ public final class AppModel {
             let restoredVariant = generation.params.variant
                 ?? (generation.modelID == "anima-turbo" ? "turbo" : "aesthetic")
             animaVariant = restoredVariant
+        } else if resolvedModel.family == .fibo2 {
+            let restoredVariant = generation.params.variant
+                ?? ((generation.modelID == "fibo-2-turbo" || generation.modelID == "fibo2-edit-turbo") ? "turbo" : "dev")
+            fibo2Variant = restoredVariant
         }
         syncComposerDefaults(for: resolvedModel.id)
         if let s = generation.params.sampler { sampler = s }

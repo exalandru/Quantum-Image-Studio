@@ -65,6 +65,7 @@ public enum LatentPreview {
         case .qwen21: return qwen21
         case .flux3: return flux3
         case .anima: return anima
+        case .fibo2: return flux3
         }
     }
 

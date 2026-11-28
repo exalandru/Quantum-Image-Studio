@@ -19,6 +19,28 @@
         }
       }
     },
+    "fibo-2": {
+      "defaultHeight": 1024,
+      "defaultWidth": 1024,
+      "family": "fibo2",
+      "precisions": {
+        "4": {
+          "convertedBytes": 12508862472,
+          "measured": false,
+          "peakMemoryGB": 9.96
+        },
+        "6": {
+          "convertedBytes": 17556772872,
+          "measured": false,
+          "peakMemoryGB": 11.99
+        },
+        "8": {
+          "convertedBytes": 22604683272,
+          "measured": false,
+          "peakMemoryGB": 14.02
+        }
+      }
+    },
     "flux-3-image-klein": {
       "defaultHeight": 1024,
       "defaultWidth": 1024,

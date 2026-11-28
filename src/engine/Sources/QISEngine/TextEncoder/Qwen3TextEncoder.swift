@@ -433,6 +433,134 @@ public final class Qwen3TextEncoder {
         return (h, imageEmbeds, deepstackEmbeds, positionIds)
     }
 
+    /// Runs the Qwen3-VL encoder in mflux `Fibo2TextEncoder` mode: optional vision tower + DeepStack
+    /// injection + `Qwen3VLMultimodal.mrope_positions` + causal mask, returning all `layers.count + 1`
+    /// hidden states (`[embeddings, layer_0, ..., layer_{N-1}]`).
+    public func allHiddenStatesMultimodal(
+        inputIds: MLXArray,
+        pixelValues: MLXArray? = nil,
+        imageGridTHW: [(t: Int, h: Int, w: Int)]? = nil,
+        imageTokenId: Int32 = 151_655
+    ) -> [MLXArray] {
+        let batchSize = inputIds.dim(0)
+        let seqLen = inputIds.dim(1)
+        precondition(batchSize == 1, "allHiddenStatesMultimodal supports batchSize == 1")
+
+        var h = embedTokensWeight[inputIds]  // [1, L, hiddenSize], bf16
+
+        let idsRow = inputIds[0].asType(.int32)
+        eval(idsRow)
+        let idValues = idsRow.asArray(Int32.self)
+        let visualMask = idValues.map { $0 == imageTokenId }
+
+        var deepstackEmbeds: [MLXArray]? = nil
+        if let pixelValues, let imageGridTHW, !imageGridTHW.isEmpty {
+            guard let visionModel else {
+                preconditionFailure("allHiddenStatesMultimodal with images requires config.loadVisionTower == true")
+            }
+            let (imageEmbeds, deepstack) = visionModel(
+                pixelValues: pixelValues.asType(h.dtype),
+                gridTHW: imageGridTHW,
+                returnDeepstack: true
+            )
+            h = Self.replaceVisualTokens(
+                hiddenStates: h,
+                visualMask: visualMask,
+                visualFeatures: imageEmbeds.asType(h.dtype),
+                add: false
+            )
+            deepstackEmbeds = deepstack
+        }
+
+        let mergeSize = visionModel?.config.spatialMergeSize ?? 2
+        let positionIds = Self.buildMropePositions(
+            idValues: idValues,
+            imageGridTHW: imageGridTHW,
+            imageTokenId: imageTokenId,
+            spatialMergeSize: mergeSize
+        )
+        let positionEmbeddings = rotaryEmb(h, positionIds: positionIds)
+
+        let idx = MLXArray(Int32(0) ..< Int32(seqLen))
+        let causal = idx.expandedDimensions(axis: 0) .> idx.expandedDimensions(axis: 1)
+        let negInf = MLXArray.full([seqLen, seqLen], values: MLXArray(-Float.infinity, dtype: h.dtype))
+        let zeros = MLXArray.zeros([seqLen, seqLen], dtype: h.dtype)
+        let attentionMask4D = which(causal, negInf, zeros).expandedDimensions(axes: [0, 1])
+
+        var results: [MLXArray] = []
+        results.reserveCapacity(layers.count + 1)
+        results.append(h)
+
+        for (layerIdx, layer) in layers.enumerated() {
+            h = layer(h, attentionMask: attentionMask4D, positionEmbeddings: positionEmbeddings)
+            if let deepstack = deepstackEmbeds, layerIdx < deepstack.count {
+                h = Self.replaceVisualTokens(
+                    hiddenStates: h,
+                    visualMask: visualMask,
+                    visualFeatures: deepstack[layerIdx].asType(h.dtype),
+                    add: true
+                )
+            }
+            results.append(h)
+        }
+        return results
+    }
+
+    /// Exact port of `Qwen3VLMultimodal.mrope_positions` (`mflux/models/common_models/qwen3_vl/qwen3_vl_multimodal.py`).
+    public static func buildMropePositions(
+        idValues: [Int32],
+        imageGridTHW: [(t: Int, h: Int, w: Int)]?,
+        imageTokenId: Int32 = 151_655,
+        spatialMergeSize: Int = 2
+    ) -> MLXArray {
+        let seqLen = idValues.count
+        var posT = [Int32](repeating: 0, count: seqLen)
+        var posH = [Int32](repeating: 0, count: seqLen)
+        var posW = [Int32](repeating: 0, count: seqLen)
+
+        var cursor = 0
+        var position: Int32 = 0
+        if let grids = imageGridTHW {
+            for grid in grids {
+                let h = grid.h / spatialMergeSize
+                let w = grid.w / spatialMergeSize
+                guard let relStart = idValues[cursor...].firstIndex(of: imageTokenId) else {
+                    preconditionFailure("Expected image token id \(imageTokenId) in input_ids")
+                }
+                for i in cursor ..< relStart {
+                    let p = position + Int32(i - cursor)
+                    posT[i] = p
+                    posH[i] = p
+                    posW[i] = p
+                }
+                position += Int32(relStart - cursor)
+
+                var offset = relStart
+                for tIdx in 0 ..< grid.t {
+                    for hIdx in 0 ..< h {
+                        for wIdx in 0 ..< w {
+                            posT[offset] = position + Int32(tIdx)
+                            posH[offset] = position + Int32(hIdx)
+                            posW[offset] = position + Int32(wIdx)
+                            offset += 1
+                        }
+                    }
+                }
+                cursor = relStart + grid.t * h * w
+                position += Int32(max(h, w))
+            }
+        }
+        for i in cursor ..< seqLen {
+            let p = position + Int32(i - cursor)
+            posT[i] = p
+            posH[i] = p
+            posW[i] = p
+        }
+
+        let flat = posT + posH + posW
+        return MLXArray(flat, [3, 1, seqLen])
+    }
+
     /// Builds 3D `[3, 1, L]` temporal/height/width position IDs matching `build_position_ids` in `qds/qwen21/conditioner.py`.
     public static func buildPositionIds(
         mmTokenTypeIds: [Int32],

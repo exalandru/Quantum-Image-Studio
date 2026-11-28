@@ -783,6 +783,19 @@ public final class GenerationQueue: @unchecked Sendable {
                 initImage: resolvedInit,
                 preview: true
             )
+        case .fibo2:
+            genParams = GenerationParameters(
+                requestID: runningJob.id,
+                prompt: effectivePrompt,
+                negativePrompt: runningJob.negativePrompt,
+                guidance: runningJob.params.guidance,
+                width: runningJob.width,
+                height: runningJob.height,
+                steps: runningJob.steps,
+                variant: runningJob.params.variant ?? model.capabilities.defaultVariant ?? "dev",
+                references: resolvedReferences,
+                preview: true
+            )
         default:
             genParams = GenerationParameters(
                 requestID: runningJob.id,

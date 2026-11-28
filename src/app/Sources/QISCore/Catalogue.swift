@@ -7,6 +7,7 @@ public enum ModelFamily: String, Codable, Equatable, Sendable, CaseIterable {
     case qwen21
     case flux3
     case anima
+    case fibo2
     case realesrgan
     case qwen
     case sd35
@@ -798,6 +799,62 @@ public enum Catalogue {
             ),
             qdsModelIDs: ["anima", "anima-turbo"]
         ),
+        ModelEntry(
+            id: "fibo-2",
+            label: "Fibo 2.0",
+            family: .fibo2,
+            status: .available,
+            hfRepoID: "briaai/Fibo-2.0-dev",
+            snapshotRevision: "b01e5a34a0a9540c65f585c2c281535deabac16d",
+            requiredFiles: [
+                "transformer/config.json",
+                "transformer/diffusion_pytorch_model.safetensors.index.json",
+                "transformer/diffusion_pytorch_model-00001-of-00002.safetensors",
+                "transformer/diffusion_pytorch_model-00002-of-00002.safetensors",
+                "text_encoder/config.json",
+                "text_encoder/model.safetensors",
+                "vae/config.json",
+                "vae/diffusion_pytorch_model.safetensors",
+                "processor/tokenizer.json",
+                "processor/tokenizer_config.json",
+                "processor/processor_config.json",
+                "processor/chat_template.jinja",
+            ],
+            companionRepoID: "briaai/Fibo-2.0-edit-turbo",
+            companionRevision: "f14db8d1c94a314a5cb803d2fafb9db5664e1ddc",
+            companionFiles: [
+                "transformer/config.json",
+                "transformer/diffusion_pytorch_model.safetensors.index.json",
+                "transformer/diffusion_pytorch_model-00001-of-00002.safetensors",
+                "transformer/diffusion_pytorch_model-00002-of-00002.safetensors",
+            ],
+            allowedPrecisions: [8, 6, 4],
+            downloadSizeBytes: 41_500_000_000,
+            licenceName: "CC BY-NC 4.0",
+            licenceURL: "https://creativecommons.org/licenses/by-nc/4.0/deed.en",
+            capabilities: ModelCapabilities(
+                supportsNegativePrompt: true,
+                supportsGuidance: true,
+                supportsImageToImage: false,
+                maxReferenceImages: 5,
+                defaultGuidance: 5.0,
+                guidanceMin: 0.0,
+                guidanceMax: 10.0,
+                stepsMin: 1,
+                stepsMax: 100,
+                defaultSteps: 50,
+                variants: ["dev", "turbo"],
+                defaultVariant: "dev",
+                sizeRules: SizeRules(
+                    minDimension: 16,
+                    maxDimension: 8192,
+                    multiple: 16,
+                    defaultWidth: 1024,
+                    defaultHeight: 1024
+                )
+            ),
+            qdsModelIDs: ["fibo-2", "fibo2", "fibo-2-dev", "fibo-2-turbo", "fibo2-edit-turbo"]
+        ),
 
         // ── Retired (history only) ───────────────────────────────────────
         ModelEntry(
@@ -1015,7 +1072,7 @@ public enum Catalogue {
         var negativeOut: String?
         var guidanceOut: Double?
 
-        if parameters.variant != nil && model.family != .anima {
+        if parameters.variant != nil && model.capabilities.variants.isEmpty {
             throw CatalogueRequestError.unsupportedParameter(parameter: "variant", family: model.family)
         }
 
@@ -1135,6 +1192,41 @@ public enum Catalogue {
             variantOut = variant
             let defaultStepsForVariant = (variant == "turbo") ? 10 : 30
             let defaultGuidanceForVariant = (variant == "turbo") ? 1.0 : 4.5
+            let steps = parameters.steps ?? defaultStepsForVariant
+            if let minS = model.capabilities.stepsMin, let maxS = model.capabilities.stepsMax,
+               steps < minS || steps > maxS {
+                throw CatalogueRequestError.invalidSteps(steps, min: minS, max: maxS)
+            }
+            stepsOut = steps
+            if let g = parameters.guidance {
+                guard g.isFinite && g >= 0 else {
+                    throw CatalogueRequestError.invalidGuidance(g)
+                }
+                guidanceOut = g
+            } else {
+                guidanceOut = defaultGuidanceForVariant
+            }
+            if hasNegative {
+                negativeOut = trimmedNegative
+            }
+
+        case .fibo2:
+            if parameters.sampler != nil {
+                throw CatalogueRequestError.unsupportedParameter(parameter: "sampler", family: .fibo2)
+            }
+            if parameters.preset != nil {
+                throw CatalogueRequestError.unsupportedParameter(parameter: "preset", family: .fibo2)
+            }
+            if parameters.minArea != nil {
+                throw CatalogueRequestError.unsupportedParameter(parameter: "minArea", family: .fibo2)
+            }
+            let variant = parameters.variant ?? model.capabilities.defaultVariant ?? "dev"
+            guard model.capabilities.variants.contains(variant) else {
+                throw CatalogueRequestError.invalidVariant(variant, allowed: model.capabilities.variants)
+            }
+            variantOut = variant
+            let defaultStepsForVariant = (variant == "turbo") ? 4 : 50
+            let defaultGuidanceForVariant = (variant == "turbo") ? 1.0 : 5.0
             let steps = parameters.steps ?? defaultStepsForVariant
             if let minS = model.capabilities.stepsMin, let maxS = model.capabilities.stepsMax,
                steps < minS || steps > maxS {

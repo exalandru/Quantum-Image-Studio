@@ -8,6 +8,7 @@ public enum RewriteTarget: String, CaseIterable, Codable, Equatable, Sendable {
     case h3image = "h3image"
     case anima = "anima"
     case ideogram4 = "ideogram4"
+    case fibo2 = "fibo2"
 
     public static let allNames: [String] = allCases.map(\.rawValue)
 
@@ -22,6 +23,8 @@ public enum RewriteTarget: String, CaseIterable, Codable, Equatable, Sendable {
             return "anima"
         case .ideogram4:
             return "ideogram4"
+        case .fibo2:
+            return "fibo2"
         }
     }
 
@@ -30,7 +33,7 @@ public enum RewriteTarget: String, CaseIterable, Codable, Equatable, Sendable {
         switch self {
         case .krea2, .flux3, .h3image:
             return true
-        case .qwen21, .anima, .ideogram4:
+        case .qwen21, .anima, .ideogram4, .fibo2:
             return false
         }
     }
@@ -46,13 +49,15 @@ public enum RewriteTarget: String, CaseIterable, Codable, Equatable, Sendable {
             return 384
         case .ideogram4:
             return 768
+        case .fibo2:
+            return 900
         }
     }
 
     /// Deterministic decoding temperature for the initial attempt (matching `enhance_eval.py`).
     public var temperature: Float {
         switch self {
-        case .ideogram4:
+        case .ideogram4, .fibo2:
             return 0.4
         case .krea2, .qwen21, .flux3, .h3image, .anima:
             return 0.6

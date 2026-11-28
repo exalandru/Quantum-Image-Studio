@@ -79,6 +79,35 @@ def install() -> None:
     except ImportError:
         pass
 
+    # Z-Image / FIBO 2 RopeEmbedder (mflux 0.24+): host float64 inverse frequencies.
+    try:
+        from mflux.models.z_image.model.z_image_transformer import rope_embedder as zimage_rope
+
+        def zimage_precompute_exact(axes_dims, axes_lens, theta) -> list[mx.array]:
+            freqs_cis = []
+            for d, e in zip(axes_dims, axes_lens):
+                freqs = inverse_frequencies(theta, d)
+                timestep = mx.arange(e, dtype=mx.float32)
+                angles = mx.outer(timestep, freqs)
+                freqs_cis.append(mx.stack([mx.cos(angles), mx.sin(angles)], axis=-1))
+            return freqs_cis
+
+        zimage_rope.RopeEmbedder._precompute_freqs_cis = staticmethod(zimage_precompute_exact)
+    except ImportError:
+        pass
+
+    # Qwen3-VL vision rotary embedding (mflux 0.24+): host float64 inverse frequencies.
+    try:
+        from mflux.models.common_models.qwen3_vl import qwen3_vl_vision_rotary_embedding as qwen3_vis_rope
+
+        def qwen3_vis_rope_init_exact(self, dim: int, theta: float = 10000.0):
+            super(qwen3_vis_rope.Qwen3VLVisionRotaryEmbedding, self).__init__()
+            self.inv_freq = inverse_frequencies(theta, dim)
+
+        qwen3_vis_rope.Qwen3VLVisionRotaryEmbedding.__init__ = qwen3_vis_rope_init_exact
+    except ImportError:
+        pass
+
     # QDS's Qwen-Image 2.1 RoPE classes (only present when PYTHONPATH includes src/server).
     try:
         from qds.qwen21 import conditioner as qwen21_cond

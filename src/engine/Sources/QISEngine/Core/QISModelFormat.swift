@@ -9,6 +9,7 @@ public enum QISModelFamily: String, Codable, CaseIterable, Sendable {
     case qwen21 = "qwen21"
     case flux3 = "flux3"
     case anima = "anima"
+    case fibo2 = "fibo2"
 
     public static let allNames: [String] = allCases.map(\.rawValue)
 }
@@ -19,6 +20,7 @@ public enum QISComponentName: String, Codable, CaseIterable, Sendable {
     case textConditioner = "text_conditioner"
     case transformer = "transformer"
     case transformerAesthetic = "transformer_aesthetic"
+    case transformerDev = "transformer_dev"
     case transformerTurbo = "transformer_turbo"
     case unconditionalTransformer = "unconditional_transformer"
     case vae = "vae"
@@ -39,7 +41,7 @@ public enum QISQuantizationPredicate {
         switch family {
         case .anima:
             return AnimaConstants.allowedQuantizationBits
-        case .krea2, .ideogram4, .h3image, .qwen21, .flux3:
+        case .krea2, .ideogram4, .h3image, .qwen21, .flux3, .fibo2:
             return supportedBits
         }
     }
@@ -98,7 +100,7 @@ public enum QISQuantizationPredicate {
             }
             return true
 
-        case .transformer, .unconditionalTransformer, .transformerAesthetic, .transformerTurbo:
+        case .transformer, .unconditionalTransformer, .transformerAesthetic, .transformerDev, .transformerTurbo:
             switch family {
             case .krea2:
                 // Keep patch input proj (`first.`), timestep MLP/proj (`tmlp.`, `tproj.`),
@@ -116,6 +118,10 @@ public enum QISQuantizationPredicate {
 
             case .flux3:
                 // Matches `Flux3KleinWeightDefinition.quantization_predicate` and `Flux3Transformer`.
+                return true
+
+            case .fibo2:
+                // Matches `Fibo2WeightDefinition.quantization_predicate`: every 2D `.weight` with `shape[1] % 64 == 0`.
                 return true
 
             case .anima:
@@ -235,7 +241,7 @@ public struct QISModelManifest: Codable, Sendable, Equatable {
     /// Other families remain compatible with v1 converted directories.
     public static func minimumFormatVersion(for family: QISModelFamily) -> Int {
         switch family {
-        case .qwen21: return 2
+        case .qwen21, .fibo2: return 2
         case .krea2, .ideogram4, .h3image, .flux3, .anima: return 1
         }
     }

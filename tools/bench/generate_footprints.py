@@ -30,6 +30,7 @@ FAMILY_TO_MODEL_ID = {
     "qwen21": "qwen-image-2.1",
     "flux3": "flux-3-image-klein",
     "anima": "anima",
+    "fibo2": "fibo-2",
 }
 
 DEFAULT_RES = {
@@ -39,6 +40,7 @@ DEFAULT_RES = {
     "qwen21": 1024,
     "flux3": 1024,
     "anima": 1024,
+    "fibo2": 1024,
 }
 
 ALLOWED_BITS = {
@@ -48,6 +50,7 @@ ALLOWED_BITS = {
     "qwen21": (8, 6, 4),
     "flux3": (8, 6, 4),
     "anima": (8, 6),  # Anima never allows 4 bits
+    "fibo2": (8, 6, 4),
 }
 
 # Measured in Brief S9 (s9-convert-q8.log & s9-report.md):
@@ -155,6 +158,32 @@ def estimate_h3image(bits: int, q4_bytes: int, q4_peak_gb: float) -> tuple[int, 
     return est_bytes, est_peak_gb
 
 
+def estimate_fibo2(bits: int, md_row: dict[str, float]) -> tuple[int, float]:
+    # Exact tensor counts from briaai/Fibo-2.0-dev & briaai/Fibo-2.0-edit-turbo safetensors headers:
+    #   one 8.1B transformer: 8,124,104,704 quantized elements + 6,475,018 unquantized bytes (norms/biases/latent_queries)
+    #   shared text_encoder (Qwen3-VL-4B, 35 decoder layers + 24-layer vision tower):
+    #     3,943,432,192 quantized elements + 786,900,480 unquantized bytes (embed_tokens/pos_embed/conv3d/norms)
+    #   shared vae (FLUX.2 VAE): 336,213,556 bytes + ~15 MB tokenizer
+    tr_elems = 8_124_104_704
+    tr_unquant_bytes = 6_475_018
+    te_elems = 3_943_432_192
+    te_unquant_bytes = 786_900_480
+    vae_and_tok_bytes = 336_213_556 + 15_000_000
+
+    bpe = (bits + 0.5) / 8.0
+    one_tr_bytes = int(round(tr_elems * bpe)) + tr_unquant_bytes
+    te_bytes = int(round(te_elems * bpe)) + te_unquant_bytes
+    # One converted directory holds shared text_encoder/vae/tokenizer once + both transformers (dev + turbo).
+    total_bytes = 2 * one_tr_bytes + te_bytes + vae_and_tok_bytes
+
+    # Text encoder is released before denoising, and only one transformer is resident at a time.
+    # Use Qwen-Image 2.1's measured 1024^2 non-weight overhead (5.03 GB) as the documented family reference.
+    overhead_gb = md_row["footprint_after_gb"] - md_row["mlx_peak_after_gb"]
+    active_weights_gb = max(te_bytes, one_tr_bytes + vae_and_tok_bytes) / 1e9
+    est_peak_gb = round(active_weights_gb + overhead_gb, 2)
+    return total_bytes, est_peak_gb
+
+
 def main() -> None:
     q1 = json.loads(Q1_RESULTS.read_text())
     convs = q1.get("conversions", {})
@@ -207,6 +236,8 @@ def main() -> None:
                     q4_peak = max_measured_footprint(runs, "h3image", 4, res)
                     assert q4_peak is not None
                     est_bytes, est_peak = estimate_h3image(bits, q4_bytes, q4_peak)
+                elif family == "fibo2":
+                    est_bytes, est_peak = estimate_fibo2(bits, md[("qwen21", res)])
                 else:
                     raise RuntimeError(f"Unexpected missing entry: {family} q{bits}")
 

@@ -206,6 +206,34 @@ public enum RewriteGuarantees {
         return parts.isEmpty ? jsonText : parts.joined(separator: " ")
     }
 
+    /// Extracts human-readable prose fields from a Fibo 2.0 VGL JSON caption for language verification.
+    public static func fibo2ProseForLanguageCheck(_ jsonText: String) -> String {
+        guard let data = jsonText.data(using: .utf8),
+              let raw = try? JSONSerialization.jsonObject(with: data),
+              let obj = raw as? [String: Any]
+        else {
+            return jsonText
+        }
+        var parts: [String] = []
+        if let sd = obj["short_description"] as? String {
+            parts.append(sd)
+        }
+        if let bg = obj["background_setting"] as? String {
+            parts.append(bg)
+        }
+        if let ctx = obj["context"] as? String {
+            parts.append(ctx)
+        }
+        if let objects = obj["objects"] as? [[String: Any]] {
+            for item in objects {
+                if let desc = item["description"] as? String {
+                    parts.append(desc)
+                }
+            }
+        }
+        return parts.isEmpty ? jsonText : parts.joined(separator: " ")
+    }
+
     /// Verifies all guarantees for a single rewriter output.
     public static func verify(
         target: RewriteTarget,
@@ -235,6 +263,15 @@ public enum RewriteGuarantees {
             let prepared = Ideogram4Caption.prepare(stripped)
             finalOutput = prepared.prompt
             englishCheckText = ideogramProseForLanguageCheck(finalOutput)
+
+        case .fibo2:
+            let verifier = Fibo2CaptionVerifier()
+            let captionErrors = verifier.verifyRaw(stripped)
+            if !captionErrors.isEmpty {
+                return .invalid(reasons: captionErrors)
+            }
+            finalOutput = Fibo2PromptFormat.formatPrompt(stripped)
+            englishCheckText = fibo2ProseForLanguageCheck(finalOutput)
 
         case .qwen21:
             let unwrapped = unwrapQwen21Output(stripped)
@@ -280,6 +317,15 @@ public enum RewriteGuarantees {
             \(summary)
 
             Output ONLY the corrected, strictly valid JSON object in English with exact key order, \
+            all quoted text from the user prompt preserved verbatim, no markdown code fences, and no extra commentary.
+            """
+        case .fibo2:
+            return """
+            Your Fibo 2.0 VGL JSON caption failed validation with these errors:
+            \(summary)
+
+            Output ONLY the corrected, strictly valid Fibo 2.0 VGL JSON object in English containing all required fields \
+            (short_description, background_setting, lighting, aesthetics, context), no unknown keys, \
             all quoted text from the user prompt preserved verbatim, no markdown code fences, and no extra commentary.
             """
         case .qwen21:

@@ -114,6 +114,7 @@ enum Theme {
         case .qwen21, .qwen: return modelQwen
         case .flux3: return modelFlux
         case .anima: return modelAnima
+        case .fibo2: return Color(red: 0.90, green: 0.48, blue: 0.24)
         case .realesrgan: return modelEsr
         case .sd35, .unknown: return muted
         }
@@ -127,6 +128,7 @@ enum Theme {
         case .qwen21, .qwen: return "Q"
         case .flux3: return "F"
         case .anima: return "A"
+        case .fibo2: return "B"
         case .realesrgan: return "R"
         case .sd35, .unknown: return "M"
         }

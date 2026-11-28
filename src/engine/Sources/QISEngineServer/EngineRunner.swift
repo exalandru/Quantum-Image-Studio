@@ -11,6 +11,7 @@ final class EngineRunner {
         case qwen21(weights: WeightsSpec, pipeline: Qwen21Pipeline)
         case flux3(weights: WeightsSpec, pipeline: Flux3Pipeline)
         case anima(weights: WeightsSpec, pipeline: AnimaPipeline)
+        case fibo2(weights: WeightsSpec, pipeline: Fibo2Pipeline)
     }
 
     private struct ResidentUpscaler {
@@ -462,6 +463,30 @@ final class EngineRunner {
                         try writeKrea2PNG(decoded, to: partURL)
                     }
                 }
+
+            case .fibo2:
+                guard let variant = req.fibo2Variant else {
+                    throw RequestValidationError(id: req.id, code: .invalid, message: "fibo2 requires 'variant'")
+                }
+                let pipeline = try acquireFibo2(weights: req.weights)
+                try pipeline.generate(
+                    variant: variant,
+                    prompt: req.prompt,
+                    negativePrompt: req.negativePrompt,
+                    width: req.width,
+                    height: req.height,
+                    steps: req.steps,
+                    guidance: req.guidance,
+                    seeds: seeds,
+                    references: req.references,
+                    onPreview: onPreview,
+                    shouldCancel: shouldCancel,
+                    onEvent: onEvent
+                ) { index, seed, decoded, imageSeconds in
+                    try finishImage(index: index, seed: seed, seconds: imageSeconds) { partURL in
+                        try writeFlux3PNG(decoded, to: partURL)
+                    }
+                }
             }
 
             cleanupPreviewDir()
@@ -624,6 +649,28 @@ final class EngineRunner {
             pipeline = AnimaPipeline(paths: paths, quantizeBits: nil)
         }
         resident = .anima(weights: weights, pipeline: pipeline)
+        return pipeline
+    }
+
+    private func acquireFibo2(weights: WeightsSpec) throws -> Fibo2Pipeline {
+        if case .fibo2(let existing, let pipeline) = resident, existing == weights {
+            return pipeline
+        }
+        if resident != nil {
+            resident = nil
+            Memory.clearCache()
+        }
+        let pipeline: Fibo2Pipeline
+        switch weights {
+        case .converted(let dir):
+            let model = try QISConvertedModel(directory: URL(fileURLWithPath: dir, isDirectory: true), expectedFamily: .fibo2)
+            pipeline = Fibo2Pipeline(converted: model)
+        case .original(let root, _, let companion):
+            let compURL = companion.map { URL(fileURLWithPath: $0, isDirectory: true) }
+            let paths = Fibo2ModelPaths(devRoot: URL(fileURLWithPath: root, isDirectory: true), turboRoot: compURL)
+            pipeline = Fibo2Pipeline(paths: paths, quantizeBits: nil)
+        }
+        resident = .fibo2(weights: weights, pipeline: pipeline)
         return pipeline
     }
 

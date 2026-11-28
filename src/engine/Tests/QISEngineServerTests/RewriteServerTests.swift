@@ -130,7 +130,7 @@ private final class RewriteTestProcess {
 }
 
 final class RewriteServerTests: XCTestCase {
-    private let gemmaWeightsPath = "$QUANTUM_DEV_DATA/QIS/llm-eval/mlx-community/gemma-4-e4b-it-4bit"
+    private let gemmaWeightsPath = "$QUANTUM_DEV_DATA/QIS/models/rewriter/gemma-4-e4b-it-4bit"
 
     private func engineExecutableURL() throws -> URL {
         let bundleDir = Bundle(for: type(of: self)).bundleURL.deletingLastPathComponent()
@@ -276,6 +276,7 @@ final class RewriteServerTests: XCTestCase {
             ("h3image", "cinematic photograph of a brass compass on an antique map", nil),
             ("anima", "une jeune magicienne aux cheveux argentés tenant une lanterne", nil),
             ("ideogram4", "a vintage travel poster reading \"ZURICH EXPRESS\" with a red mountain train", "ZURICH EXPRESS"),
+            ("fibo2", "a bakery window with a chalk sign reading \"FRESH SOURDOUGH\" at dawn", "FRESH SOURDOUGH"),
         ]
 
         var sawInitialLoad = false

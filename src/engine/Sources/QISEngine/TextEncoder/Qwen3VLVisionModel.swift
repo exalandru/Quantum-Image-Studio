@@ -17,6 +17,8 @@ public struct Qwen3VLVisionConfig: Sendable, Equatable {
     public let outHiddenSize: Int
     public let deepstackVisualIndexes: [Int]
     public let eps: Float
+    public let preserveInputDType: Bool
+    public let useReferenceActivations: Bool
 
     public var headDim: Int { hiddenSize / numHeads }
     public var numGridPerSide: Int { Int(Double(numPositionEmbeddings).squareRoot()) }
@@ -34,7 +36,9 @@ public struct Qwen3VLVisionConfig: Sendable, Equatable {
         numPositionEmbeddings: Int = 2304,
         outHiddenSize: Int = 4096,
         deepstackVisualIndexes: [Int] = [8, 16, 24],
-        eps: Float = 1e-6
+        eps: Float = 1e-6,
+        preserveInputDType: Bool = false,
+        useReferenceActivations: Bool = false
     ) {
         self.patchSize = patchSize
         self.temporalPatchSize = temporalPatchSize
@@ -48,9 +52,28 @@ public struct Qwen3VLVisionConfig: Sendable, Equatable {
         self.outHiddenSize = outHiddenSize
         self.deepstackVisualIndexes = deepstackVisualIndexes
         self.eps = eps
+        self.preserveInputDType = preserveInputDType
+        self.useReferenceActivations = useReferenceActivations
     }
 
     public static let qwen21 = Qwen3VLVisionConfig()
+
+    public static let fibo2 = Qwen3VLVisionConfig(
+        patchSize: 16,
+        temporalPatchSize: 2,
+        inChannels: 3,
+        hiddenSize: 1024,
+        numHeads: 16,
+        intermediateSize: 4096,
+        depth: 24,
+        spatialMergeSize: 2,
+        numPositionEmbeddings: 2304,
+        outHiddenSize: 2560,
+        deepstackVisualIndexes: [5, 11, 17],
+        eps: 1e-6,
+        preserveInputDType: true,
+        useReferenceActivations: true
+    )
 }
 
 // MARK: - Vision Building Blocks
@@ -61,6 +84,14 @@ private func geluPytorchTanh(_ x: MLXArray) -> MLXArray {
     let one = Float(1.0)
     let coeff = Float(0.044715)
     return half * x * (one + tanh(c * (x + coeff * x * x * x)))
+}
+
+private func geluReferenceTanh(_ x: MLXArray) -> MLXArray {
+    geluPytorchTanh(x.asType(.float32)).asType(x.dtype)
+}
+
+private func geluReferenceExact(_ x: MLXArray) -> MLXArray {
+    gelu(x.asType(.float32)).asType(x.dtype)
 }
 
 private final class VisionLayerNorm {
@@ -101,7 +132,7 @@ private final class VisionLinear {
     func callAsFunction(_ x: MLXArray) -> MLXArray {
         switch storage {
         case .dense(let weight, let bias):
-            return matmul(x, weight.transposed()) + bias
+            return addMM(bias, x, weight.transposed())
         case .quantized(let q):
             return q(x)
         }
@@ -164,6 +195,7 @@ private final class Qwen3VLVisionAttention {
     let numHeads: Int
     let headDim: Int
     let scaling: Float
+    let preserveInputDType: Bool
     let qkv: VisionLinear
     let proj: VisionLinear
 
@@ -172,6 +204,7 @@ private final class Qwen3VLVisionAttention {
         self.numHeads = config.numHeads
         self.headDim = config.headDim
         self.scaling = 1.0 / Float(config.headDim).squareRoot()
+        self.preserveInputDType = config.preserveInputDType
         self.qkv = try VisionLinear(store: store, prefix: "\(prefix).qkv", inFeatures: dim, outFeatures: dim * 3)
         self.proj = try VisionLinear(store: store, prefix: "\(prefix).proj", inFeatures: dim, outFeatures: dim)
     }
@@ -181,6 +214,7 @@ private final class Qwen3VLVisionAttention {
         self.numHeads = config.numHeads
         self.headDim = config.headDim
         self.scaling = 1.0 / Float(config.headDim).squareRoot()
+        self.preserveInputDType = config.preserveInputDType
         self.qkv = try VisionLinear(quantizedStore: quantizedStore, prefix: "\(prefix).qkv", inFeatures: dim, outFeatures: dim * 3)
         self.proj = try VisionLinear(quantizedStore: quantizedStore, prefix: "\(prefix).proj", inFeatures: dim, outFeatures: dim)
     }
@@ -203,6 +237,10 @@ private final class Qwen3VLVisionAttention {
         let sinExp = sin.expandedDimensions(axis: 1)
         q = (q * cosExp) + (Self.rotateHalf(q) * sinExp)
         k = (k * cosExp) + (Self.rotateHalf(k) * sinExp)
+        if preserveInputDType {
+            q = q.asType(v.dtype)
+            k = k.asType(v.dtype)
+        }
 
         let attnOut: MLXArray
         if chunkLengths.count > 1 {
@@ -252,8 +290,10 @@ private final class Qwen3VLVisionAttention {
 private final class Qwen3VLVisionMLP {
     let linearFc1: VisionLinear
     let linearFc2: VisionLinear
+    let useReferenceActivations: Bool
 
     init(store: WeightStore, prefix: String, config: Qwen3VLVisionConfig) throws {
+        self.useReferenceActivations = config.useReferenceActivations
         self.linearFc1 = try VisionLinear(
             store: store,
             prefix: "\(prefix).linear_fc1",
@@ -269,6 +309,7 @@ private final class Qwen3VLVisionMLP {
     }
 
     init(quantizedStore: QuantizedWeightStore, prefix: String, config: Qwen3VLVisionConfig) throws {
+        self.useReferenceActivations = config.useReferenceActivations
         self.linearFc1 = try VisionLinear(
             quantizedStore: quantizedStore,
             prefix: "\(prefix).linear_fc1",
@@ -284,7 +325,8 @@ private final class Qwen3VLVisionMLP {
     }
 
     func callAsFunction(_ x: MLXArray) -> MLXArray {
-        linearFc2(geluPytorchTanh(linearFc1(x)))
+        let h = linearFc1(x)
+        return linearFc2(useReferenceActivations ? geluReferenceTanh(h) : geluPytorchTanh(h))
     }
 }
 
@@ -338,6 +380,7 @@ private final class Qwen3VLVisionBlock {
 private final class Qwen3VLVisionPatchMerger {
     let mergedHiddenSize: Int
     let usePostshuffleNorm: Bool
+    let useReferenceActivations: Bool
     let norm: VisionLayerNorm
     let linearFc1: VisionLinear
     let linearFc2: VisionLinear
@@ -350,6 +393,7 @@ private final class Qwen3VLVisionPatchMerger {
     ) throws {
         self.mergedHiddenSize = config.hiddenSize * config.spatialMergeUnit
         self.usePostshuffleNorm = usePostshuffleNorm
+        self.useReferenceActivations = config.useReferenceActivations
         let normDim = usePostshuffleNorm ? mergedHiddenSize : config.hiddenSize
         self.norm = VisionLayerNorm(
             weight: try store.take("\(prefix).norm.weight", shape: [normDim]).asType(.bfloat16),
@@ -378,6 +422,7 @@ private final class Qwen3VLVisionPatchMerger {
     ) throws {
         self.mergedHiddenSize = config.hiddenSize * config.spatialMergeUnit
         self.usePostshuffleNorm = usePostshuffleNorm
+        self.useReferenceActivations = config.useReferenceActivations
         let normDim = usePostshuffleNorm ? mergedHiddenSize : config.hiddenSize
         self.norm = VisionLayerNorm(
             weight: try quantizedStore.takeDense("\(prefix).norm.weight", shape: [normDim]).asType(.bfloat16),
@@ -405,7 +450,8 @@ private final class Qwen3VLVisionPatchMerger {
         } else {
             h = norm(x).reshaped(-1, mergedHiddenSize)
         }
-        return linearFc2(geluPytorchTanh(linearFc1(h)))
+        let fc1Out = linearFc1(h)
+        return linearFc2(useReferenceActivations ? geluReferenceExact(fc1Out) : geluPytorchTanh(fc1Out))
     }
 }
 
@@ -504,7 +550,10 @@ public final class Qwen3VLVisionModel {
         returnDeepstack: Bool = true
     ) -> (imageEmbeds: MLXArray, deepstackEmbeds: [MLXArray]) {
         var hiddenStates = patchEmbed(pixelValues)
-        let posEmbeds = fastPosEmbedInterpolate(gridTHW: gridTHW)
+        var posEmbeds = fastPosEmbedInterpolate(gridTHW: gridTHW)
+        if config.preserveInputDType {
+            posEmbeds = posEmbeds.asType(hiddenStates.dtype)
+        }
         hiddenStates = hiddenStates + posEmbeds
 
         let rotaryPosEmb = rotPosEmb(gridTHW: gridTHW)

@@ -647,15 +647,15 @@ private struct GenerationSettingsPopover: View {
                 }
             }
 
-            // Anima variant (Aesthetic / Turbo)
+            // Variant (Anima: Aesthetic / Turbo; Fibo 2.0: Dev / Turbo)
             if !model.capabilities.variants.isEmpty {
                 settingRow("Variant") {
                     SegmentedPill(
                         options: model.capabilities.variants,
                         label: { app.variantDisplayName($0) },
                         selection: Binding(
-                            get: { app.animaVariant },
-                            set: { app.setAnimaVariant($0) }
+                            get: { app.selectedVariant },
+                            set: { app.setSelectedVariant($0) }
                         ),
                         compact: true
                     )

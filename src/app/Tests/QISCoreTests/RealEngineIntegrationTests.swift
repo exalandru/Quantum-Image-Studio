@@ -271,4 +271,88 @@ final class RealEngineIntegrationTests: XCTestCase {
         print(String(format: "[RealEngineP2-Ideogram4] total=%.2fs captionLen=%d", elapsed, caption.count))
         await queue.shutdown()
     }
+
+    /// Brief F1 real-engine smoke test: converts Fibo 2.0 (4-bit) into a temporary directory under
+    /// `$QUANTUM_DEV_DATA/QIS/converted/fibo2/smoke-models`, runs one Turbo 512x512 generation through
+    /// the real `qis-engine` in the real `GenerationQueue`, and deletes the temporary converted weights.
+    func testRealFibo2TurboSmokeThroughQueue() async throws {
+        let engineURL = Self.builtEngineURL()
+        guard FileManager.default.isExecutableFile(atPath: engineURL.path) else {
+            throw XCTSkip("Built qis-engine not found at \(engineURL.path); build src/engine release first")
+        }
+
+        let sourceCache = "$QUANTUM_DEV_DATA/AI Models/Diffusion"
+        let fibo = try XCTUnwrap(Catalogue.model(id: "fibo-2"))
+
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("qis-real-f1-\(UUID().uuidString)", isDirectory: true)
+        let tempModelsDir = URL(fileURLWithPath: "$QUANTUM_DEV_DATA/QIS/converted/fibo2/smoke-models", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        try? FileManager.default.removeItem(at: tempModelsDir)
+        try FileManager.default.createDirectory(at: tempModelsDir, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: tempRoot)
+            try? FileManager.default.removeItem(at: tempModelsDir)
+        }
+
+        let settings = Settings(
+            modelsDirectory: tempModelsDir.path,
+            sourceCacheDirectory: sourceCache
+        )
+        guard let cached = WeightsResolver.resolveSourceCache(model: fibo, settings: settings),
+              cached.isComplete
+        else {
+            throw XCTSkip("Fibo 2.0 source snapshots not present in \(sourceCache); skipping smoke test")
+        }
+
+        let paths = Paths(root: tempRoot.appendingPathComponent("data", isDirectory: true))
+        try paths.ensureDirectories()
+        try settings.save(to: paths.settingsURL)
+
+        let host = EngineHost(config: EngineHost.Config(
+            executable: engineURL,
+            logURL: paths.engineLogURL,
+            environment: ["MLX_CONV_WINOGRAD": "0"],
+            readyTimeoutSeconds: 30
+        ))
+
+        let installer = ModelInstaller(engine: host)
+        let tConv = CFAbsoluteTimeGetCurrent()
+        let installed = try await installer.install(model: fibo, bits: 4, settings: settings)
+        let convSec = CFAbsoluteTimeGetCurrent() - tConv
+        XCTAssertEqual(installed.modelID, "fibo-2")
+        XCTAssertEqual(installed.bits, 4)
+
+        let store = try Store(paths: paths)
+        let queue = GenerationQueue(store: store, engine: host, paths: paths)
+        try queue.start()
+
+        let proj = try store.createProject(title: "Real F1 Fibo 2.0 Turbo Smoke")
+        let tGen = CFAbsoluteTimeGetCurrent()
+        let gen = try store.appendGeneration(
+            projectID: proj.id,
+            prompt: "A red vintage bicycle leaning against a whitewashed Mediterranean wall in morning sunlight.",
+            modelID: "fibo-2",
+            n: 1,
+            width: 512,
+            height: 512,
+            steps: 4,
+            params: GenerationParams(variant: "turbo", guidance: 1.0, enhance: false),
+            seeds: [42],
+            createdAt: 10
+        )
+        try queue.enqueue(gen)
+        await queue.waitUntilIdle()
+        let genSec = CFAbsoluteTimeGetCurrent() - tGen
+
+        let done = try XCTUnwrap(store.getGeneration(id: gen.id))
+        XCTAssertEqual(done.status, .completed, "Fibo 2.0 Turbo smoke failed: \(done.error ?? "none")")
+        XCTAssertEqual(done.images.count, 1)
+        let imgURL = paths.imageURL(done.images[0].filename)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: imgURL.path))
+        let imgData = try Data(contentsOf: imgURL)
+        XCTAssertGreaterThan(imgData.count, 1024)
+        print(String(format: "[RealEngineF1-Fibo2Turbo] convert=%.2fs generate=%.2fs bytes=%d", convSec, genSec, imgData.count))
+        await queue.shutdown()
+    }
 }

@@ -281,6 +281,78 @@ public enum QISModelConverter {
                     )
                     componentManifests[QISComponentName.transformerTurbo.rawValue] = turboManifest
                 }
+            } else if family == .fibo2 {
+                let devManifest = try convertSafetensorsComponent(
+                    componentName: QISComponentName.transformerDev.rawValue,
+                    inputShardURLs: plan.transformerShards,
+                    outputDirectory: partialURL.appendingPathComponent("transformer_dev", isDirectory: true),
+                    relativeDirectoryPrefix: "transformer_dev",
+                    baseFilename: "diffusion_pytorch_model",
+                    bits: bits,
+                    groupSize: groupSize,
+                    maxShardBytes: maxShardBytes,
+                    isFP8Source: false,
+                    isKeyNeeded: nil,
+                    shouldQuantize: { key, shape in
+                        QISQuantizationPredicate.shouldQuantize(
+                            family: .fibo2,
+                            component: .transformerDev,
+                            key: key,
+                            shape: shape,
+                            groupSize: groupSize
+                        )
+                    },
+                    denseTargetDType: { key, orig in
+                        QISQuantizationPredicate.denseTargetDType(
+                            family: .fibo2,
+                            component: .transformerDev,
+                            key: key,
+                            originalDType: orig
+                        )
+                    },
+                    configFilesToCopy: plan.transformerConfigFiles,
+                    bytesWrittenSoFar: &totalBytesWritten,
+                    shouldCancel: shouldCancel,
+                    onProgress: onProgress
+                )
+                componentManifests[QISComponentName.transformerDev.rawValue] = devManifest
+
+                if let turboShards = plan.unconditionalTransformerShards {
+                    let turboManifest = try convertSafetensorsComponent(
+                        componentName: QISComponentName.transformerTurbo.rawValue,
+                        inputShardURLs: turboShards,
+                        outputDirectory: partialURL.appendingPathComponent("transformer_turbo", isDirectory: true),
+                        relativeDirectoryPrefix: "transformer_turbo",
+                        baseFilename: "diffusion_pytorch_model",
+                        bits: bits,
+                        groupSize: groupSize,
+                        maxShardBytes: maxShardBytes,
+                        isFP8Source: false,
+                        isKeyNeeded: nil,
+                        shouldQuantize: { key, shape in
+                            QISQuantizationPredicate.shouldQuantize(
+                                family: .fibo2,
+                                component: .transformerTurbo,
+                                key: key,
+                                shape: shape,
+                                groupSize: groupSize
+                            )
+                        },
+                        denseTargetDType: { key, orig in
+                            QISQuantizationPredicate.denseTargetDType(
+                                family: .fibo2,
+                                component: .transformerTurbo,
+                                key: key,
+                                originalDType: orig
+                            )
+                        },
+                        configFilesToCopy: plan.unconditionalTransformerConfigFiles,
+                        bytesWrittenSoFar: &totalBytesWritten,
+                        shouldCancel: shouldCancel,
+                        onProgress: onProgress
+                    )
+                    componentManifests[QISComponentName.transformerTurbo.rawValue] = turboManifest
+                }
             } else {
                 let trManifest = try convertSafetensorsComponent(
                     componentName: QISComponentName.transformer.rawValue,
@@ -762,6 +834,7 @@ public enum QISModelConverter {
         case .qwen21: return .qwen21
         case .flux3: return .flux3
         case .anima: return .anima
+        case .fibo2: return .fibo2
         }
     }
 
@@ -966,6 +1039,36 @@ public enum QISModelConverter {
                 vaeConfigFiles: existingConfigJSONs(in: paths.vaeURL.deletingLastPathComponent()),
                 tokenizerFiles: try tokenizerFiles(in: paths.qwenTokenizerDirectory),
                 t5TokenizerFiles: try tokenizerFiles(in: paths.t5TokenizerDirectory)
+            )
+
+        case .fibo2:
+            let paths = Fibo2ModelPaths(devRoot: root, turboRoot: source.companion)
+            let devTrShards = try QuantizedWeightStore.resolveShardURLs(directory: paths.devTransformerDir)
+            let teShards = try QuantizedWeightStore.resolveShardURLs(
+                directory: paths.textEncoderDir,
+                indexFilename: "model.safetensors.index.json",
+                singleFilename: "model.safetensors"
+            )
+            guard fm.fileExists(atPath: paths.vaeFile.path) else {
+                throw QISConvertError.missingSource("fibo2 vae: \(paths.vaeFile.path)")
+            }
+            var turboShards: [URL]? = nil
+            var turboConfigs: [URL] = []
+            if let turboDir = paths.turboTransformerDir {
+                turboShards = try QuantizedWeightStore.resolveShardURLs(directory: turboDir)
+                turboConfigs = existingConfigJSONs(in: turboDir)
+            }
+            return FamilySourcePlan(
+                textEncoderShards: teShards,
+                textEncoderConfigFiles: existingConfigJSONs(in: paths.textEncoderDir),
+                transformerShards: devTrShards,
+                transformerConfigFiles: existingConfigJSONs(in: paths.devTransformerDir),
+                unconditionalTransformerShards: turboShards,
+                unconditionalTransformerConfigFiles: turboConfigs,
+                vaeURL: paths.vaeFile,
+                vaeConfigFiles: existingConfigJSONs(in: paths.vaeFile.deletingLastPathComponent()),
+                tokenizerFiles: try tokenizerFiles(in: paths.processorDir),
+                t5TokenizerFiles: nil
             )
         }
     }

@@ -17,6 +17,7 @@ enum EngineFamily: String, CaseIterable {
     case qwen21 = "qwen21"
     case flux3 = "flux3"
     case anima = "anima"
+    case fibo2 = "fibo2"
 
     static let allNames: [String] = allCases.map(\.rawValue)
 }
@@ -47,6 +48,7 @@ struct GenerateRequest {
     let sampler: Krea2SchedulerKind
     let preset: String
     let variant: AnimaVariant?
+    let fibo2Variant: Fibo2Variant?
     let minArea: Int
     let guidance: Float
     let initImage: QISInitImage?
@@ -59,6 +61,7 @@ struct ConvertRequest {
     let id: String
     let family: EngineFamily
     let variant: AnimaVariant?
+    let fibo2Variant: Fibo2Variant?
     let weightsRoot: String
     let textEncoderPath: String?
     let companionPath: String?
@@ -499,36 +502,38 @@ enum RequestValidator {
         case .qwen21: Qwen21Constants.defaultSteps
         case .flux3: Flux3Constants.defaultSteps
         case .anima: AnimaVariant.aesthetic.defaultSteps
+        case .fibo2: Fibo2Variant.dev.defaultSteps
         default: 8
         }
         var sampler: Krea2SchedulerKind = .erSDE
         var preset = "V4_DEFAULT_20"
         var variant: AnimaVariant? = nil
+        var fibo2Variant: Fibo2Variant? = nil
         var minArea = H3ImageConstants.defaultMinGenerationArea
         var negativePrompt: String? = nil
         var guidance: Float = Qwen21Constants.defaultGuidance
 
-        if family != .qwen21 && family != .anima {
+        if family != .qwen21 && family != .anima && family != .fibo2 {
             if obj["negativePrompt"] != nil {
                 throw RequestValidationError(
                     id: id,
                     code: .invalid,
-                    message: "'negativePrompt' is only supported for families 'qwen21' and 'anima'"
+                    message: "'negativePrompt' is only supported for families 'qwen21', 'anima', and 'fibo2'"
                 )
             }
             if obj["guidance"] != nil {
                 throw RequestValidationError(
                     id: id,
                     code: .invalid,
-                    message: "'guidance' is only supported for families 'qwen21' and 'anima'"
+                    message: "'guidance' is only supported for families 'qwen21', 'anima', and 'fibo2'"
                 )
             }
         }
-        if family != .anima && obj["variant"] != nil {
+        if family != .anima && family != .fibo2 && obj["variant"] != nil {
             throw RequestValidationError(
                 id: id,
                 code: .invalid,
-                message: "'variant' is only supported for family 'anima'"
+                message: "'variant' is only supported for families 'anima' and 'fibo2'"
             )
         }
 
@@ -664,6 +669,43 @@ enum RequestValidator {
                 }
                 guidance = Float(parsedGuidance)
             }
+
+        case .fibo2:
+            guard let rawVariant = obj["variant"] as? String,
+                  let parsedVariant = Fibo2Variant(rawValue: rawVariant)
+            else {
+                throw RequestValidationError(
+                    id: id,
+                    code: .invalid,
+                    message: "fibo2 requires 'variant' ('dev' or 'turbo')"
+                )
+            }
+            fibo2Variant = parsedVariant
+            steps = parsedVariant.defaultSteps
+            guidance = parsedVariant.defaultGuidance
+            do {
+                try Fibo2LatentCreator.validateDimensions(width: width, height: height)
+            } catch {
+                throw RequestValidationError(id: id, code: .invalid, message: "\(error)")
+            }
+            if let rawSteps = obj["steps"] {
+                guard let parsedSteps = parseStrictInt(rawSteps), parsedSteps >= 1 else {
+                    throw RequestValidationError(id: id, code: .invalid, message: "fibo2 steps must be an integer >= 1")
+                }
+                steps = parsedSteps
+            }
+            if let rawNeg = obj["negativePrompt"] {
+                guard let neg = rawNeg as? String else {
+                    throw RequestValidationError(id: id, code: .invalid, message: "fibo2 negativePrompt must be a string")
+                }
+                negativePrompt = neg
+            }
+            if let rawGuidance = obj["guidance"] {
+                guard let parsedGuidance = parseStrictDouble(rawGuidance), parsedGuidance >= 0.0 else {
+                    throw RequestValidationError(id: id, code: .invalid, message: "fibo2 guidance must be a finite number >= 0")
+                }
+                guidance = Float(parsedGuidance)
+            }
         }
 
         var initImage: QISInitImage? = nil
@@ -721,11 +763,13 @@ enum RequestValidator {
                 maxRefs = Qwen21Constants.maxReferenceImages
             case .flux3:
                 maxRefs = Flux3Constants.maxReferenceImages
+            case .fibo2:
+                maxRefs = Fibo2Constants.maxReferenceImages
             case .krea2, .ideogram4, .h3image, .anima:
                 throw RequestValidationError(
                     id: id,
                     code: .invalid,
-                    message: "'references' (reference-image editing) is only supported for families 'qwen21' and 'flux3', not '\(family.rawValue)'"
+                    message: "'references' (reference-image editing) is only supported for families 'qwen21', 'flux3', and 'fibo2', not '\(family.rawValue)'"
                 )
             }
             guard let refArray = rawRefs as? [Any] else {
@@ -791,6 +835,7 @@ enum RequestValidator {
             sampler: sampler,
             preset: preset,
             variant: variant,
+            fibo2Variant: fibo2Variant,
             minArea: minArea,
             guidance: guidance,
             initImage: initImage,
@@ -820,6 +865,7 @@ enum RequestValidator {
         }
 
         var variant: AnimaVariant? = nil
+        var fibo2Variant: Fibo2Variant? = nil
         if family == .anima {
             guard let rawVariant = obj["variant"] as? String,
                   let parsedVariant = AnimaVariant(rawValue: rawVariant)
@@ -831,11 +877,22 @@ enum RequestValidator {
                 )
             }
             variant = parsedVariant
+        } else if family == .fibo2 {
+            guard let rawVariant = obj["variant"] as? String,
+                  let parsedVariant = Fibo2Variant(rawValue: rawVariant)
+            else {
+                throw RequestValidationError(
+                    id: id,
+                    code: .invalid,
+                    message: "convert for 'fibo2' requires 'variant' ('dev' or 'turbo')"
+                )
+            }
+            fibo2Variant = parsedVariant
         } else if obj["variant"] != nil {
             throw RequestValidationError(
                 id: id,
                 code: .invalid,
-                message: "'variant' is only supported for family 'anima'"
+                message: "'variant' is only supported for families 'anima' and 'fibo2'"
             )
         }
 
@@ -890,6 +947,7 @@ enum RequestValidator {
             id: id,
             family: family,
             variant: variant,
+            fibo2Variant: fibo2Variant,
             weightsRoot: root,
             textEncoderPath: textEncoderPath,
             companionPath: companionPath,
@@ -1198,6 +1256,50 @@ enum RequestValidator {
             ]
             for (label, path) in required where !fileExists(path) {
                 throw RequestValidationError(id: id, code: .weights, message: "missing anima \(label) weights: \(path)")
+            }
+
+        case .fibo2:
+            if let comp = companionPath, !isDirectory(comp) {
+                throw RequestValidationError(id: id, code: .weights, message: "fibo2 companion directory not found: \(comp)")
+            }
+            let compURL = companionPath.map { URL(fileURLWithPath: $0, isDirectory: true) }
+            let paths = Fibo2ModelPaths(devRoot: rootURL, turboRoot: compURL)
+            guard isDirectory(paths.devTransformerDir.path) else {
+                throw RequestValidationError(id: id, code: .weights, message: "missing fibo2 transformer directory: \(paths.devTransformerDir.path)")
+            }
+            let trIndex = paths.devTransformerDir.appendingPathComponent("diffusion_pytorch_model.safetensors.index.json").path
+            let trSingle = paths.devTransformerDir.appendingPathComponent("diffusion_pytorch_model.safetensors").path
+            if let missing = missingShards(indexPath: trIndex) {
+                throw RequestValidationError(id: id, code: .weights, message: "missing fibo2 transformer shards: \(missing.joined(separator: ", "))")
+            }
+            guard fileExists(trIndex) || fileExists(trSingle) else {
+                throw RequestValidationError(id: id, code: .weights, message: "missing fibo2 transformer weights in: \(paths.devTransformerDir.path)")
+            }
+            if let turboDir = paths.turboTransformerDir {
+                guard isDirectory(turboDir.path) else {
+                    throw RequestValidationError(id: id, code: .weights, message: "missing fibo2 turbo transformer directory: \(turboDir.path)")
+                }
+                let turboIndex = turboDir.appendingPathComponent("diffusion_pytorch_model.safetensors.index.json").path
+                let turboSingle = turboDir.appendingPathComponent("diffusion_pytorch_model.safetensors").path
+                if let missing = missingShards(indexPath: turboIndex) {
+                    throw RequestValidationError(id: id, code: .weights, message: "missing fibo2 turbo transformer shards: \(missing.joined(separator: ", "))")
+                }
+                guard fileExists(turboIndex) || fileExists(turboSingle) else {
+                    throw RequestValidationError(id: id, code: .weights, message: "missing fibo2 turbo transformer weights in: \(turboDir.path)")
+                }
+            }
+            guard isDirectory(paths.textEncoderDir.path) else {
+                throw RequestValidationError(id: id, code: .weights, message: "missing fibo2 text_encoder directory: \(paths.textEncoderDir.path)")
+            }
+            guard fileExists(paths.textEncoderDir.appendingPathComponent("model.safetensors").path)
+                    || fileExists(paths.textEncoderDir.appendingPathComponent("model.safetensors.index.json").path) else {
+                throw RequestValidationError(id: id, code: .weights, message: "missing fibo2 text_encoder weights in: \(paths.textEncoderDir.path)")
+            }
+            guard fileExists(paths.processorDir.appendingPathComponent("tokenizer.json").path) else {
+                throw RequestValidationError(id: id, code: .weights, message: "missing fibo2 tokenizer.json in: \(paths.processorDir.path)")
+            }
+            guard fileExists(paths.vaeFile.path) else {
+                throw RequestValidationError(id: id, code: .weights, message: "missing fibo2 vae weights: \(paths.vaeFile.path)")
             }
         }
     }

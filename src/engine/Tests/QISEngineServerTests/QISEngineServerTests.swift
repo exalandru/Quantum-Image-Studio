@@ -229,7 +229,7 @@ final class QISEngineServerTests: XCTestCase {
         XCTAssertEqual(ready["protocol"] as? Int, 1)
         XCTAssertNotNil(ready["pid"] as? Int)
         let families = try XCTUnwrap(ready["families"] as? [String])
-        XCTAssertEqual(Set(families), Set(["krea2", "ideogram4", "h3image", "qwen21", "flux3", "anima"]))
+        XCTAssertEqual(Set(families), Set(["krea2", "ideogram4", "h3image", "qwen21", "flux3", "anima", "fibo2"]))
 
         try engine.sendRaw("this is not json\n")
         let err = try XCTUnwrap(try engine.nextEvent(timeout: 5.0))
@@ -1486,6 +1486,143 @@ final class QISEngineServerTests: XCTestCase {
             XCTAssertEqual(ev["id"] as? String, reqId)
             XCTAssertEqual(ev["code"] as? String, "weights")
         }
+
+        try engine.sendJSON(["cmd": "quit"])
+        XCTAssertEqual(engine.waitForExit(timeout: 5.0), 0)
+    }
+
+    func testFibo2ProtocolValidation() throws {
+        let exe = try engineExecutableURL()
+        let engine = try EngineProcess(executableURL: exe)
+        defer { engine.terminateAndWait() }
+
+        let ready = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ready["event"] as? String, "ready")
+        let families = try XCTUnwrap(ready["families"] as? [String])
+        XCTAssertTrue(families.contains("fibo2"), "ready must advertise fibo2")
+
+        let outPNG = tempDir.appendingPathComponent("fibo2_val.png").path
+        let missingRoot = tempDir.appendingPathComponent("missing_fibo2").path
+        let convOut = tempDir.appendingPathComponent("fibo2_conv").path
+
+        // Create a dummy existing PNG for reference-count validation
+        let refPNG = tempDir.appendingPathComponent("ref.png")
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: refPNG)
+
+        // 1. Missing variant -> invalid
+        try engine.sendJSON([
+            "cmd": "generate",
+            "id": "f1",
+            "family": "fibo2",
+            "weights": ["root": missingRoot],
+            "prompt": "test",
+            "width": 512,
+            "height": 512,
+            "images": [["seed": 1, "out": outPNG]],
+        ])
+        let ev1 = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ev1["code"] as? String, "invalid")
+
+        // 2. Invalid variant -> invalid
+        try engine.sendJSON([
+            "cmd": "generate",
+            "id": "f2",
+            "family": "fibo2",
+            "variant": "aesthetic",
+            "weights": ["root": missingRoot],
+            "prompt": "test",
+            "width": 512,
+            "height": 512,
+            "images": [["seed": 1, "out": outPNG]],
+        ])
+        let ev2 = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ev2["code"] as? String, "invalid")
+
+        // 3. > 5 references -> invalid
+        try engine.sendJSON([
+            "cmd": "generate",
+            "id": "f3",
+            "family": "fibo2",
+            "variant": "turbo",
+            "weights": ["root": missingRoot],
+            "prompt": "test",
+            "width": 512,
+            "height": 512,
+            "references": Array(repeating: refPNG.path, count: 6),
+            "images": [["seed": 1, "out": outPNG]],
+        ])
+        let ev3 = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ev3["code"] as? String, "invalid")
+
+        // 4. Empty references -> invalid
+        try engine.sendJSON([
+            "cmd": "generate",
+            "id": "f4",
+            "family": "fibo2",
+            "variant": "dev",
+            "weights": ["root": missingRoot],
+            "prompt": "test",
+            "width": 512,
+            "height": 512,
+            "references": [],
+            "images": [["seed": 1, "out": outPNG]],
+        ])
+        let ev4 = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ev4["code"] as? String, "invalid")
+
+        // 5. 5 references + valid variant + missing weights -> reaches weights check (code: "weights")
+        try engine.sendJSON([
+            "cmd": "generate",
+            "id": "f5",
+            "family": "fibo2",
+            "variant": "turbo",
+            "weights": ["root": missingRoot],
+            "prompt": "test",
+            "width": 512,
+            "height": 512,
+            "references": Array(repeating: refPNG.path, count: 5),
+            "images": [["seed": 1, "out": outPNG]],
+        ])
+        let ev5 = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ev5["code"] as? String, "weights")
+
+        // 6. convert for fibo2 missing variant -> invalid
+        try engine.sendJSON([
+            "cmd": "convert",
+            "id": "f6",
+            "family": "fibo2",
+            "weights": ["root": missingRoot],
+            "bits": 8,
+            "out": convOut,
+        ])
+        let ev6 = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ev6["code"] as? String, "invalid")
+
+        // 7. convert for fibo2 with bits=8, 6, 4 + missing weights -> weights
+        for (reqId, bits) in [("f7a", 8), ("f7b", 6), ("f7c", 4)] {
+            try engine.sendJSON([
+                "cmd": "convert",
+                "id": reqId,
+                "family": "fibo2",
+                "variant": "dev",
+                "weights": ["root": missingRoot],
+                "bits": bits,
+                "out": convOut,
+            ])
+            let ev = try XCTUnwrap(try engine.nextEvent())
+            XCTAssertEqual(ev["code"] as? String, "weights")
+        }
+
+        // 8. rewrite target "fibo2" accepted (fails at missing weights, not invalid target)
+        try engine.sendJSON([
+            "cmd": "rewrite",
+            "id": "f8",
+            "weights": missingRoot,
+            "target": "fibo2",
+            "prompt": "a red bicycle",
+        ])
+        let ev8 = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ev8["code"] as? String, "weights")
 
         try engine.sendJSON(["cmd": "quit"])
         XCTAssertEqual(engine.waitForExit(timeout: 5.0), 0)

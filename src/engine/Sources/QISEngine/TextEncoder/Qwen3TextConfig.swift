@@ -18,6 +18,7 @@ public struct Qwen3TextConfig: Sendable, Equatable {
     public let loadVisionTower: Bool
     public let visionConfig: Qwen3VLVisionConfig?
     public let mropeSection: [Int]
+    public let roundNormBeforeWeight: Bool
 
     public init(
         vocabSize: Int = 151_936,
@@ -34,7 +35,8 @@ public struct Qwen3TextConfig: Sendable, Equatable {
         ropeOutputFloat32: Bool = false,
         loadVisionTower: Bool = false,
         visionConfig: Qwen3VLVisionConfig? = nil,
-        mropeSection: [Int] = [24, 20, 20]
+        mropeSection: [Int] = [24, 20, 20],
+        roundNormBeforeWeight: Bool = false
     ) {
         self.vocabSize = vocabSize
         self.hiddenSize = hiddenSize
@@ -51,6 +53,7 @@ public struct Qwen3TextConfig: Sendable, Equatable {
         self.loadVisionTower = loadVisionTower
         self.visionConfig = visionConfig
         self.mropeSection = mropeSection
+        self.roundNormBeforeWeight = roundNormBeforeWeight
     }
 
     public static let krea2 = Qwen3TextConfig()
@@ -140,5 +143,27 @@ public struct Qwen3TextConfig: Sendable, Equatable {
         useFP8Linear: false,
         loadFinalNorm: true,
         ropeOutputFloat32: false
+    )
+
+    /// Bria Fibo 2.0 conditioner: Qwen3-VL-4B truncated to 35 decoder layers (0..34, since
+    /// OUTPUT_LAYERS max index is 35 = output of layer 34) + 24-layer vision tower, bf16,
+    /// rounding RMSNorm output before multiplying weight (`Qwen3VLTextRMSNorm`).
+    public static let fibo2 = Qwen3TextConfig(
+        vocabSize: 151_936,
+        hiddenSize: 2560,
+        numHiddenLayers: 35,
+        numAttentionHeads: 32,
+        numKeyValueHeads: 8,
+        intermediateSize: 9728,
+        ropeTheta: 5_000_000.0,
+        rmsNormEps: 1e-6,
+        headDim: 128,
+        useFP8Linear: false,
+        loadFinalNorm: false,
+        ropeOutputFloat32: false,
+        loadVisionTower: true,
+        visionConfig: .fibo2,
+        mropeSection: [24, 20, 20],
+        roundNormBeforeWeight: true
     )
 }

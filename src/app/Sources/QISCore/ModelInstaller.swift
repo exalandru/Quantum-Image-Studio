@@ -826,7 +826,7 @@ public final class ModelInstaller: @unchecked Sendable {
             let req = EngineConvertRequest(
                 id: convertID,
                 family: model.family.rawValue,
-                variant: model.family == .anima ? (model.capabilities.defaultVariant ?? "aesthetic") : nil,
+                variant: (model.family == .anima || model.family == .fibo2) ? model.capabilities.defaultVariant : nil,
                 weights: EngineConvertWeights(
                     root: sourceRoot.path,
                     textEncoder: sourceTextEncoder?.path,

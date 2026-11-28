@@ -46,7 +46,7 @@ public struct QISModelManifest: Codable, Equatable, Sendable {
     /// Other families remain compatible with v1.
     public static func minimumFormatVersion(for family: ModelFamily) -> Int {
         switch family {
-        case .qwen21: return 2
+        case .qwen21, .fibo2: return 2
         default: return 1
         }
     }

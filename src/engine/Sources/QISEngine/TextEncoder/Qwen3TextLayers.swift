@@ -9,10 +9,12 @@ import MLXNN
 final class Qwen3RMSNorm {
     let weight: MLXArray
     let eps: Float
+    let roundBeforeWeight: Bool
 
-    init(weight: MLXArray, eps: Float = 1e-6) {
+    init(weight: MLXArray, eps: Float = 1e-6, roundBeforeWeight: Bool = false) {
         self.weight = weight
         self.eps = eps
+        self.roundBeforeWeight = roundBeforeWeight
     }
 
     func callAsFunction(_ hiddenStates: MLXArray) -> MLXArray {
@@ -20,6 +22,9 @@ final class Qwen3RMSNorm {
         let x = hiddenStates.asType(.float32)
         let variance = mean(square(x), axis: -1, keepDims: true)
         let normed = x * rsqrt(variance + eps)
+        if roundBeforeWeight {
+            return normed.asType(inputDType) * weight
+        }
         let result = weight.asType(.float32) * normed
         return result.asType(inputDType)
     }
@@ -177,11 +182,13 @@ final class Qwen3Attention {
         )
         self.qNorm = Qwen3RMSNorm(
             weight: try store.take("\(prefix).q_norm.weight", shape: [config.headDim]).asType(.bfloat16),
-            eps: config.rmsNormEps
+            eps: config.rmsNormEps,
+            roundBeforeWeight: config.roundNormBeforeWeight
         )
         self.kNorm = Qwen3RMSNorm(
             weight: try store.take("\(prefix).k_norm.weight", shape: [config.headDim]).asType(.bfloat16),
-            eps: config.rmsNormEps
+            eps: config.rmsNormEps,
+            roundBeforeWeight: config.roundNormBeforeWeight
         )
     }
 
@@ -213,11 +220,13 @@ final class Qwen3Attention {
         )
         self.qNorm = Qwen3RMSNorm(
             weight: try quantizedStore.takeDense("\(prefix).q_norm.weight", shape: [config.headDim]).asType(.bfloat16),
-            eps: config.rmsNormEps
+            eps: config.rmsNormEps,
+            roundBeforeWeight: config.roundNormBeforeWeight
         )
         self.kNorm = Qwen3RMSNorm(
             weight: try quantizedStore.takeDense("\(prefix).k_norm.weight", shape: [config.headDim]).asType(.bfloat16),
-            eps: config.rmsNormEps
+            eps: config.rmsNormEps,
+            roundBeforeWeight: config.roundNormBeforeWeight
         )
     }
 
@@ -360,12 +369,14 @@ final class Qwen3DecoderLayer {
     init(store: WeightStore, prefix: String, config: Qwen3TextConfig) throws {
         self.inputLayerNorm = Qwen3RMSNorm(
             weight: try store.take("\(prefix).input_layernorm.weight", shape: [config.hiddenSize]).asType(.bfloat16),
-            eps: config.rmsNormEps
+            eps: config.rmsNormEps,
+            roundBeforeWeight: config.roundNormBeforeWeight
         )
         self.selfAttn = try Qwen3Attention(store: store, prefix: "\(prefix).self_attn", config: config)
         self.postAttentionLayerNorm = Qwen3RMSNorm(
             weight: try store.take("\(prefix).post_attention_layernorm.weight", shape: [config.hiddenSize]).asType(.bfloat16),
-            eps: config.rmsNormEps
+            eps: config.rmsNormEps,
+            roundBeforeWeight: config.roundNormBeforeWeight
         )
         self.mlp = try Qwen3MLP(store: store, prefix: "\(prefix).mlp", config: config)
     }
@@ -373,12 +384,14 @@ final class Qwen3DecoderLayer {
     init(quantizedStore: QuantizedWeightStore, prefix: String, config: Qwen3TextConfig) throws {
         self.inputLayerNorm = Qwen3RMSNorm(
             weight: try quantizedStore.takeDense("\(prefix).input_layernorm.weight", shape: [config.hiddenSize]).asType(.bfloat16),
-            eps: config.rmsNormEps
+            eps: config.rmsNormEps,
+            roundBeforeWeight: config.roundNormBeforeWeight
         )
         self.selfAttn = try Qwen3Attention(quantizedStore: quantizedStore, prefix: "\(prefix).self_attn", config: config)
         self.postAttentionLayerNorm = Qwen3RMSNorm(
             weight: try quantizedStore.takeDense("\(prefix).post_attention_layernorm.weight", shape: [config.hiddenSize]).asType(.bfloat16),
-            eps: config.rmsNormEps
+            eps: config.rmsNormEps,
+            roundBeforeWeight: config.roundNormBeforeWeight
         )
         self.mlp = try Qwen3MLP(quantizedStore: quantizedStore, prefix: "\(prefix).mlp", config: config)
     }
