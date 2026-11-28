@@ -693,6 +693,19 @@ public final class Qwen3TextEncoder {
         return ""
     }
 
+    /// Shard file names of a sharded checkpoint index that hold at least one key this encoder
+    /// loads for `config` (truncated layers, no vision tower / `lm_head` unless configured).
+    /// Shards outside this list never need to be on disk. Sorted; nil when the index is unreadable.
+    public static func neededShardNames(indexURL: URL, config: Qwen3TextConfig) -> [String]? {
+        guard let weightMap = try? readWeightMap(indexURL: indexURL) else { return nil }
+        let prefix = detectPrefix(in: weightMap.keys)
+        var shards = Set<String>()
+        for (key, shard) in weightMap where isNeededKey(key, prefix: prefix, config: config) {
+            shards.insert(shard)
+        }
+        return shards.sorted()
+    }
+
     private static func readWeightMap(indexURL: URL) throws -> [String: String] {
         struct ShardIndex: Decodable {
             let weight_map: [String: String]

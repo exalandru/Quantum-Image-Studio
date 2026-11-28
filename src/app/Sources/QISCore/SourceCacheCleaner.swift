@@ -76,7 +76,7 @@ public enum SourceCacheCleanError: Error, LocalizedError, Equatable {
 ///     counted and deleted when no other repo references them.
 public enum SourceCacheCleaner {
     /// Returns the HF repo IDs owned by `model` that may be deleted from `sourceCacheDirectory`.
-    /// Deliberately excludes `externalTextEncoderRepoID` (H3's text encoder lives in another project).
+    /// Deliberately excludes `externalTextEncoderRepoID` (H3's text encoder is downloaded into the install work directory, never into the source cache; `h3TextEncoderDirectory` is a separate read-only dev source).
     public static func deletableSourceRepoIDs(for model: ModelEntry) -> [String] {
         var repos: [String] = []
         if let main = model.hfRepoID, !main.isEmpty {

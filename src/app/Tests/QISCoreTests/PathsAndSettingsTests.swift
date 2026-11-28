@@ -58,10 +58,7 @@ final class PathsAndSettingsTests: XCTestCase {
         XCTAssertEqual(loaded.modelsDirectory, Settings.defaultModelsDirectory)
         XCTAssertTrue(loaded.modelsDirectory.hasSuffix("Library/Application Support/com.exalandru.qis/models"))
         XCTAssertNil(loaded.sourceCacheDirectory)
-        XCTAssertEqual(
-            loaded.h3TextEncoderDirectory,
-            "$QUANTUM_DEV_DATA/Projects/QuantumFilmMaker/.models/h3/release/FL2VA/text_encoder"
-        )
+        XCTAssertNil(loaded.h3TextEncoderDirectory)
         XCTAssertEqual(loaded.engineIdleSeconds, 300)
         XCTAssertFalse(loaded.queuePaused)
         XCTAssertTrue(loaded.unknownFields.isEmpty)
@@ -90,7 +87,7 @@ final class PathsAndSettingsTests: XCTestCase {
         XCTAssertEqual(settings.engineIdleSeconds, 120)
         // Missing known keys fall back to defaults
         XCTAssertEqual(settings.modelsDirectory, Settings.defaultModelsDirectory)
-        XCTAssertEqual(settings.h3TextEncoderDirectory, Settings.defaultH3TextEncoderDirectory)
+        XCTAssertNil(settings.h3TextEncoderDirectory)
         XCTAssertEqual(settings.unknownFields["futureFlag"], .bool(true))
         XCTAssertEqual(settings.unknownFields["futureNote"], .string("keep-me"))
 

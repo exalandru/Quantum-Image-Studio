@@ -950,11 +950,22 @@ public enum QISModelConverter {
         case .h3image:
             let paths = H3ImageModelPaths(snapshotRoot: root, textEncoderDirectory: source.textEncoder)
             let trShards = try QuantizedWeightStore.resolveShardURLs(directory: paths.transformerDirectory)
-            let teShards = try QuantizedWeightStore.resolveShardURLs(
-                directory: paths.textEncoderDirectory,
-                indexFilename: "model.safetensors.index.json",
-                singleFilename: "model.safetensors"
-            )
+            // H3 keeps layers 0..<51 only: shards that hold nothing the conditioner loads (the tail layers,
+            // `lm_head`, vision tower) are neither required nor read, so installs need not download them.
+            let teIndexURL = paths.textEncoderDirectory.appendingPathComponent("model.safetensors.index.json")
+            let teShards: [URL]
+            if let needed = Qwen3TextEncoder.neededShardNames(indexURL: teIndexURL, config: .h3Image) {
+                teShards = needed.map { paths.textEncoderDirectory.appendingPathComponent($0) }
+            } else {
+                teShards = try QuantizedWeightStore.resolveShardURLs(
+                    directory: paths.textEncoderDirectory,
+                    indexFilename: "model.safetensors.index.json",
+                    singleFilename: "model.safetensors"
+                )
+            }
+            for shard in teShards where !fm.fileExists(atPath: shard.path) {
+                throw QISConvertError.missingSource("h3image text_encoder shard: \(shard.path)")
+            }
             guard fm.fileExists(atPath: paths.vaeURL.path) else {
                 throw QISConvertError.missingSource("h3image vae: \(paths.vaeURL.path)")
             }

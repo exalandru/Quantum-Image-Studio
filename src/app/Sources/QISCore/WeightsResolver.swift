@@ -488,7 +488,7 @@ public enum WeightsResolver {
 
         var externalTEDir: URL? = nil
         if model.requiresExternalTextEncoder {
-            // 1. Prefer explicit h3TextEncoderDirectory if present on disk.
+            // 1. Prefer the optional dev h3TextEncoderDirectory (read-only) if set and present on disk.
             var teCandidate: URL? = nil
             if let explicit = h3TextEncoderDirectory {
                 var teIsDir: ObjCBool = false
@@ -518,7 +518,16 @@ public enum WeightsResolver {
             let resolvedTE = teCandidate ?? h3TextEncoderDirectory
             externalTEDir = resolvedTE
             if let resolvedTE {
-                for rel in model.externalTextEncoderFiles {
+                var teFiles = model.externalTextEncoderFiles
+                // Weight shards are derived from the index once it is on disk (an absent index is already
+                // reported missing above, which keeps the snapshot incomplete).
+                if let shards = ExternalTextEncoderShards.neededShardNames(
+                    inDirectory: resolvedTE,
+                    keptLayers: model.externalTextEncoderKeptLayers
+                ) {
+                    for shard in shards where !teFiles.contains(shard) { teFiles.append(shard) }
+                }
+                for rel in teFiles {
                     let url = resolvedTE.appendingPathComponent(rel, isDirectory: false)
                     statuses.append(inspectFile(relativePath: "text_encoder/\(rel)", url: url, fm: fm))
                 }

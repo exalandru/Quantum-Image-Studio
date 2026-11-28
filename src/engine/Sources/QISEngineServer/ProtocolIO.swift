@@ -1207,8 +1207,12 @@ enum RequestValidator {
             let teSingle = paths.textEncoderDirectory.appendingPathComponent("model.safetensors").path
             let teShard1 = paths.textEncoderDirectory.appendingPathComponent("model-00001-of-00014.safetensors").path
             // A snapshot can carry the index (and configs) without the shards: check every shard it names.
-            if let missing = missingShards(indexPath: teIndex) {
-                throw RequestValidationError(id: id, code: .weights, message: "missing h3image text_encoder shards in \(paths.textEncoderDirectory.path): \(missing.joined(separator: ", "))")
+            // Only shards that hold layers 0..<51 (the part H3 loads) must exist; the rest may be absent.
+            if let needed = Qwen3TextEncoder.neededShardNames(indexURL: URL(fileURLWithPath: teIndex), config: .h3Image) {
+                let missing = needed.filter { !fileExists((paths.textEncoderDirectory.path as NSString).appendingPathComponent($0)) }
+                if !missing.isEmpty {
+                    throw RequestValidationError(id: id, code: .weights, message: "missing h3image text_encoder shards in \(paths.textEncoderDirectory.path): \(missing.joined(separator: ", "))")
+                }
             }
             guard fileExists(teIndex) || fileExists(teSingle) || fileExists(teShard1) else {
                 throw RequestValidationError(id: id, code: .weights, message: "missing h3image text_encoder weights in: \(paths.textEncoderDirectory.path)")

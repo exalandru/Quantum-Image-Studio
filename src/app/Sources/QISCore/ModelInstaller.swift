@@ -687,24 +687,31 @@ public final class ModelInstaller: @unchecked Sendable {
                     }
                 }
 
-                // H3 external text encoder: download if not present in h3TextEncoderDirectory and not in downloadWorkDir.
+                // H3 external text encoder (QIS-owned copy, pinned revision): download config + shard index first,
+                // derive the shards the engine actually uses from that index, then download the missing ones.
+                // Skipped per file when the optional dev `h3TextEncoderDirectory` already holds them.
                 if model.requiresExternalTextEncoder,
                    let teRepo = model.externalTextEncoderRepoID {
-                    let afterMain = WeightsResolver.resolveSourceSnapshot(
-                        model: model,
-                        cacheDirectory: downloadWorkDir,
-                        h3TextEncoderDirectory: settings.h3TextEncoderDirectoryURL
-                    )
-                    let missingTE = afterMain.missingFiles
-                        .filter { $0.relativePath.hasPrefix("text_encoder/") }
-                        .map { rel -> String in
-                            let stripped = String(rel.relativePath.dropFirst("text_encoder/".count))
-                            if let prefix = model.externalTextEncoderPathPrefix, !prefix.isEmpty {
-                                return "\(prefix)/\(stripped)"
+                    func missingTextEncoderFiles() -> [String] {
+                        let current = WeightsResolver.resolveSourceSnapshot(
+                            model: model,
+                            cacheDirectory: downloadWorkDir,
+                            h3TextEncoderDirectory: settings.h3TextEncoderDirectoryURL
+                        )
+                        return current.missingFiles
+                            .filter { $0.relativePath.hasPrefix("text_encoder/") }
+                            .map { rel -> String in
+                                let stripped = String(rel.relativePath.dropFirst("text_encoder/".count))
+                                if let prefix = model.externalTextEncoderPathPrefix, !prefix.isEmpty {
+                                    return "\(prefix)/\(stripped)"
+                                }
+                                return stripped
                             }
-                            return stripped
-                        }
-                    if !missingTE.isEmpty {
+                    }
+                    // Pass 1 fetches the fixed files (index, config); pass 2 the index-derived shards.
+                    for _ in 0..<2 {
+                        let missingTE = missingTextEncoderFiles()
+                        if missingTE.isEmpty { break }
                         let baseProgTE = prog
                         try await downloader.downloadFiles(
                             repoID: teRepo,

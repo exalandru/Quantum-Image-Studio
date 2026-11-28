@@ -44,10 +44,19 @@ public struct SettingsView: View {
                 }
 
                 HStack {
-                    TextField("H3 text-encoder directory", text: $app.settings.h3TextEncoderDirectory)
-                        .onSubmit { app.saveSettings() }
+                    TextField(
+                        "H3 text-encoder directory (optional dev source, read-only)",
+                        text: Binding(
+                            get: { app.settings.h3TextEncoderDirectory ?? "" },
+                            set: {
+                                let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                                app.settings.h3TextEncoderDirectory = trimmed.isEmpty ? nil : trimmed
+                            }
+                        )
+                    )
+                    .onSubmit { app.saveSettings() }
                     Button("Choose…") {
-                        if let url = chooseFolder(initial: app.settings.h3TextEncoderDirectory) {
+                        if let url = chooseFolder(initial: app.settings.h3TextEncoderDirectory ?? app.settings.modelsDirectory) {
                             app.settings.h3TextEncoderDirectory = url.path
                             app.saveSettings()
                         }

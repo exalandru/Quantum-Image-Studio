@@ -154,8 +154,12 @@ public struct ModelEntry: Codable, Equatable, Sendable, Identifiable {
     public var externalTextEncoderRevision: String?
     /// Subdirectory prefix within the external text-encoder repository (e.g. `"FL2VA/text_encoder"`).
     public var externalTextEncoderPathPrefix: String?
-    /// Required file paths relative to the external text-encoder directory (H3-Image).
+    /// Fixed file paths relative to the external text-encoder directory (H3-Image: `config.json` and the
+    /// shard index). Weight shards are NOT listed: they are derived from the index (see `externalTextEncoderKeptLayers`).
     public var externalTextEncoderFiles: [String]
+    /// When set, only the language-model layers `0..<N` (plus the embeddings) are used by the engine, so only
+    /// the shards of the downloaded index that hold those keys are fetched. `nil`: every shard of the index.
+    public var externalTextEncoderKeptLayers: Int?
     /// Separate HF repository for shared companion files (Anima: `circlestone-labs/Anima-Base-v1.0-Diffusers`).
     public var companionRepoID: String?
     /// Revision for the companion repository.
@@ -193,6 +197,7 @@ public struct ModelEntry: Codable, Equatable, Sendable, Identifiable {
         externalTextEncoderRevision: String? = nil,
         externalTextEncoderPathPrefix: String? = nil,
         externalTextEncoderFiles: [String] = [],
+        externalTextEncoderKeptLayers: Int? = nil,
         companionRepoID: String? = nil,
         companionRevision: String? = nil,
         companionFiles: [String] = [],
@@ -215,6 +220,7 @@ public struct ModelEntry: Codable, Equatable, Sendable, Identifiable {
         self.externalTextEncoderRevision = externalTextEncoderRevision
         self.externalTextEncoderPathPrefix = externalTextEncoderPathPrefix
         self.externalTextEncoderFiles = externalTextEncoderFiles
+        self.externalTextEncoderKeptLayers = externalTextEncoderKeptLayers
         self.companionRepoID = companionRepoID
         self.companionRevision = companionRevision
         self.companionFiles = companionFiles
@@ -503,10 +509,6 @@ public enum Catalogue {
         String(format: "transformer_diffusers/diffusion_pytorch_model-%05d-of-00012.safetensors", $0)
     }
 
-    private static let h3TextEncoderShards: [String] = (1...14).map {
-        String(format: "model-%05d-of-00014.safetensors", $0)
-    }
-
     private static let qwen21TransformerShards: [String] = (1...2).map {
         String(format: "transformer/diffusion_pytorch_model-%05d-of-00002.safetensors", $0)
     }
@@ -722,14 +724,19 @@ public enum Catalogue {
                 "tokenizer/merges.txt",
             ],
             externalTextEncoderRepoID: "MiniMaxAI/MiniMax-H3",
-            externalTextEncoderRevision: "main",
+            // Pinned: `main` of MiniMaxAI/MiniMax-H3 on 2026-11-28.
+            externalTextEncoderRevision: "12253298adb81e36757eabebb81d2ba1c0cc70cc",
             externalTextEncoderPathPrefix: "FL2VA/text_encoder",
+            // Shards are derived from the downloaded index: the engine keeps language-model layers 0..<51
+            // (`Qwen3TextConfig.h3Image`: no final norm, no lm_head, no vision tower), i.e. shards 1-11 of 14.
             externalTextEncoderFiles: [
                 "config.json",
                 "model.safetensors.index.json",
-            ] + h3TextEncoderShards,
+            ],
+            externalTextEncoderKeptLayers: 51,
             allowedPrecisions: [8, 6, 4],
-            downloadSizeBytes: 135_357_504_685,
+            // Transformer + VAE + tokenizer + text-encoder config/index + the 11 used shards (not 12-14).
+            downloadSizeBytes: 122_334_826_509,
             licenceName: "MiniMax Community",
             licenceURL: "https://huggingface.co/MiniMaxAI/MiniMax-H3-Image",
             capabilities: ModelCapabilities(
@@ -1351,5 +1358,43 @@ public enum Catalogue {
             references: referencesOut,
             preview: parameters.preview
         )
+    }
+}
+
+
+// MARK: - External text-encoder shard derivation
+
+/// Derives which weight shards of an external text encoder must be downloaded / present, from its
+/// `model.safetensors.index.json`. Mirrors `Qwen3TextEncoder.isNeededKey` for the H3 configuration
+/// (embeddings + layers `0..<keptLayers`; final norm, `lm_head` and the vision tower are never loaded).
+public enum ExternalTextEncoderShards {
+    /// Shard file names (sorted) needed for `model`, or `nil` when the index is unreadable.
+    public static func neededShardNames(indexData: Data, keptLayers: Int?) -> [String]? {
+        struct Index: Decodable { let weight_map: [String: String] }
+        guard let map = try? JSONDecoder().decode(Index.self, from: indexData).weight_map else { return nil }
+        guard let keptLayers else { return Array(Set(map.values)).sorted() }
+        let prefix = ["model.language_model.", "language_model.", "model."].first {
+            map["\($0)embed_tokens.weight"] != nil
+        } ?? ""
+        let layersPrefix = "\(prefix)layers."
+        var shards = Set<String>()
+        for (key, shard) in map {
+            if key == "\(prefix)embed_tokens.weight" {
+                shards.insert(shard)
+            } else if key.hasPrefix(layersPrefix) {
+                let rest = key.dropFirst(layersPrefix.count)
+                if let dot = rest.firstIndex(of: "."), let idx = Int(rest[..<dot]), idx >= 0, idx < keptLayers {
+                    shards.insert(shard)
+                }
+            }
+        }
+        return shards.sorted()
+    }
+
+    /// Reads `<directory>/model.safetensors.index.json` and derives the needed shards; `nil` when absent/unreadable.
+    public static func neededShardNames(inDirectory directory: URL, keptLayers: Int?) -> [String]? {
+        let url = directory.appendingPathComponent("model.safetensors.index.json")
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return neededShardNames(indexData: data, keptLayers: keptLayers)
     }
 }
