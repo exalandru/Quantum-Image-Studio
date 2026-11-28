@@ -1,0 +1,125 @@
+[
+  {
+    "id": "en_01",
+    "category": "english",
+    "language": "en",
+    "prompt": "a steaming bowl of tonkotsu ramen on a dark wooden counter"
+  },
+  {
+    "id": "en_02",
+    "category": "english",
+    "language": "en",
+    "prompt": "black sand beach in Iceland at dawn, sea stacks in mist"
+  },
+  {
+    "id": "en_03",
+    "category": "english",
+    "language": "en",
+    "prompt": "portrait of an elderly watchmaker examining a pocket watch with a loupe"
+  },
+  {
+    "id": "en_04",
+    "category": "english",
+    "language": "en",
+    "prompt": "an abandoned greenhouse overgrown with ferns, watercolour painting"
+  },
+  {
+    "id": "en_05",
+    "category": "english",
+    "language": "en",
+    "prompt": "macro close-up of morning dew drops on a spider web"
+  },
+  {
+    "id": "en_06",
+    "category": "english",
+    "language": "en",
+    "prompt": "brutalist concrete library interior with dramatic shafts of afternoon sunlight"
+  },
+  {
+    "id": "en_07",
+    "category": "english",
+    "language": "en",
+    "prompt": "a wooden rowboat moored among reeds on a still alpine lake at dusk"
+  },
+  {
+    "id": "en_08",
+    "category": "english",
+    "language": "en",
+    "prompt": "a red fox walking through fresh snow in a pine forest, woodblock print"
+  },
+  {
+    "id": "fr_01",
+    "category": "french",
+    "language": "fr",
+    "prompt": "un café parisien sous la pluie au crépuscule, reflets dorés sur les pavés"
+  },
+  {
+    "id": "fr_02",
+    "category": "french",
+    "language": "fr",
+    "prompt": "un phare isolé sur une falaise bretonne pendant une tempête"
+  },
+  {
+    "id": "fr_03",
+    "category": "french",
+    "language": "fr",
+    "prompt": "nature morte avec des pêches mûres et une carafe en verre sur une nappe en lin"
+  },
+  {
+    "id": "fr_04",
+    "category": "french",
+    "language": "fr",
+    "prompt": "une vieille librairie poussiéreuse pleine de livres empilés jusqu'au plafond"
+  },
+  {
+    "id": "fr_05",
+    "category": "french",
+    "language": "fr",
+    "prompt": "un chat roux endormi sur un rebord de fenêtre en pierre au soleil"
+  },
+  {
+    "id": "fr_06",
+    "category": "french",
+    "language": "fr",
+    "prompt": "un village médiéval perché dans la brume matinale en Provence"
+  },
+  {
+    "id": "anime_01",
+    "category": "anime",
+    "language": "en",
+    "prompt": "1girl, silver hair, red eyes, school uniform, rooftop at sunset, wind blowing hair, anime key visual"
+  },
+  {
+    "id": "anime_02",
+    "category": "anime",
+    "language": "en",
+    "prompt": "1boy, cybernetic arm, hoodie, neon alley, rain, holding katana, cel shading, dramatic lighting"
+  },
+  {
+    "id": "anime_03",
+    "category": "anime",
+    "language": "en",
+    "prompt": "cozy witch workshop, floating potions, black cat sleeping on spellbook, warm candlelight, studio ghibli style"
+  },
+  {
+    "id": "text_01",
+    "category": "text",
+    "language": "en",
+    "prompt": "a vintage travel poster for the Swiss Alps with bold title \"ZURICH EXPRESS\" at the top",
+    "expected_text": ["ZURICH EXPRESS"]
+  },
+  {
+    "id": "text_02",
+    "category": "text",
+    "language": "en",
+    "prompt": "a wooden chalkboard outside a bakery reading \"FRESH SOURDOUGH\" in neat white chalk",
+    "expected_text": ["FRESH SOURDOUGH"]
+  },
+  {
+    "id": "text_03",
+    "category": "text",
+    "language": "en",
+    "prompt": "a minimalist hardcover book on a marble desk titled \"SILENT ORBIT\" in gold foil letters",
+    "expected_text": ["SILENT ORBIT"]
+  }
+]

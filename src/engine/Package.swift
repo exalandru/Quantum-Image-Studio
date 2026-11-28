@@ -11,9 +11,11 @@ let package = Package(
         .library(name: "QISEngine", targets: ["QISEngine"]),
         .executable(name: "qis-bench", targets: ["QISBench"]),
         .executable(name: "qis-engine", targets: ["QISEngineServer"]),
+        .executable(name: "qis-rewrite", targets: ["QISRewrite"]),
     ],
     dependencies: [
         .package(url: "https://github.com/ml-explore/mlx-swift", exact: "0.33.0"),
+        .package(url: "https://github.com/ml-explore/mlx-swift-lm", exact: "3.33.0"),
         .package(url: "https://github.com/huggingface/swift-transformers", exact: "1.4.0"),
     ],
     targets: [
@@ -40,6 +42,18 @@ let package = Package(
             dependencies: [
                 "QISEngine",
                 .product(name: "MLX", package: "mlx-swift"),
+            ],
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        .executableTarget(
+            name: "QISRewrite",
+            dependencies: [
+                "QISEngine",
+                .product(name: "MLX", package: "mlx-swift"),
+                .product(name: "MLXLLM", package: "mlx-swift-lm"),
+                .product(name: "MLXLMCommon", package: "mlx-swift-lm"),
+                .product(name: "MLXHuggingFace", package: "mlx-swift-lm"),
+                .product(name: "Tokenizers", package: "swift-transformers"),
             ],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
