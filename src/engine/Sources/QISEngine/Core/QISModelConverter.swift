@@ -141,9 +141,15 @@ public enum QISModelConverter {
             // 1. Resolve per-family component sources.
             let plan = try resolveFamilySourcePlan(family: family, source: source)
 
-            // 2. Convert text_encoder (quantized, filtered to needed Qwen3 keys).
+            // 2. Convert text_encoder (quantized, filtered to needed Qwen3 / Qwen3.5 keys).
             let teConfig = textEncoderConfig(for: family)
             let tePrefix = try detectTextEncoderPrefix(shardURLs: plan.textEncoderShards)
+            let teIsKeyNeeded: (String) -> Bool = { key in
+                if family == .moss {
+                    return !key.hasPrefix("visual.") && !key.hasPrefix("model.visual.") && !key.hasPrefix("lm_head.")
+                }
+                return Qwen3TextEncoder.isNeededKey(key, prefix: tePrefix, config: teConfig)
+            }
             let teManifest = try convertSafetensorsComponent(
                 componentName: QISComponentName.textEncoder.rawValue,
                 inputShardURLs: plan.textEncoderShards,
@@ -154,9 +160,7 @@ public enum QISModelConverter {
                 groupSize: groupSize,
                 maxShardBytes: maxShardBytes,
                 isFP8Source: family == .ideogram4,
-                isKeyNeeded: { key in
-                    Qwen3TextEncoder.isNeededKey(key, prefix: tePrefix, config: teConfig)
-                },
+                isKeyNeeded: teIsKeyNeeded,
                 shouldQuantize: { key, shape in
                     QISQuantizationPredicate.shouldQuantize(
                         family: family,
@@ -364,7 +368,7 @@ public enum QISModelConverter {
                     groupSize: groupSize,
                     maxShardBytes: maxShardBytes,
                     isFP8Source: family == .ideogram4,
-                    isKeyNeeded: nil,
+                    isKeyNeeded: family == .moss ? { key in key != "rope.bands" } : nil,
                     shouldQuantize: { key, shape in
                         QISQuantizationPredicate.shouldQuantize(
                             family: family,
@@ -835,6 +839,7 @@ public enum QISModelConverter {
         case .flux3: return .flux3
         case .anima: return .anima
         case .fibo2: return .fibo2
+        case .moss: return .krea2  // unused for .moss (uses Qwen35TextEncoder key filter)
         }
     }
 
@@ -1068,6 +1073,30 @@ public enum QISModelConverter {
                 vaeURL: paths.vaeFile,
                 vaeConfigFiles: existingConfigJSONs(in: paths.vaeFile.deletingLastPathComponent()),
                 tokenizerFiles: try tokenizerFiles(in: paths.processorDir),
+                t5TokenizerFiles: nil
+            )
+
+        case .moss:
+            let paths = MossModelPaths(root: root)
+            let trShards = try QuantizedWeightStore.resolveShardURLs(directory: paths.transformerDirectory)
+            let teShards = try QuantizedWeightStore.resolveShardURLs(
+                directory: paths.textEncoderDirectory,
+                indexFilename: "model.safetensors.index.json",
+                singleFilename: "model.safetensors"
+            )
+            guard fm.fileExists(atPath: paths.vaeFile.path) else {
+                throw QISConvertError.missingSource("moss vae: \(paths.vaeFile.path)")
+            }
+            return FamilySourcePlan(
+                textEncoderShards: teShards,
+                textEncoderConfigFiles: existingConfigJSONs(in: paths.textEncoderDirectory),
+                transformerShards: trShards,
+                transformerConfigFiles: existingConfigJSONs(in: paths.transformerDirectory),
+                unconditionalTransformerShards: nil,
+                unconditionalTransformerConfigFiles: [],
+                vaeURL: paths.vaeFile,
+                vaeConfigFiles: existingConfigJSONs(in: paths.vaeFile.deletingLastPathComponent()),
+                tokenizerFiles: try tokenizerFiles(in: paths.tokenizerDirectory),
                 t5TokenizerFiles: nil
             )
         }

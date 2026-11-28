@@ -18,6 +18,7 @@ enum EngineFamily: String, CaseIterable {
     case flux3 = "flux3"
     case anima = "anima"
     case fibo2 = "fibo2"
+    case moss = "moss"
 
     static let allNames: [String] = allCases.map(\.rawValue)
 }
@@ -503,6 +504,7 @@ enum RequestValidator {
         case .flux3: Flux3Constants.defaultSteps
         case .anima: AnimaVariant.aesthetic.defaultSteps
         case .fibo2: Fibo2Variant.dev.defaultSteps
+        case .moss: MossConstants.defaultSteps
         default: 8
         }
         var sampler: Krea2SchedulerKind = .erSDE
@@ -513,19 +515,19 @@ enum RequestValidator {
         var negativePrompt: String? = nil
         var guidance: Float = Qwen21Constants.defaultGuidance
 
-        if family != .qwen21 && family != .anima && family != .fibo2 {
+        if family != .qwen21 && family != .anima && family != .fibo2 && family != .moss {
             if obj["negativePrompt"] != nil {
                 throw RequestValidationError(
                     id: id,
                     code: .invalid,
-                    message: "'negativePrompt' is only supported for families 'qwen21', 'anima', and 'fibo2'"
+                    message: "'negativePrompt' is only supported for families 'qwen21', 'anima', 'fibo2', and 'moss'"
                 )
             }
             if obj["guidance"] != nil {
                 throw RequestValidationError(
                     id: id,
                     code: .invalid,
-                    message: "'guidance' is only supported for families 'qwen21', 'anima', and 'fibo2'"
+                    message: "'guidance' is only supported for families 'qwen21', 'anima', 'fibo2', and 'moss'"
                 )
             }
         }
@@ -706,6 +708,40 @@ enum RequestValidator {
                 }
                 guidance = Float(parsedGuidance)
             }
+
+        case .moss:
+            steps = MossConstants.defaultSteps
+            guidance = MossConstants.defaultGuidance
+            do {
+                try MossLatentCreator.validateDimensions(width: width, height: height)
+            } catch {
+                throw RequestValidationError(id: id, code: .invalid, message: "\(error)")
+            }
+            if let rawSteps = obj["steps"] {
+                guard let parsedSteps = parseStrictInt(rawSteps),
+                      parsedSteps >= MossConstants.minSteps,
+                      parsedSteps <= MossConstants.maxSteps
+                else {
+                    throw RequestValidationError(
+                        id: id,
+                        code: .invalid,
+                        message: "moss steps must be an integer in \(MossConstants.minSteps)...\(MossConstants.maxSteps)"
+                    )
+                }
+                steps = parsedSteps
+            }
+            if let rawNeg = obj["negativePrompt"] {
+                guard let neg = rawNeg as? String else {
+                    throw RequestValidationError(id: id, code: .invalid, message: "moss negativePrompt must be a string")
+                }
+                negativePrompt = neg
+            }
+            if let rawGuidance = obj["guidance"] {
+                guard let parsedGuidance = parseStrictDouble(rawGuidance), parsedGuidance >= 0.0 else {
+                    throw RequestValidationError(id: id, code: .invalid, message: "moss guidance must be a finite number >= 0")
+                }
+                guidance = Float(parsedGuidance)
+            }
         }
 
         var initImage: QISInitImage? = nil
@@ -765,7 +801,7 @@ enum RequestValidator {
                 maxRefs = Flux3Constants.maxReferenceImages
             case .fibo2:
                 maxRefs = Fibo2Constants.maxReferenceImages
-            case .krea2, .ideogram4, .h3image, .anima:
+            case .krea2, .ideogram4, .h3image, .anima, .moss:
                 throw RequestValidationError(
                     id: id,
                     code: .invalid,
@@ -1300,6 +1336,37 @@ enum RequestValidator {
             }
             guard fileExists(paths.vaeFile.path) else {
                 throw RequestValidationError(id: id, code: .weights, message: "missing fibo2 vae weights: \(paths.vaeFile.path)")
+            }
+
+        case .moss:
+            let paths = MossModelPaths(root: rootURL)
+            guard isDirectory(paths.transformerDirectory.path) else {
+                throw RequestValidationError(id: id, code: .weights, message: "missing moss transformer directory: \(paths.transformerDirectory.path)")
+            }
+            let trIndex = paths.transformerDirectory.appendingPathComponent("diffusion_pytorch_model.safetensors.index.json").path
+            let trSingle = paths.transformerDirectory.appendingPathComponent("diffusion_pytorch_model.safetensors").path
+            if let missing = missingShards(indexPath: trIndex) {
+                throw RequestValidationError(id: id, code: .weights, message: "missing moss transformer shards: \(missing.joined(separator: ", "))")
+            }
+            guard fileExists(trIndex) || fileExists(trSingle) else {
+                throw RequestValidationError(id: id, code: .weights, message: "missing moss transformer weights in: \(paths.transformerDirectory.path)")
+            }
+            guard isDirectory(paths.textEncoderDirectory.path) else {
+                throw RequestValidationError(id: id, code: .weights, message: "missing moss text_encoder directory: \(paths.textEncoderDirectory.path)")
+            }
+            let teIndex = paths.textEncoderDirectory.appendingPathComponent("model.safetensors.index.json").path
+            let teSingle = paths.textEncoderDirectory.appendingPathComponent("model.safetensors").path
+            if let missing = missingShards(indexPath: teIndex) {
+                throw RequestValidationError(id: id, code: .weights, message: "missing moss text_encoder shards: \(missing.joined(separator: ", "))")
+            }
+            guard fileExists(teIndex) || fileExists(teSingle) else {
+                throw RequestValidationError(id: id, code: .weights, message: "missing moss text_encoder weights in: \(paths.textEncoderDirectory.path)")
+            }
+            guard fileExists(paths.tokenizerDirectory.appendingPathComponent("tokenizer.json").path) else {
+                throw RequestValidationError(id: id, code: .weights, message: "missing moss tokenizer.json in: \(paths.tokenizerDirectory.path)")
+            }
+            guard fileExists(paths.vaeFile.path) else {
+                throw RequestValidationError(id: id, code: .weights, message: "missing moss vae weights: \(paths.vaeFile.path)")
             }
         }
     }

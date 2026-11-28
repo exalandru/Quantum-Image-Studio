@@ -108,6 +108,17 @@ def install() -> None:
     except ImportError:
         pass
 
+    # MOSS-Image 4-axis RoPE (mflux 0.24+): host float64 frequency bands.
+    try:
+        from mflux.models.moss_image.model.moss_image_transformer import moss_image_rope as moss_rope
+
+        def moss_rope_init_exact(self, head_dim: int, base: float):
+            self._bands = inverse_frequencies(base, head_dim // 4)
+
+        moss_rope.MOSSImageRoPE.__init__ = moss_rope_init_exact
+    except ImportError:
+        pass
+
     # QDS's Qwen-Image 2.1 RoPE classes (only present when PYTHONPATH includes src/server).
     try:
         from qds.qwen21 import conditioner as qwen21_cond

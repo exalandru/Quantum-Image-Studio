@@ -10,6 +10,7 @@ public enum QISModelFamily: String, Codable, CaseIterable, Sendable {
     case flux3 = "flux3"
     case anima = "anima"
     case fibo2 = "fibo2"
+    case moss = "moss"
 
     public static let allNames: [String] = allCases.map(\.rawValue)
 }
@@ -41,7 +42,7 @@ public enum QISQuantizationPredicate {
         switch family {
         case .anima:
             return AnimaConstants.allowedQuantizationBits
-        case .krea2, .ideogram4, .h3image, .qwen21, .flux3, .fibo2:
+        case .krea2, .ideogram4, .h3image, .qwen21, .flux3, .fibo2, .moss:
             return supportedBits
         }
     }
@@ -122,6 +123,10 @@ public enum QISQuantizationPredicate {
 
             case .fibo2:
                 // Matches `Fibo2WeightDefinition.quantization_predicate`: every 2D `.weight` with `shape[1] % 64 == 0`.
+                return true
+
+            case .moss:
+                // Matches `MOSSImageWeightDefinition.quantization_predicate`: every 2D `.weight` with `shape[1] % 64 == 0`.
                 return true
 
             case .anima:
@@ -242,7 +247,7 @@ public struct QISModelManifest: Codable, Sendable, Equatable {
     public static func minimumFormatVersion(for family: QISModelFamily) -> Int {
         switch family {
         case .qwen21, .fibo2: return 2
-        case .krea2, .ideogram4, .h3image, .flux3, .anima: return 1
+        case .krea2, .ideogram4, .h3image, .flux3, .anima, .moss: return 1
         }
     }
 

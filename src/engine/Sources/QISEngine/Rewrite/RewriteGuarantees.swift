@@ -285,7 +285,7 @@ public enum RewriteGuarantees {
             finalOutput = text
             englishCheckText = text
 
-        case .krea2, .flux3, .h3image, .anima:
+        case .krea2, .flux3, .h3image, .anima, .moss:
             finalOutput = stripped
             englishCheckText = stripped
         }
@@ -336,7 +336,7 @@ public enum RewriteGuarantees {
             Output ONLY the corrected strictly valid single-line JSON object {"rewritten_prompt": "...", "wh_ratio": "..."} \
             in English, preserving any quoted text from the user prompt verbatim, with no markdown code fences and no preamble.
             """
-        case .krea2, .flux3, .h3image, .anima:
+        case .krea2, .flux3, .h3image, .anima, .moss:
             return """
             Your output failed validation with these errors:
             \(summary)

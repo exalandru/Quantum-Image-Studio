@@ -229,7 +229,7 @@ final class QISEngineServerTests: XCTestCase {
         XCTAssertEqual(ready["protocol"] as? Int, 1)
         XCTAssertNotNil(ready["pid"] as? Int)
         let families = try XCTUnwrap(ready["families"] as? [String])
-        XCTAssertEqual(Set(families), Set(["krea2", "ideogram4", "h3image", "qwen21", "flux3", "anima", "fibo2"]))
+        XCTAssertEqual(Set(families), Set(["krea2", "ideogram4", "h3image", "qwen21", "flux3", "anima", "fibo2", "moss"]))
 
         try engine.sendRaw("this is not json\n")
         let err = try XCTUnwrap(try engine.nextEvent(timeout: 5.0))
@@ -1623,6 +1623,111 @@ final class QISEngineServerTests: XCTestCase {
         ])
         let ev8 = try XCTUnwrap(try engine.nextEvent())
         XCTAssertEqual(ev8["code"] as? String, "weights")
+
+        try engine.sendJSON(["cmd": "quit"])
+        XCTAssertEqual(engine.waitForExit(timeout: 5.0), 0)
+    }
+
+    func testMossProtocolValidation() throws {
+        let exe = try engineExecutableURL()
+        let engine = try EngineProcess(executableURL: exe)
+        defer { engine.terminateAndWait() }
+
+        let ready = try XCTUnwrap(try engine.nextEvent())
+        let families = try XCTUnwrap(ready["families"] as? [String])
+        XCTAssertTrue(families.contains("moss"), "ready must advertise moss")
+
+        let outPNG = tempDir.appendingPathComponent("moss_val.png").path
+        let missingRoot = tempDir.appendingPathComponent("missing_moss").path
+        let convOut = tempDir.appendingPathComponent("moss_conv").path
+
+        // 1. steps = 0 rejected -> invalid
+        try engine.sendJSON([
+            "cmd": "generate",
+            "id": "m1",
+            "family": "moss",
+            "weights": ["root": missingRoot],
+            "prompt": "a lantern",
+            "width": 512,
+            "height": 512,
+            "steps": 0,
+            "images": [["seed": 1, "out": outPNG]],
+        ])
+        let ev1 = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ev1["code"] as? String, "invalid")
+
+        // 2. steps = 219 rejected -> invalid
+        try engine.sendJSON([
+            "cmd": "generate",
+            "id": "m2",
+            "family": "moss",
+            "weights": ["root": missingRoot],
+            "prompt": "a lantern",
+            "width": 512,
+            "height": 512,
+            "steps": 219,
+            "images": [["seed": 1, "out": outPNG]],
+        ])
+        let ev2 = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ev2["code"] as? String, "invalid")
+
+        // 3. non-multiple-of-16 dimensions rejected -> invalid
+        try engine.sendJSON([
+            "cmd": "generate",
+            "id": "m3",
+            "family": "moss",
+            "weights": ["root": missingRoot],
+            "prompt": "a lantern",
+            "width": 520,
+            "height": 512,
+            "images": [["seed": 1, "out": outPNG]],
+        ])
+        let ev3 = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ev3["code"] as? String, "invalid")
+
+        // 4. valid steps (1 and 218), negativePrompt, guidance accepted -> reaches weights check
+        for (reqId, steps) in [("m4a", 1), ("m4b", 218)] {
+            try engine.sendJSON([
+                "cmd": "generate",
+                "id": reqId,
+                "family": "moss",
+                "weights": ["root": missingRoot],
+                "prompt": "a lantern",
+                "negativePrompt": "blurry",
+                "guidance": 3.0,
+                "width": 512,
+                "height": 512,
+                "steps": steps,
+                "images": [["seed": 1, "out": outPNG]],
+            ])
+            let ev = try XCTUnwrap(try engine.nextEvent())
+            XCTAssertEqual(ev["code"] as? String, "weights")
+        }
+
+        // 5. convert for moss with bits=8, 6, 4 + missing weights -> weights
+        for (reqId, bits) in [("m5a", 8), ("m5b", 6), ("m5c", 4)] {
+            try engine.sendJSON([
+                "cmd": "convert",
+                "id": reqId,
+                "family": "moss",
+                "weights": ["root": missingRoot],
+                "bits": bits,
+                "out": convOut,
+            ])
+            let ev = try XCTUnwrap(try engine.nextEvent())
+            XCTAssertEqual(ev["code"] as? String, "weights")
+        }
+
+        // 6. rewrite target "moss" accepted (fails at missing weights, not invalid target)
+        try engine.sendJSON([
+            "cmd": "rewrite",
+            "id": "m6",
+            "weights": missingRoot,
+            "target": "moss",
+            "prompt": "a red lantern",
+        ])
+        let ev6 = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ev6["code"] as? String, "weights")
 
         try engine.sendJSON(["cmd": "quit"])
         XCTAssertEqual(engine.waitForExit(timeout: 5.0), 0)

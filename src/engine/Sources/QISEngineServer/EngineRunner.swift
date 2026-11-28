@@ -12,6 +12,7 @@ final class EngineRunner {
         case flux3(weights: WeightsSpec, pipeline: Flux3Pipeline)
         case anima(weights: WeightsSpec, pipeline: AnimaPipeline)
         case fibo2(weights: WeightsSpec, pipeline: Fibo2Pipeline)
+        case moss(weights: WeightsSpec, pipeline: MossPipeline)
     }
 
     private struct ResidentUpscaler {
@@ -487,6 +488,25 @@ final class EngineRunner {
                         try writeFlux3PNG(decoded, to: partURL)
                     }
                 }
+
+            case .moss:
+                let pipeline = try acquireMoss(weights: req.weights)
+                try pipeline.generate(
+                    prompt: req.prompt,
+                    negativePrompt: req.negativePrompt ?? "",
+                    width: req.width,
+                    height: req.height,
+                    steps: req.steps,
+                    guidance: req.guidance,
+                    seeds: seeds,
+                    onPreview: onPreview,
+                    shouldCancel: shouldCancel,
+                    onEvent: onEvent
+                ) { index, seed, decoded, imageSeconds in
+                    try finishImage(index: index, seed: seed, seconds: imageSeconds) { partURL in
+                        try writeFlux3PNG(decoded, to: partURL)
+                    }
+                }
             }
 
             cleanupPreviewDir()
@@ -671,6 +691,27 @@ final class EngineRunner {
             pipeline = Fibo2Pipeline(paths: paths, quantizeBits: nil)
         }
         resident = .fibo2(weights: weights, pipeline: pipeline)
+        return pipeline
+    }
+
+    private func acquireMoss(weights: WeightsSpec) throws -> MossPipeline {
+        if case .moss(let existing, let pipeline) = resident, existing == weights {
+            return pipeline
+        }
+        if resident != nil {
+            resident = nil
+            Memory.clearCache()
+        }
+        let pipeline: MossPipeline
+        switch weights {
+        case .converted(let dir):
+            let model = try QISConvertedModel(directory: URL(fileURLWithPath: dir, isDirectory: true), expectedFamily: .moss)
+            pipeline = MossPipeline(converted: model)
+        case .original(let root, _, _):
+            let paths = MossModelPaths(root: URL(fileURLWithPath: root, isDirectory: true))
+            pipeline = MossPipeline(paths: paths, quantizeBits: nil)
+        }
+        resident = .moss(weights: weights, pipeline: pipeline)
         return pipeline
     }
 

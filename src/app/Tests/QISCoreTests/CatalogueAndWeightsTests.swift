@@ -47,7 +47,7 @@ final class CatalogueAndWeightsTests: XCTestCase {
         let availableIDs = Catalogue.models.filter { $0.status == .available }.map(\.id)
         XCTAssertEqual(
             Set(availableIDs),
-            ["krea-2-turbo", "qwen-image-2.1", "flux-3-image-klein", "ideogram-4", "h3-image", "anima", "fibo-2"]
+            ["krea-2-turbo", "qwen-image-2.1", "flux-3-image-klein", "ideogram-4", "h3-image", "anima", "fibo-2", "moss-image"]
         )
 
         let plannedIDs = Catalogue.models.filter { $0.status == .planned }.map(\.id)

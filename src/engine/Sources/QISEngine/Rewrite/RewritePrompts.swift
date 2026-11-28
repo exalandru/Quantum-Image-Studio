@@ -9,13 +9,14 @@ public enum RewriteTarget: String, CaseIterable, Codable, Equatable, Sendable {
     case anima = "anima"
     case ideogram4 = "ideogram4"
     case fibo2 = "fibo2"
+    case moss = "moss"
 
     public static let allNames: [String] = allCases.map(\.rawValue)
 
     /// Template filename under `Resources/rewrite/` (without `.txt`).
     public var templateName: String {
         switch self {
-        case .krea2, .flux3, .h3image:
+        case .krea2, .flux3, .h3image, .moss:
             return "general"
         case .qwen21:
             return "qwen21"
@@ -31,7 +32,7 @@ public enum RewriteTarget: String, CaseIterable, Codable, Equatable, Sendable {
     /// Whether the QDS medium/register rule applies to this target's system prompt.
     public var usesRegisterRule: Bool {
         switch self {
-        case .krea2, .flux3, .h3image:
+        case .krea2, .flux3, .h3image, .moss:
             return true
         case .qwen21, .anima, .ideogram4, .fibo2:
             return false
@@ -41,7 +42,7 @@ public enum RewriteTarget: String, CaseIterable, Codable, Equatable, Sendable {
     /// Maximum generation tokens per target (matching `tools/bench/enhance_eval.py`).
     public var maxTokens: Int {
         switch self {
-        case .krea2, .flux3, .h3image:
+        case .krea2, .flux3, .h3image, .moss:
             return 320
         case .qwen21:
             return 850
@@ -59,7 +60,7 @@ public enum RewriteTarget: String, CaseIterable, Codable, Equatable, Sendable {
         switch self {
         case .ideogram4, .fibo2:
             return 0.4
-        case .krea2, .qwen21, .flux3, .h3image, .anima:
+        case .krea2, .qwen21, .flux3, .h3image, .anima, .moss:
             return 0.6
         }
     }

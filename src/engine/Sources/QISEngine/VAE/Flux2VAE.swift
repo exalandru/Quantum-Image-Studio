@@ -714,10 +714,13 @@ public final class Flux2VAE {
     public let bnRunningMean: MLXArray  // [128], bf16
     public let bnRunningVar: MLXArray   // [128], bf16
 
-    public init(store: WeightStore) throws {
+    public init(
+        store: WeightStore,
+        decoderBlockOutChannels: [Int] = [128, 256, 512, 512]
+    ) throws {
         let lc = Self.latentChannels
         self.encoder = try Flux2Encoder(store: store)
-        self.decoder = try Flux2Decoder(store: store)
+        self.decoder = try Flux2Decoder(store: store, blockOutChannels: decoderBlockOutChannels)
         self.quantConv = try Flux2Conv2D(store: store, prefix: "quant_conv", inChannels: 2 * lc, outChannels: 2 * lc, kernelSize: 1, stride: 1, padding: 0)
         self.postQuantConv = try Flux2Conv2D(store: store, prefix: "post_quant_conv", inChannels: lc, outChannels: lc, kernelSize: 1, stride: 1, padding: 0)
         self.bnRunningMean = try store.take("bn.running_mean", shape: [4 * lc]).asType(.bfloat16)
@@ -727,10 +730,38 @@ public final class Flux2VAE {
         }
     }
 
-    public convenience init(safetensors url: URL) throws {
+    public convenience init(
+        safetensors url: URL,
+        decoderBlockOutChannels: [Int] = [128, 256, 512, 512]
+    ) throws {
         let store = try WeightStore(safetensors: url)
-        try self.init(store: store)
+        try self.init(store: store, decoderBlockOutChannels: decoderBlockOutChannels)
         try store.finish()
+    }
+
+    /// De-normalizes and unpatchifies `[B, 128, H/16, W/16]` packed latents into `[B, 32, H/8, W/8]`
+    /// VAE latents using `bnRunningMean` / `bnRunningVar` (`eps = 1e-4`), matching `Flux2VAE.unpack_packed_latents`.
+    public func unpackPackedLatents(_ packedLatents: MLXArray) -> MLXArray {
+        var x = packedLatents
+        if x.ndim == 5 {
+            x = x[0..., 0..., 0, 0..., 0...]
+        }
+        let bnMean = bnRunningMean.reshaped(1, -1, 1, 1)
+        let bnStd = sqrt(bnRunningVar.reshaped(1, -1, 1, 1) + Self.bnEps)
+        let denorm = x * bnStd + bnMean
+        let b = denorm.dim(0)
+        let c = denorm.dim(1)
+        let h = denorm.dim(2)
+        let w = denorm.dim(3)
+        return denorm
+            .reshaped(b, c / 4, 2, 2, h, w)
+            .transposed(0, 1, 4, 2, 5, 3)
+            .reshaped(b, c / 4, h * 2, w * 2)
+    }
+
+    /// Decodes `[B, 128, H/16, W/16]` packed latents (in `bfloat16`) to `[B, 3, H, W]` in `[-1, 1]`.
+    public func decodePackedLatents(_ packedLatents: MLXArray) -> MLXArray {
+        decode(unpackPackedLatents(packedLatents.asType(.bfloat16)))
     }
 
     /// Encodes `[B, 3, H, W]` (or `[B, 3, 1, H, W]`) image in `[-1, 1]` to `[B, 32, H/8, W/8]`.

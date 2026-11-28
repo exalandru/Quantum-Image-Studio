@@ -30,18 +30,18 @@ line goes to stderr (the host redirects it to `logs/engine.log`).
 | Field | Type | Required | Notes |
 |---|---|---|---|
 | `id` | string | yes | Echoed on every event of this request. |
-| `family` | `"krea2"` \| `"ideogram4"` \| `"h3image"` \| `"qwen21"` \| `"flux3"` \| `"anima"` \| `"fibo2"` | yes | |
+| `family` | `"krea2"` \| `"ideogram4"` \| `"h3image"` \| `"qwen21"` \| `"flux3"` \| `"anima"` \| `"fibo2"` \| `"moss"` | yes | |
 | `weights` | object | yes | Production: `{"converted": <dir>}` pointing to a directory with `qis-model.json` (`MODEL-FORMAT.md`). Original unquantized snapshots (`{"root": <snapshot dir>}`, H3 also `"textEncoder": <dir>`, Anima/Fibo 2.0 also optional `"companion": <dir>`) remain supported only for parity tests. Paths are absolute; the engine never downloads. |
-| `prompt` | string | yes | Ideogram 4 and Fibo 2.0: a JSON caption or plain text, as each pipeline accepts. |
-| `width`, `height` | int | yes | Validated per family (multiples, bounds; `qwen21` requires >= 32 and multiples of 32; `flux3` requires >= 16 and multiples of 16; `anima` requires 512..1536 and multiples of 16; `fibo2` requires 16..8192 and multiples of 16); invalid → `error` `code: "invalid"`. |
+| `prompt` | string | yes | Ideogram 4 and Fibo 2.0: a JSON caption or plain text, as each pipeline accepts. MOSS-Image accepts natural language, tag sequences, and JSON layouts (English & Chinese text). |
+| `width`, `height` | int | yes | Validated per family (multiples, bounds; `qwen21` requires >= 32 and multiples of 32; `flux3` requires >= 16 and multiples of 16; `anima` requires 512..1536 and multiples of 16; `fibo2` and `moss` require 16..8192 and multiples of 16); invalid → `error` `code: "invalid"`. |
 | `images` | array of `{"seed": uint64, "out": string}` | yes | 1..16 entries. Seeds are always concrete (the app draws them). `out` is an absolute `.png` path, written atomically (`<out>.part` then rename). The prompt is encoded **once** for all entries. |
-| `steps` | int | no | Krea 2 (default 8), Qwen-Image 2.1 (default 40), FLUX 3 Image Klein (default 16), Anima (default 30 for `aesthetic`, 10 for `turbo`), or Fibo 2.0 (default 50 for `dev`, 4 for `turbo`). |
+| `steps` | int | no | Krea 2 (default 8), Qwen-Image 2.1 (default 40), FLUX 3 Image Klein (default 16), Anima (default 30 for `aesthetic`, 10 for `turbo`), Fibo 2.0 (default 50 for `dev`, 4 for `turbo`), or MOSS-Image (default 50; validated in `1...218` on its trained 1000-step snapped schedule). |
 | `sampler` | `"er_sde"` \| `"euler"` | no | Krea 2 only (default `er_sde`). |
 | `preset` | string | no | Ideogram 4 only (`V4_TURBO_12`, `V4_DEFAULT_20`, `V4_QUALITY_48`; default `V4_DEFAULT_20`). |
 | `variant` | `"aesthetic"` \| `"turbo"` (Anima), `"dev"` \| `"turbo"` (Fibo 2.0) | Anima & Fibo 2.0 (required) | Required for `anima` (`aesthetic` \| `turbo`) and `fibo2` (`dev` \| `turbo`), rejected for other families. Selects which transformer (`transformer_aesthetic`/`transformer_dev`/`transformer_turbo`) and default steps/guidance. |
 | `minArea` | int | no | H3-Image only (default as the pipeline). |
-| `negativePrompt` | string | no | Qwen-Image 2.1, Anima, and Fibo 2.0 only (rejected for other families). For `fibo2` `dev`, defaults to Bria's T2I/edit negative caption when omitted; ignored for `fibo2` `turbo`. |
-| `guidance` | float | no | Qwen-Image 2.1, Anima, and Fibo 2.0 only (rejected for other families; finite float >= 0; defaults: `1.0` for `qwen21`, `anima` `turbo`, and `fibo2` `turbo`; `4.5` for `anima` `aesthetic`; `5.0` for `fibo2` `dev`). |
+| `negativePrompt` | string | no | Qwen-Image 2.1, Anima, Fibo 2.0, and MOSS-Image only (rejected for other families). For `fibo2` `dev`, defaults to Bria's T2I/edit negative caption when omitted; ignored for `fibo2` `turbo`. For `moss`, defaults to `""` (empty negative prompt with chat template; negative CFG branch skips transformer layer 22). |
+| `guidance` | float | no | Qwen-Image 2.1, Anima, Fibo 2.0, and MOSS-Image only (rejected for other families; finite float >= 0; defaults: `1.0` for `qwen21`, `anima` `turbo`, and `fibo2` `turbo`; `3.0` for `moss`; `4.5` for `anima` `aesthetic`; `5.0` for `fibo2` `dev`). |
 | `init` | `{"image": string, "strength": float}` | no | Image-to-image initialization, supported for `krea2` and `anima` only (refused with `code: "invalid"` for `qwen21`, `flux3`, `ideogram4`, `h3image`, `fibo2`, and refused if combined with `references`). `image` is an absolute path to an existing PNG (resized with Lanczos-3 to `width × height` if dimensions differ and VAE-encoded once across batched seeds). `strength` is in `[0, 1]` and follows mflux `--image-strength` retention semantics: `0` starts from pure noise (all `steps` run); `strength > 0` starts at schedule index `start = max(1, floor(steps * strength))` with `(1 - sigma[start]) * clean + sigma[start] * noise`, running `actualSteps = steps - start` denoising steps (higher strength retains more of the input image; e.g. Krea 2 `steps: 8, strength: 0.4` → `start = 3`, 5 steps; Anima Turbo `steps: 10, strength: 0.4` → `start = 4`, 6 steps). `step` and `preview` events report `1..actualSteps` out of `actualSteps`. |
 | `references` | array of string | no | Reference-image editing, supported for `qwen21` (1..10 PNGs), `flux3` (1..10 PNGs), and `fibo2` (1..5 PNGs) only (refused with `code: "invalid"` for `krea2`, `anima`, `ideogram4`, `h3image`, if empty or exceeding the per-family limit, if any path is missing/non-absolute, or if combined with `init`). Combinable with batched `images` (seeds) and `preview: true`. Reference images are preprocessed and encoded once across all seeds in the batch. |
 | `preview` | bool | no | Optional (default `false`). When `true`, after each denoising step the engine projects the predicted clean latent to latent-resolution RGB via a per-family linear map (no VAE decode), writes a small JPEG to a request-scoped temporary directory, and emits a `preview` event. The temporary directory is removed before the terminal event (`done` \| `cancelled` \| `error`). |
@@ -51,7 +51,7 @@ line goes to stderr (the host redirects it to `logs/engine.log`).
 | Field | Type | Required | Notes |
 |---|---|---|---|
 | `id` | string | yes | Echoed on every event of this request. |
-| `family` | `"krea2"` \| `"ideogram4"` \| `"h3image"` \| `"qwen21"` \| `"flux3"` \| `"anima"` | yes | |
+| `family` | `"krea2"` \| `"ideogram4"` \| `"h3image"` \| `"qwen21"` \| `"flux3"` \| `"anima"` \| `"fibo2"` \| `"moss"` | yes | |
 | `variant` | `"aesthetic"` \| `"turbo"` | Anima only (required) | Anima only (required for `anima`, rejected for other families). Both DiTs are converted into the single output directory when present in `weights.root`. |
 | `weights` | object | yes | Official source snapshot: `{"root": <snapshot dir>}` (H3 also optional `"textEncoder": <dir>`, Anima also optional `"companion": <dir>`). |
 | `bits` | `8` \| `6` \| `4` | yes | Target MLX affine bit width (group size 64). `anima` allows **8 and 6 only** (4 is refused with `code: "invalid"`). |
@@ -74,7 +74,7 @@ line goes to stderr (the host redirects it to `logs/engine.log`).
 |---|---|---|---|
 | `id` | string | yes | Echoed on every event of this request. |
 | `weights` | string | yes | Absolute directory path containing the local MLX LLM weights (`config.json`, `tokenizer.json`, `*.safetensors`, e.g. `gemma-4-e4b-it-4bit`). |
-| `target` | `"krea2"` \| `"qwen21"` \| `"flux3"` \| `"h3image"` \| `"anima"` \| `"ideogram4"` \| `"fibo2"` | yes | Selects the canonical system prompt under `Resources/rewrite/` (`general.txt` + QDS register rule for `krea2`/`flux3`/`h3image`, `qwen21.txt`, `anima.txt`, `ideogram4.txt`, `fibo2.txt`) and output guarantees. |
+| `target` | `"krea2"` \| `"qwen21"` \| `"flux3"` \| `"h3image"` \| `"anima"` \| `"ideogram4"` \| `"fibo2"` \| `"moss"` | yes | Selects the canonical system prompt under `Resources/rewrite/` (`general.txt` + QDS register rule for `krea2`/`flux3`/`h3image`/`moss`, `qwen21.txt`, `anima.txt`, `ideogram4.txt`, `fibo2.txt`) and output guarantees. |
 | `prompt` | string | yes | Non-empty user prompt to expand. |
 
 Guarantees enforced in Swift before returning `done` (each failure triggers at most one deterministic retry carrying the exact validation errors back to the model, then returns `error`):
@@ -131,6 +131,8 @@ What stays resident between requests of the same family (emits no `loading` on t
 | `qwen21` | `transformer` + `vae` |
 | `flux3` | `transformer` + `vae` |
 | `anima` | active variant's `transformer` + `vae` (switching `variant` swaps the DiT while keeping `vae` resident) |
+| `fibo2` | active variant's `transformer` + `vae` |
+| `moss` | `transformer` + `vae` (small-decoder FLUX.2 VAE) |
 | `h3image` | `vae` only (`transformer` is released after each request so it never coexists with the conditioner on the next request) |
 
 ### Upscaler Second Resident Slot & Memory Budget

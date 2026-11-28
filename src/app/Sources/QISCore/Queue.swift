@@ -796,6 +796,17 @@ public final class GenerationQueue: @unchecked Sendable {
                 references: resolvedReferences,
                 preview: true
             )
+        case .moss:
+            genParams = GenerationParameters(
+                requestID: runningJob.id,
+                prompt: effectivePrompt,
+                negativePrompt: runningJob.negativePrompt,
+                guidance: runningJob.params.guidance,
+                width: runningJob.width,
+                height: runningJob.height,
+                steps: runningJob.steps,
+                preview: true
+            )
         default:
             genParams = GenerationParameters(
                 requestID: runningJob.id,

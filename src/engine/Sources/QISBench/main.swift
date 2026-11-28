@@ -20,6 +20,9 @@ private let defaultFlux3SnapshotPath =
 private let defaultAnimaSnapshotPath =
     "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--circlestone-labs--Anima/snapshots/6e0b2da2112573380abfb6a1435a60a994b254f2"
 
+private let defaultMossSnapshotPath =
+    "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--OpenMOSS-Team--MOSS-Image-SFT/snapshots/f972bd4b4b9e3852133cc5da954d87bc32cd8fb9"
+
 private let defaultEsrganPhotoDir =
     "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--mlx-community--Real-ESRGAN-x4plus/snapshots/16c284e716eeec6a5634154c813b9148d35e8ea8"
 
@@ -33,13 +36,14 @@ private func printUsage() {
     print(
         """
         Usage:
-          qis-bench convert <krea2|ideogram4|h3image|qwen21|flux3|anima> --bits 8|6|4 --out /path/dir [--snapshot /path] [--text-encoder /path] [--companion /path]
+          qis-bench convert <krea2|ideogram4|h3image|qwen21|flux3|anima|fibo2|moss> --bits 8|6|4 --out /path/dir [--snapshot /path] [--text-encoder /path] [--companion /path]
           qis-bench krea2 --prompt "..." --width 1024 --height 1024 --steps 8 --seed 42 --scheduler er_sde --out /path/x.png [--init-image /path/in.png [--strength 0.4]] [--converted /path | --original --snapshot /path] [--save-latent /path.safetensors]
           qis-bench ideogram4 --prompt-file caption.json --width 1024 --height 1024 --preset V4_DEFAULT_20 --seed 42 --out /path/x.png [--converted /path | --original --snapshot /path] [--save-latent /path.safetensors]
           qis-bench h3image --prompt "..." --width 2048 --height 2048 --seed 42 --min-area 1024 --out /path/x.png [--converted /path | --original --snapshot /path --text-encoder /path] [--save-latent /path.safetensors]
           qis-bench qwen21 --prompt "..." [--negative-prompt "..."] --width 1024 --height 1024 --steps 40 --guidance 1.0 --seed 42 --out /path/x.png [--reference /path/ref.png ...] [--converted /path | --original --snapshot /path] [--save-latent /path.safetensors]
           qis-bench flux3 --prompt "..." --width 1024 --height 1024 --steps 16 --seed 42 --out /path/x.png [--reference /path/ref.png ...] [--converted /path | --original --snapshot /path] [--save-latent /path.safetensors]
           qis-bench anima --variant aesthetic|turbo --prompt "..." [--negative-prompt "..."] --width 1024 --height 1024 [--steps N] [--guidance G] --seed 42 --out /path/x.png [--init-image /path/in.png [--strength 0.4]] [--converted /path | --original --snapshot /path [--companion /path]] [--save-latent /path.safetensors]
+          qis-bench moss --prompt "..." [--negative-prompt "..."] --width 1024 --height 1024 [--steps 50] [--guidance 3.0] --seed 42 --out /path/x.png [--converted /path | --original --snapshot /path]
           qis-bench upscale --model photo|illustration --input /path/in.png --scale 2|4 --out /path/out.png [--weights /path/dir]
         """
     )
@@ -112,6 +116,7 @@ private func runConvert(_ args: [String]) throws {
         case .flux3: return ProcessInfo.processInfo.environment["QIS_FLUX3_SNAPSHOT"] ?? defaultFlux3SnapshotPath
         case .anima: return ProcessInfo.processInfo.environment["QIS_ANIMA_SNAPSHOT"] ?? defaultAnimaSnapshotPath
         case .fibo2: return ProcessInfo.processInfo.environment["QIS_FIBO2_DEV_SNAPSHOT"] ?? "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--briaai--Fibo-2.0-dev/snapshots/b01e5a34a0a9540c65f585c2c281535deabac16d"
+        case .moss: return ProcessInfo.processInfo.environment["QIS_MOSS_SNAPSHOT"] ?? defaultMossSnapshotPath
         }
     }()
 
@@ -941,6 +946,94 @@ private func runUpscale(_ args: [String]) throws {
     print("  out:        \(outPath)")
 }
 
+private func runMoss(_ args: [String]) throws {
+    var prompt: String?
+    var negativePrompt = ""
+    var width = 1024
+    var height = 1024
+    var steps = MossConstants.defaultSteps
+    var guidance: Float = MossConstants.defaultGuidance
+    var seed: UInt64 = 42
+    var outPath: String?
+    var convertedPath: String?
+    var snapshotPath = ProcessInfo.processInfo.environment["QIS_MOSS_SNAPSHOT"] ?? defaultMossSnapshotPath
+    var originalMode = false
+    var quantizeBits: Int? = 8
+
+    var i = 1
+    while i < args.count {
+        let flag = args[i]
+        if flag == "--original" {
+            originalMode = true
+            quantizeBits = nil
+            i += 1
+            continue
+        }
+        guard i + 1 < args.count else {
+            fputs("Missing value for \(flag)\n", stderr)
+            exit(2)
+        }
+        let val = args[i + 1]
+        switch flag {
+        case "--prompt": prompt = val
+        case "--negative-prompt": negativePrompt = val
+        case "--width": width = Int(val) ?? width
+        case "--height": height = Int(val) ?? height
+        case "--steps": steps = Int(val) ?? steps
+        case "--guidance": guidance = Float(val) ?? guidance
+        case "--seed": seed = UInt64(val) ?? seed
+        case "--out": outPath = val
+        case "--converted": convertedPath = val
+        case "--snapshot": snapshotPath = val
+        case "--bits": quantizeBits = Int(val)
+        default:
+            fputs("Unknown option: \(flag)\n", stderr)
+            exit(2)
+        }
+        i += 2
+    }
+
+    guard let prompt, let outPath else {
+        fputs("Both --prompt and --out are required.\n", stderr)
+        exit(2)
+    }
+
+    let pipeline: MossPipeline
+    if let convertedPath {
+        let model = try QISConvertedModel(
+            directory: URL(fileURLWithPath: convertedPath, isDirectory: true),
+            expectedFamily: .moss
+        )
+        pipeline = MossPipeline(converted: model)
+    } else {
+        let paths = MossModelPaths(root: URL(fileURLWithPath: snapshotPath, isDirectory: true))
+        pipeline = MossPipeline(paths: paths, quantizeBits: originalMode ? nil : quantizeBits)
+    }
+
+    let metrics = try pipeline.generate(
+        prompt: prompt,
+        negativePrompt: negativePrompt,
+        width: width,
+        height: height,
+        steps: steps,
+        guidance: guidance,
+        seeds: [seed]
+    ) { _, _, decoded, _ in
+        try writeFlux3PNG(decoded, to: URL(fileURLWithPath: outPath))
+    }
+
+    let avgStep = metrics.stepSeconds.isEmpty ? 0 : metrics.stepSeconds.reduce(0, +) / Double(metrics.stepSeconds.count)
+    let peakGB = Double(metrics.peakMemoryBytes) / 1e9
+    print("qis-bench moss (\(width)x\(height), steps=\(steps), guidance=\(guidance), seed=\(seed))")
+    print(String(format: "  load:       %.3f s", metrics.loadSeconds))
+    print(String(format: "  encode:     %.3f s", metrics.encodeSeconds))
+    print(String(format: "  per-step:   %.3f s (total %.3f s)", avgStep, metrics.stepSeconds.reduce(0, +)))
+    print(String(format: "  decode:     %.3f s", metrics.decodeSeconds))
+    print(String(format: "  total:      %.3f s", metrics.totalSeconds))
+    print(String(format: "  peakMemory: %.2f GB (%lld bytes)", peakGB, Int64(metrics.peakMemoryBytes)))
+    print("  out:        \(outPath)")
+}
+
 private func run() throws {
     let args = Array(CommandLine.arguments.dropFirst())
     guard let command = args.first else {
@@ -955,6 +1048,7 @@ private func run() throws {
     case "qwen21": try runQwen21(args)
     case "flux3": try runFlux3(args)
     case "anima": try runAnima(args)
+    case "moss": try runMoss(args)
     case "upscale": try runUpscale(args)
     default:
         printUsage()

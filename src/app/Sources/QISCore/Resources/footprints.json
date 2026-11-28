@@ -129,6 +129,28 @@
         }
       }
     },
+    "moss-image": {
+      "defaultHeight": 1024,
+      "defaultWidth": 1024,
+      "family": "moss",
+      "precisions": {
+        "4": {
+          "convertedBytes": 9056890584,
+          "measured": false,
+          "peakMemoryGB": 10.96
+        },
+        "6": {
+          "convertedBytes": 12056997592,
+          "measured": false,
+          "peakMemoryGB": 12.69
+        },
+        "8": {
+          "convertedBytes": 15057104600,
+          "measured": false,
+          "peakMemoryGB": 14.42
+        }
+      }
+    },
     "qwen-image-2.1": {
       "defaultHeight": 1024,
       "defaultWidth": 1024,

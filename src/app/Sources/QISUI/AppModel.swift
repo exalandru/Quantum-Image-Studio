@@ -703,6 +703,10 @@ public final class AppModel {
             parts.append("Dev 50 / Turbo 4 steps")
             parts.append("edits with reference images")
             parts.append("structured VGL captions")
+        case .moss:
+            parts.append("\(model.capabilities.defaultSteps) steps")
+            parts.append("renders English and Chinese text")
+            parts.append("negative prompt + guidance")
         default:
             if model.capabilities.defaultSteps > 1 {
                 parts.append("\(model.capabilities.defaultSteps) steps")

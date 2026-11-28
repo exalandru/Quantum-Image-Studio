@@ -31,6 +31,7 @@ FAMILY_TO_MODEL_ID = {
     "flux3": "flux-3-image-klein",
     "anima": "anima",
     "fibo2": "fibo-2",
+    "moss": "moss-image",
 }
 
 DEFAULT_RES = {
@@ -41,6 +42,7 @@ DEFAULT_RES = {
     "flux3": 1024,
     "anima": 1024,
     "fibo2": 1024,
+    "moss": 1024,
 }
 
 ALLOWED_BITS = {
@@ -51,6 +53,7 @@ ALLOWED_BITS = {
     "flux3": (8, 6, 4),
     "anima": (8, 6),  # Anima never allows 4 bits
     "fibo2": (8, 6, 4),
+    "moss": (8, 6, 4),
 }
 
 # Measured in Brief S9 (s9-convert-q8.log & s9-report.md):
@@ -184,6 +187,32 @@ def estimate_fibo2(bits: int, md_row: dict[str, float]) -> tuple[int, float]:
     return total_bytes, est_peak_gb
 
 
+def estimate_moss(bits: int, md_row: dict[str, float]) -> tuple[int, float]:
+    # Exact tensor counts from OpenMOSS-Team/MOSS-Image-SFT safetensors headers:
+    #   transformer (4.9B, 42 layers, rope.bands omitted):
+    #     5,081,923,584 quantized elements + 770,048 unquantized bytes (norms/biases)
+    #   text_encoder (Qwen3.5-9B hybrid, visual.* omitted):
+    #     6,918,504,448 quantized elements + 2,036,360,192 unquantized bytes
+    #     (embed_tokens.weight + DeltaNet A_log/dt_bias/conv1d/norm + RMSNorms)
+    #   vae (FLUX.2 VAE small decoder): 249,521,372 bytes + 19,998,204 bytes tokenizer
+    tr_elems = 5_081_923_584
+    tr_unquant_bytes = 770_048
+    te_elems = 6_918_504_448
+    te_unquant_bytes = 2_036_360_192
+    vae_and_tok_bytes = 249_521_372 + 19_998_204
+
+    bpe = (bits + 0.5) / 8.0
+    tr_bytes = int(round(tr_elems * bpe)) + tr_unquant_bytes
+    te_bytes = int(round(te_elems * bpe)) + te_unquant_bytes
+    total_bytes = tr_bytes + te_bytes + vae_and_tok_bytes
+
+    # Text encoder is released before denoising, so peak active weights = max(text_encoder, transformer + vae).
+    overhead_gb = md_row["footprint_after_gb"] - md_row["mlx_peak_after_gb"]
+    active_weights_gb = max(te_bytes, tr_bytes + vae_and_tok_bytes) / 1e9
+    est_peak_gb = round(active_weights_gb + overhead_gb, 2)
+    return total_bytes, est_peak_gb
+
+
 def main() -> None:
     q1 = json.loads(Q1_RESULTS.read_text())
     convs = q1.get("conversions", {})
@@ -238,6 +267,8 @@ def main() -> None:
                     est_bytes, est_peak = estimate_h3image(bits, q4_bytes, q4_peak)
                 elif family == "fibo2":
                     est_bytes, est_peak = estimate_fibo2(bits, md[("qwen21", res)])
+                elif family == "moss":
+                    est_bytes, est_peak = estimate_moss(bits, md[("qwen21", res)])
                 else:
                     raise RuntimeError(f"Unexpected missing entry: {family} q{bits}")
 

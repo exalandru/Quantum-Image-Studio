@@ -355,4 +355,89 @@ final class RealEngineIntegrationTests: XCTestCase {
         print(String(format: "[RealEngineF1-Fibo2Turbo] convert=%.2fs generate=%.2fs bytes=%d", convSec, genSec, imgData.count))
         await queue.shutdown()
     }
+
+    /// Brief M1 real-engine smoke test: converts MOSS-Image (4-bit) into a temporary directory under
+    /// `$QUANTUM_DEV_DATA/QIS/converted/moss/smoke-models`, runs one 512x512 generation through the
+    /// real `qis-engine` in the real `GenerationQueue`, and deletes the temporary converted weights.
+    func testRealMossSmokeThroughQueue() async throws {
+        let engineURL = Self.builtEngineURL()
+        guard FileManager.default.isExecutableFile(atPath: engineURL.path) else {
+            throw XCTSkip("Built qis-engine not found at \(engineURL.path); build src/engine release first")
+        }
+
+        let sourceCache = "$QUANTUM_DEV_DATA/AI Models/Diffusion"
+        let moss = try XCTUnwrap(Catalogue.model(id: "moss-image"))
+
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("qis-real-m1-\(UUID().uuidString)", isDirectory: true)
+        let tempModelsDir = URL(fileURLWithPath: "$QUANTUM_DEV_DATA/QIS/converted/moss/smoke-models", isDirectory: true)
+        let mossConvParent = tempModelsDir.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        try? FileManager.default.removeItem(at: tempModelsDir)
+        try FileManager.default.createDirectory(at: tempModelsDir, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: tempRoot)
+            try? FileManager.default.removeItem(at: mossConvParent)
+        }
+
+        let settings = Settings(
+            modelsDirectory: tempModelsDir.path,
+            sourceCacheDirectory: sourceCache
+        )
+        guard let cached = WeightsResolver.resolveSourceCache(model: moss, settings: settings),
+              cached.isComplete
+        else {
+            throw XCTSkip("MOSS-Image-SFT source snapshot not present in \(sourceCache); skipping smoke test")
+        }
+
+        let paths = Paths(root: tempRoot.appendingPathComponent("data", isDirectory: true))
+        try paths.ensureDirectories()
+        try settings.save(to: paths.settingsURL)
+
+        let host = EngineHost(config: EngineHost.Config(
+            executable: engineURL,
+            logURL: paths.engineLogURL,
+            environment: ["MLX_CONV_WINOGRAD": "0"],
+            readyTimeoutSeconds: 30
+        ))
+
+        let installer = ModelInstaller(engine: host)
+        let tConv = CFAbsoluteTimeGetCurrent()
+        let installed = try await installer.install(model: moss, bits: 4, settings: settings)
+        let convSec = CFAbsoluteTimeGetCurrent() - tConv
+        XCTAssertEqual(installed.modelID, "moss-image")
+        XCTAssertEqual(installed.bits, 4)
+
+        let store = try Store(paths: paths)
+        let queue = GenerationQueue(store: store, engine: host, paths: paths)
+        try queue.start()
+
+        let proj = try store.createProject(title: "Real M1 MOSS-Image Smoke")
+        let tGen = CFAbsoluteTimeGetCurrent()
+        let gen = try store.appendGeneration(
+            projectID: proj.id,
+            prompt: "A cozy Kyoto tea shop at dusk with a wooden sign reading \"MOSS TEA\" beside Chinese calligraphy \"青苔茶室\".",
+            modelID: "moss-image",
+            n: 1,
+            width: 512,
+            height: 512,
+            steps: 6,
+            params: GenerationParams(guidance: 3.0, enhance: false),
+            seeds: [42],
+            createdAt: 10
+        )
+        try queue.enqueue(gen)
+        await queue.waitUntilIdle()
+        let genSec = CFAbsoluteTimeGetCurrent() - tGen
+
+        let done = try XCTUnwrap(store.getGeneration(id: gen.id))
+        XCTAssertEqual(done.status, .completed, "MOSS-Image smoke failed: \(done.error ?? "none")")
+        XCTAssertEqual(done.images.count, 1)
+        let imgURL = paths.imageURL(done.images[0].filename)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: imgURL.path))
+        let imgData = try Data(contentsOf: imgURL)
+        XCTAssertGreaterThan(imgData.count, 1024)
+        print(String(format: "[RealEngineM1-Moss] convert=%.2fs generate=%.2fs bytes=%d", convSec, genSec, imgData.count))
+        await queue.shutdown()
+    }
 }

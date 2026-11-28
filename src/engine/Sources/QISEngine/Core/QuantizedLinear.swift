@@ -49,11 +49,10 @@ public final class QuantizedLinear {
     public func callAsFunction(_ x: MLXArray) -> MLXArray {
         switch storage {
         case .dense(let weight, let bias):
-            let out = matmul(x, weight.transposed())
             if let bias {
-                return out + bias
+                return addMM(bias, x, weight.transposed())
             }
-            return out
+            return matmul(x, weight.transposed())
         case .quantized(let wq, let scales, let qBiases, let linearBias, let groupSize, let bits):
             let xIn = x.dtype == scales.dtype ? x : x.asType(scales.dtype)
             let out = quantizedMM(

@@ -8,6 +8,7 @@ public enum ModelFamily: String, Codable, Equatable, Sendable, CaseIterable {
     case flux3
     case anima
     case fibo2
+    case moss
     case realesrgan
     case qwen
     case sd35
@@ -855,6 +856,56 @@ public enum Catalogue {
             ),
             qdsModelIDs: ["fibo-2", "fibo2", "fibo-2-dev", "fibo-2-turbo", "fibo2-edit-turbo"]
         ),
+        ModelEntry(
+            id: "moss-image",
+            label: "MOSS-Image",
+            family: .moss,
+            status: .available,
+            hfRepoID: "OpenMOSS-Team/MOSS-Image-SFT",
+            snapshotRevision: "f972bd4b4b9e3852133cc5da954d87bc32cd8fb9",
+            requiredFiles: [
+                "transformer/config.json",
+                "transformer/diffusion_pytorch_model.safetensors.index.json",
+                "transformer/diffusion_pytorch_model-00001-of-00003.safetensors",
+                "transformer/diffusion_pytorch_model-00002-of-00003.safetensors",
+                "transformer/diffusion_pytorch_model-00003-of-00003.safetensors",
+                "text_encoder/config.json",
+                "text_encoder/model.safetensors.index.json",
+                "text_encoder/model-00001-of-00004.safetensors",
+                "text_encoder/model-00002-of-00004.safetensors",
+                "text_encoder/model-00003-of-00004.safetensors",
+                "text_encoder/model-00004-of-00004.safetensors",
+                "vae/config.json",
+                "vae/diffusion_pytorch_model.safetensors",
+                "tokenizer/tokenizer.json",
+                "tokenizer/tokenizer_config.json",
+                "tokenizer/chat_template.jinja",
+            ],
+            allowedPrecisions: [8, 6, 4],
+            downloadSizeBytes: 27_220_000_000,
+            licenceName: "Apache-2.0",
+            licenceURL: "https://www.apache.org/licenses/LICENSE-2.0",
+            capabilities: ModelCapabilities(
+                supportsNegativePrompt: true,
+                supportsGuidance: true,
+                supportsImageToImage: false,
+                maxReferenceImages: 0,
+                defaultGuidance: 3.0,
+                guidanceMin: 0.0,
+                guidanceMax: 10.0,
+                stepsMin: 1,
+                stepsMax: 218,
+                defaultSteps: 50,
+                sizeRules: SizeRules(
+                    minDimension: 16,
+                    maxDimension: 8192,
+                    multiple: 16,
+                    defaultWidth: 1024,
+                    defaultHeight: 1024
+                )
+            ),
+            qdsModelIDs: ["moss-image", "moss", "moss-image-sft"]
+        ),
 
         // ── Retired (history only) ───────────────────────────────────────
         ModelEntry(
@@ -1240,6 +1291,37 @@ public enum Catalogue {
                 guidanceOut = g
             } else {
                 guidanceOut = defaultGuidanceForVariant
+            }
+            if hasNegative {
+                negativeOut = trimmedNegative
+            }
+
+        case .moss:
+            if parameters.sampler != nil {
+                throw CatalogueRequestError.unsupportedParameter(parameter: "sampler", family: .moss)
+            }
+            if parameters.preset != nil {
+                throw CatalogueRequestError.unsupportedParameter(parameter: "preset", family: .moss)
+            }
+            if parameters.minArea != nil {
+                throw CatalogueRequestError.unsupportedParameter(parameter: "minArea", family: .moss)
+            }
+            if parameters.variant != nil {
+                throw CatalogueRequestError.unsupportedParameter(parameter: "variant", family: .moss)
+            }
+            let steps = parameters.steps ?? model.capabilities.defaultSteps
+            if let minS = model.capabilities.stepsMin, let maxS = model.capabilities.stepsMax,
+               steps < minS || steps > maxS {
+                throw CatalogueRequestError.invalidSteps(steps, min: minS, max: maxS)
+            }
+            stepsOut = steps
+            if let g = parameters.guidance {
+                guard g.isFinite && g >= 0 else {
+                    throw CatalogueRequestError.invalidGuidance(g)
+                }
+                guidanceOut = g
+            } else {
+                guidanceOut = model.capabilities.defaultGuidance ?? 3.0
             }
             if hasNegative {
                 negativeOut = trimmedNegative
