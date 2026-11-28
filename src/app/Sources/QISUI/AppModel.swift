@@ -79,6 +79,7 @@ public final class AppModel {
     public let queue: GenerationQueue
     public let downloader: WeightsDownloader
     public let installer: ModelInstaller
+    public let rewriterInstaller: RewriterInstaller
 
     // Persisted settings
     public var settings: QISCore.Settings
@@ -112,6 +113,8 @@ public final class AppModel {
     public var loadedModelID: String?
     var weightsByModelID: [String: ResolvedWeights] = [:]
     public var upscalerInstalledByID: [String: Bool] = [:]
+    public var rewriterInstalled: Bool = false
+    public var rewriterInstalledBytes: Int64 = 0
     var freeDiskGB: Int = 0
 
     // Download & install state
@@ -121,6 +124,18 @@ public final class AppModel {
     public var installError: String?
     private var installTask: Task<Void, Never>?
     var modelPendingRemove: (model: ModelEntry, bits: Int, bytes: Int64)?
+
+    // Rewriter component install & removal state
+    public enum RewriterPendingAction: Equatable {
+        case enableEnhance
+        case submitIdeogramGenerate
+    }
+    public var showRewriterInstallSheet: Bool = false
+    public var rewriterInstallProgress: RewriterInstallProgress?
+    public var rewriterInstallError: String?
+    private var rewriterInstallTask: Task<Void, Never>?
+    private var rewriterPendingAction: RewriterPendingAction?
+    var confirmRemoveRewriterAlert: Bool = false
 
     // Composer state
     public var prompt: String = "" {
@@ -139,6 +154,7 @@ public final class AppModel {
     /// Reference images attached in the composer Context row (stored as filenames in `paths.imagesDir`).
     public var composerReferenceFilenames: [String] = []
     public var forceHoverTileFilename: String? = nil
+    public var forceExpandEnhancedPromptGroupID: String? = nil
     var promptError: Bool = false
     var generateErrorLabel: String?
     public var selectedModelID: String = "krea-2-turbo"
@@ -158,6 +174,9 @@ public final class AppModel {
     public var seedRandom: Bool = true
     public var seedText: String = ""
     public var imageCount: Int = 1
+    public var composerEnhance: Bool = false {
+        didSet { persistComposerSettings() }
+    }
     private var suppressComposerPersistence: Bool = true
 
     // Popovers & overlays
@@ -208,6 +227,7 @@ public final class AppModel {
         self.queue = GenerationQueue(store: store, engine: engine, paths: paths)
         self.downloader = WeightsDownloader()
         self.installer = ModelInstaller(engine: engine, downloader: downloader)
+        self.rewriterInstaller = RewriterInstaller(downloader: WeightsDownloader())
         self.queuePaused = queue.isPaused
 
         let settingsURL = paths.settingsURL
@@ -272,6 +292,7 @@ public final class AppModel {
            ["aesthetic", "turbo"].contains(savedVariant) {
             self.animaVariant = savedVariant
         }
+        self.composerEnhance = loadedSettings.composerEnhance
         self.suppressComposerPersistence = false
 
         syncComposerDefaults(for: selectedModelID)
@@ -323,6 +344,8 @@ public final class AppModel {
     public func shutdownOnQuit() {
         installTask?.cancel()
         installer.cancel()
+        rewriterInstallTask?.cancel()
+        rewriterInstaller.cancel()
         downloader.cancel()
         engine.stop(reason: .requested)
     }
@@ -359,6 +382,8 @@ public final class AppModel {
             upMap[upscaler.id] = Upscalers.isInstalled(upscaler, in: settings.modelsDirectoryURL)
         }
         upscalerInstalledByID = upMap
+        rewriterInstalled = Rewriter.isInstalled(in: settings.modelsDirectoryURL)
+        rewriterInstalledBytes = rewriterInstalled ? Rewriter.installedSizeBytes(in: settings.modelsDirectoryURL) : 0
         freeDiskGB = Int(SystemHardware.freeDiskBytes(at: settings.modelsDirectoryURL) / 1_000_000_000)
     }
 
@@ -696,7 +721,39 @@ public final class AppModel {
         settings.composerOrientation = orientation.rawValue
         settings.composerResolutionMP = resolutionMP
         settings.composerAnimaVariant = animaVariant
+        settings.composerEnhance = composerEnhance
         try? settings.save(to: paths.settingsURL)
+    }
+
+    public var isEnhanceLockedForSelectedModel: Bool {
+        selectedModel.family == .ideogram4
+    }
+
+    public var isEnhanceEffectiveOn: Bool {
+        isEnhanceLockedForSelectedModel || composerEnhance
+    }
+
+    public var enhanceToggleTooltip: String {
+        if isEnhanceLockedForSelectedModel {
+            return "Ideogram 4 needs a structured caption — Enhance writes it"
+        }
+        return "Enhance the prompt with the local rewriter before generating"
+    }
+
+    public func toggleEnhance() {
+        if isEnhanceLockedForSelectedModel {
+            return
+        }
+        if composerEnhance {
+            composerEnhance = false
+        } else {
+            refreshWeightsAndDisk()
+            if !rewriterInstalled {
+                openRewriterInstallSheet(pendingAction: .enableEnhance)
+            } else {
+                composerEnhance = true
+            }
+        }
     }
 
     public func setAnimaVariant(_ variant: String) {
@@ -1051,6 +1108,18 @@ public final class AppModel {
         promptError = false
         generateErrorLabel = nil
 
+        // If Enhance is needed (explicitly on, or required for non-JSON Ideogram 4 prompt),
+        // prompt to install the rewriter component first if it is not yet on disk.
+        let ideogramNeedsRewrite = model.family == .ideogram4 && !IdeogramCaptionHelper.isValidCaptionJSON(trimmed)
+        let wantsEnhance = ideogramNeedsRewrite || (model.family != .ideogram4 && composerEnhance)
+        if wantsEnhance {
+            refreshWeightsAndDisk()
+            if !rewriterInstalled {
+                openRewriterInstallSheet(pendingAction: ideogramNeedsRewrite ? .submitIdeogramGenerate : .enableEnhance)
+                return
+            }
+        }
+
         let projectID: String
         if let sel = selectedProjectID {
             projectID = sel
@@ -1070,6 +1139,7 @@ public final class AppModel {
         var params = GenerationParams()
         params.aspect = aspect
         params.orientation = orientation.rawValue
+        params.enhance = isEnhanceEffectiveOn
         switch model.family {
         case .krea2:
             params.sampler = sampler
@@ -1298,6 +1368,11 @@ public final class AppModel {
         if let g = generation.params.guidance { guidance = g }
         if resolvedModel.capabilities.supportsNegativePrompt {
             negativePrompt = generation.negativePrompt ?? ""
+        }
+        if resolvedModel.family != .ideogram4 {
+            let restoredEnhance = generation.params.enhance
+                ?? (generation.rewrittenPrompt != nil || generation.rewriteError != nil)
+            composerEnhance = restoredEnhance
         }
         if generation.steps > 0 { steps = generation.steps }
         imageCount = max(1, min(16, generation.n))
@@ -1666,6 +1741,99 @@ public final class AppModel {
     public func cancelInstall() {
         installer.cancel()
         installTask?.cancel()
+    }
+
+    // MARK: - Rewriter Component Installation & Removal
+
+    public func openRewriterInstallSheet(pendingAction: RewriterPendingAction? = nil) {
+        showModelMenu = false
+        showSettingsPopover = false
+        showQueuePopover = false
+        rewriterInstallError = nil
+        rewriterPendingAction = pendingAction
+        showRewriterInstallSheet = true
+    }
+
+    public func closeRewriterInstallSheet() {
+        showRewriterInstallSheet = false
+        rewriterInstallError = nil
+        rewriterPendingAction = nil
+    }
+
+    public func startRewriterInstall() {
+        guard rewriterInstallTask == nil else {
+            showToast("Rewriter installation is already running")
+            return
+        }
+        rewriterInstallError = nil
+        let currentSettings = settings
+        let pending = rewriterPendingAction
+        rewriterInstallTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                _ = try await rewriterInstaller.install(settings: currentSettings) { prog in
+                    Task { @MainActor in
+                        self.rewriterInstallProgress = prog
+                    }
+                }
+                self.rewriterInstallProgress = nil
+                self.rewriterInstallTask = nil
+                self.showRewriterInstallSheet = false
+                self.rewriterPendingAction = nil
+                self.refreshWeightsAndDisk()
+                self.showToast("Gemma 4 E4B installed", duration: 3.0)
+                switch pending {
+                case .enableEnhance:
+                    self.composerEnhance = true
+                case .submitIdeogramGenerate:
+                    self.submitGenerate()
+                case .none:
+                    break
+                }
+            } catch RewriterInstallError.cancelled {
+                self.rewriterInstallProgress = nil
+                self.rewriterInstallTask = nil
+                self.refreshWeightsAndDisk()
+                self.showToast("Rewriter installation cancelled")
+            } catch {
+                self.rewriterInstallProgress = nil
+                self.rewriterInstallTask = nil
+                self.rewriterInstallError = error.localizedDescription
+                self.refreshWeightsAndDisk()
+                self.showToast(error.localizedDescription, duration: 4.0)
+            }
+        }
+    }
+
+    public func cancelRewriterInstall() {
+        rewriterInstaller.cancel()
+        rewriterInstallTask?.cancel()
+    }
+
+    public func confirmRemoveRewriter() {
+        refreshWeightsAndDisk()
+        guard rewriterInstalled else { return }
+        confirmRemoveRewriterAlert = true
+    }
+
+    public func performRemoveRewriter() {
+        confirmRemoveRewriterAlert = false
+        Task { @MainActor in
+            if engine.isRunning && !engine.isBusy {
+                try? await engine.unload()
+                syncEngineState()
+            }
+            let bytesBefore = Rewriter.installedSizeBytes(in: settings.modelsDirectoryURL)
+            do {
+                try Rewriter.remove(in: settings.modelsDirectoryURL)
+                composerEnhance = false
+                refreshWeightsAndDisk()
+                let gb = String(format: "%.1f GB", Double(bytesBefore) / 1_000_000_000.0)
+                showToast("Removed Gemma 4 E4B · \(gb) freed", duration: 3.0)
+            } catch {
+                showToast("Could not remove Gemma 4 E4B: \(error.localizedDescription)", duration: 4.0)
+            }
+        }
     }
 
     public func confirmRemoveModel(_ model: ModelEntry) {

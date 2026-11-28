@@ -76,6 +76,14 @@ struct UpscaleRequest {
     let outPath: String
 }
 
+/// Validated `rewrite` request parameters.
+struct RewriteRequest {
+    let id: String
+    let weightsDir: String
+    let target: RewriteTarget
+    let prompt: String
+}
+
 /// Validation failure mapped to a protocol `error` event.
 struct RequestValidationError: Error {
     let id: String?
@@ -277,6 +285,50 @@ final class EventWriter {
             "tile": tile,
             "tiles": tiles,
         ])
+    }
+
+    func emitComponentLoading(id: String, component: String) {
+        emit([
+            "event": "loading",
+            "id": id,
+            "component": component,
+        ])
+    }
+
+    func emitComponentLoaded(id: String, component: String, seconds: Double) {
+        emit([
+            "event": "loaded",
+            "id": id,
+            "component": component,
+            "seconds": seconds,
+        ])
+    }
+
+    func emitRewriteDone(
+        id: String,
+        target: RewriteTarget,
+        output: String,
+        seconds: Double,
+        peakMemoryGB: Double,
+        promptTokens: Int,
+        generationTokens: Int,
+        retried: Bool
+    ) {
+        var payload: [String: Any] = [
+            "event": "done",
+            "id": id,
+            "seconds": seconds,
+            "peakMemoryGB": peakMemoryGB,
+            "promptTokens": promptTokens,
+            "generationTokens": generationTokens,
+            "retried": retried,
+        ]
+        if target == .ideogram4 {
+            payload["caption"] = output
+        } else {
+            payload["prompt"] = output
+        }
+        emit(payload)
     }
 }
 
@@ -904,6 +956,60 @@ enum RequestValidator {
             inputPath: inputPath,
             scale: scale,
             outPath: outPath
+        )
+    }
+
+    static func parseAndValidateRewrite(_ obj: [String: Any]) throws -> RewriteRequest {
+        guard let id = obj["id"] as? String, !id.isEmpty else {
+            throw RequestValidationError(
+                id: nil,
+                code: .invalid,
+                message: "rewrite requires a non-empty string field 'id'"
+            )
+        }
+
+        guard let weightsDir = obj["weights"] as? String, !weightsDir.isEmpty, weightsDir.hasPrefix("/") else {
+            throw RequestValidationError(id: id, code: .invalid, message: "rewrite 'weights' must be an absolute directory path")
+        }
+
+        guard let targetRaw = obj["target"] as? String else {
+            throw RequestValidationError(id: id, code: .invalid, message: "missing required string field 'target'")
+        }
+        guard let target = RewriteTarget(rawValue: targetRaw) else {
+            throw RequestValidationError(
+                id: id,
+                code: .invalid,
+                message: "unknown rewrite target '\(targetRaw)' (expected one of: \(RewriteTarget.allNames.joined(separator: ", ")))"
+            )
+        }
+
+        guard let prompt = obj["prompt"] as? String,
+              !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else {
+            throw RequestValidationError(id: id, code: .invalid, message: "rewrite requires a non-empty string field 'prompt'")
+        }
+
+        guard isDirectory(weightsDir) else {
+            throw RequestValidationError(id: id, code: .weights, message: "rewriter weights directory not found: \(weightsDir)")
+        }
+        let configPath = (weightsDir as NSString).appendingPathComponent("config.json")
+        guard fileExists(configPath) else {
+            throw RequestValidationError(id: id, code: .weights, message: "missing rewriter config.json in: \(weightsDir)")
+        }
+        let tokenizerPath = (weightsDir as NSString).appendingPathComponent("tokenizer.json")
+        guard fileExists(tokenizerPath) else {
+            throw RequestValidationError(id: id, code: .weights, message: "missing rewriter tokenizer.json in: \(weightsDir)")
+        }
+        let entries = (try? FileManager.default.contentsOfDirectory(atPath: weightsDir)) ?? []
+        guard entries.contains(where: { $0.hasSuffix(".safetensors") }) else {
+            throw RequestValidationError(id: id, code: .weights, message: "missing rewriter .safetensors weights in: \(weightsDir)")
+        }
+
+        return RewriteRequest(
+            id: id,
+            weightsDir: weightsDir,
+            target: target,
+            prompt: prompt
         )
     }
 

@@ -71,6 +71,33 @@ public struct SettingsView: View {
                 }
             }
 
+            Section("Prompt Rewriter (Enhance)") {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(Rewriter.displayName)
+                        if app.rewriterInstalled {
+                            Text("\(InstallModelSheet.formatGB(app.rewriterInstalledBytes)) on disk · \(Rewriter.licenceName)")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text("Not installed · 4.9 GB download · \(Rewriter.licenceName)")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    if app.rewriterInstalled {
+                        Button("Remove", role: .destructive) {
+                            app.confirmRemoveRewriter()
+                        }
+                    } else {
+                        Button("Install…") {
+                            app.openRewriterInstallSheet()
+                        }
+                    }
+                }
+            }
+
             Section("Import") {
                 HStack {
                     Button("Import from Quantum Diffusion Server…") {
@@ -91,7 +118,10 @@ public struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 520, height: 320)
+        .frame(width: 520, height: 400)
+        .onAppear {
+            app.refreshWeightsAndDisk()
+        }
         .onDisappear {
             app.saveSettings()
         }

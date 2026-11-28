@@ -1,21 +1,19 @@
 import Foundation
 import MLX
-import MLXHuggingFace
-import MLXLLM
 import MLXLMCommon
 import QISEngine
-import Tokenizers
 
-// MARK: - Protocol types
+// MARK: - Protocol types (eval harness CLI)
 
 struct MessageInput: Codable {
     let role: String
     let content: String
 }
 
-struct RewriteRequest: Codable {
+struct RewriteEvalRequest: Codable {
     let id: String?
     let op: String?
+    let target: String?
     let system: String?
     let prompt: String?
     let messages: [MessageInput]?
@@ -28,7 +26,7 @@ struct RewriteRequest: Codable {
     let text: String?
 }
 
-struct RewriteResponse: Codable {
+struct RewriteEvalResponse: Codable {
     let id: String?
     let ok: Bool
     let text: String?
@@ -43,6 +41,7 @@ struct RewriteResponse: Codable {
     let ideogram_valid: Bool?
     let ideogram_errors: [String]?
     let ideogram_normalized: String?
+    let retried: Bool?
     let error: String?
 }
 
@@ -79,7 +78,7 @@ func writeJSONLine<T: Encodable>(_ value: T) {
     }
 }
 
-func makeChatMessages(from req: RewriteRequest) -> [Chat.Message] {
+func makeChatMessages(from req: RewriteEvalRequest) -> [Chat.Message] {
     if let msgs = req.messages, !msgs.isEmpty {
         return msgs.map { m in
             switch m.role.lowercased() {
@@ -99,105 +98,12 @@ func makeChatMessages(from req: RewriteRequest) -> [Chat.Message] {
     return out
 }
 
-func runGeneration(
-    container: ModelContainer,
-    messages: [Chat.Message],
-    maxTokens: Int,
-    temperature: Float,
-    topP: Float,
-    seed: UInt64,
-    enableThinking: Bool
-) async throws -> (
-    text: String,
-    promptTokens: Int,
-    generationTokens: Int,
-    promptTps: Double,
-    generationTps: Double,
-    latencyS: Double,
-    peakGB: Double,
-    stopReason: String,
-    thinkingAccepted: Bool
-) {
-    let t0 = CFAbsoluteTimeGetCurrent()
-    MLXRandom.seed(seed)
-
-    let params = GenerateParameters(
-        maxTokens: maxTokens,
-        temperature: temperature,
-        topP: topP
-    )
-
-    let additionalContext: [String: any Sendable] = [
-        "enable_thinking": enableThinking
-    ]
-
-    let result = try await container.perform { context in
-        var thinkingAccepted = true
-        let lmInput: LMInput
-        do {
-            let userInput = UserInput(chat: messages, additionalContext: additionalContext)
-            lmInput = try await context.processor.prepare(input: userInput)
-        } catch {
-            // Some chat templates reject unknown context keys; fall back cleanly.
-            thinkingAccepted = false
-            let userInput = UserInput(chat: messages)
-            lmInput = try await context.processor.prepare(input: userInput)
-        }
-
-        let stream = try MLXLMCommon.generate(
-            input: lmInput,
-            parameters: params,
-            context: context
-        )
-
-        var collected = ""
-        var reasoning = ""
-        var info: GenerateCompletionInfo?
-        for await item in stream {
-            switch item {
-            case .chunk(let chunk):
-                collected += chunk
-            case .reasoning(let r):
-                reasoning += r
-            case .info(let completion):
-                info = completion
-            default:
-                break
-            }
-        }
-        if !reasoning.isEmpty {
-            collected = "<think>" + reasoning + "</think>" + collected
-        }
-
-        let genTokens = info?.generationTokenCount ?? 0
-        let promptTokens = info?.promptTokenCount ?? 0
-        let promptTps = info?.promptTokensPerSecond ?? 0
-        let genTps = info?.tokensPerSecond ?? 0
-        let stopReason = genTokens >= maxTokens ? "length" : "stop"
-        return (collected, promptTokens, genTokens, promptTps, genTps, stopReason, thinkingAccepted)
-    }
-
-    let latency = CFAbsoluteTimeGetCurrent() - t0
-    let peakGB = Double(Memory.peakMemory) / 1e9
-    return (
-        text: result.0,
-        promptTokens: result.1,
-        generationTokens: result.2,
-        promptTps: result.3,
-        generationTps: result.4,
-        latencyS: latency,
-        peakGB: peakGB,
-        stopReason: result.5,
-        thinkingAccepted: result.6
-    )
-}
-
 func verifyIdeogramCaption(_ rawText: String) -> (valid: Bool, errors: [String], normalized: String?) {
-    let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+    let cleaned = RewriteGuarantees.stripSingleCodeFence(rawText)
     let verifier = Ideogram4CaptionVerifier()
-    let errors = verifier.verifyRaw(trimmed)
+    let errors = verifier.verifyRaw(cleaned)
     if errors.isEmpty {
-        let prepared = Ideogram4Caption.prepare(trimmed)
+        let prepared = Ideogram4Caption.prepare(cleaned)
         return (true, [], prepared.prompt)
     }
     return (false, errors, nil)
@@ -242,7 +148,7 @@ struct QISRewriteMain {
             let inputData = FileHandle.standardInput.readDataToEndOfFile()
             let raw = String(data: inputData, encoding: .utf8) ?? ""
             let (valid, errors, normalized) = verifyIdeogramCaption(raw)
-            writeJSONLine(RewriteResponse(
+            writeJSONLine(RewriteEvalResponse(
                 id: nil,
                 ok: valid,
                 text: nil,
@@ -257,6 +163,7 @@ struct QISRewriteMain {
                 ideogram_valid: valid,
                 ideogram_errors: errors,
                 ideogram_normalized: normalized,
+                retried: nil,
                 error: nil
             ))
             exit(valid ? 0 : 1)
@@ -267,15 +174,12 @@ struct QISRewriteMain {
             exit(2)
         }
 
-        let modelURL = URL(fileURLWithPath: modelDir)
+        let modelURL = URL(fileURLWithPath: modelDir, isDirectory: true)
         Memory.peakMemory = 0
         let tLoad0 = CFAbsoluteTimeGetCurrent()
-        let container: ModelContainer
+        let session: PromptRewriterSession
         do {
-            container = try await LLMModelFactory.shared.loadContainer(
-                from: modelURL,
-                using: #huggingFaceTokenizerLoader()
-            )
+            session = try await PromptRewriterSession.load(from: modelURL)
         } catch {
             let errMsg = String(describing: error)
             if runMode == "gate" {
@@ -298,17 +202,14 @@ struct QISRewriteMain {
             }
             exit(1)
         }
-        let loadSeconds = CFAbsoluteTimeGetCurrent() - tLoad0
-        let loadPeakGB = Double(Memory.peakMemory) / 1e9
 
         if runMode == "gate" {
             let messages: [Chat.Message] = [
                 .system("You expand short image prompts into rich, detailed prompts in English."),
-                .user("a red ceramic mug on a wooden table")
+                .user("a red ceramic mug on a wooden table"),
             ]
             do {
-                let res = try await runGeneration(
-                    container: container,
+                let res = try await session.generateRaw(
                     messages: messages,
                     maxTokens: 64,
                     temperature: 0.6,
@@ -319,14 +220,14 @@ struct QISRewriteMain {
                 writeJSONLine(GateResult(
                     ok: true,
                     model: modelDir,
-                    load_seconds: loadSeconds,
+                    load_seconds: session.loadSeconds,
                     prompt_tokens: res.promptTokens,
                     generation_tokens: res.generationTokens,
                     prompt_tps: res.promptTps,
                     generation_tps: res.generationTps,
-                    latency_s: res.latencyS,
-                    peak_memory_gb: res.peakGB,
-                    thinking_context_accepted: res.thinkingAccepted,
+                    latency_s: res.latencySeconds,
+                    peak_memory_gb: res.peakMemoryGB,
+                    thinking_context_accepted: res.thinkingContextAccepted,
                     output: res.text,
                     error: nil
                 ))
@@ -335,7 +236,7 @@ struct QISRewriteMain {
                 writeJSONLine(GateResult(
                     ok: false,
                     model: modelDir,
-                    load_seconds: loadSeconds,
+                    load_seconds: session.loadSeconds,
                     prompt_tokens: nil,
                     generation_tokens: nil,
                     prompt_tps: nil,
@@ -350,12 +251,12 @@ struct QISRewriteMain {
             }
         }
 
-        // --serve mode: JSON lines loop
+        // --serve mode: JSON lines loop sharing PromptRewriterSession with qis-engine
         writeJSONLine(ReadyBanner(
             ready: true,
             model: modelDir,
-            load_seconds: loadSeconds,
-            peak_memory_gb: loadPeakGB
+            load_seconds: session.loadSeconds,
+            peak_memory_gb: session.loadPeakMemoryGB
         ))
 
         let decoder = JSONDecoder()
@@ -363,11 +264,11 @@ struct QISRewriteMain {
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty { continue }
             guard let data = trimmed.data(using: .utf8) else { continue }
-            let req: RewriteRequest
+            let req: RewriteEvalRequest
             do {
-                req = try decoder.decode(RewriteRequest.self, from: data)
+                req = try decoder.decode(RewriteEvalRequest.self, from: data)
             } catch {
-                writeJSONLine(RewriteResponse(
+                writeJSONLine(RewriteEvalResponse(
                     id: nil,
                     ok: false,
                     text: nil,
@@ -382,6 +283,7 @@ struct QISRewriteMain {
                     ideogram_valid: nil,
                     ideogram_errors: nil,
                     ideogram_normalized: nil,
+                    retried: nil,
                     error: "Invalid JSON request: \(error)"
                 ))
                 continue
@@ -393,7 +295,7 @@ struct QISRewriteMain {
 
             if req.op == "verify_ideogram" {
                 let (valid, errors, normalized) = verifyIdeogramCaption(req.text ?? "")
-                writeJSONLine(RewriteResponse(
+                writeJSONLine(RewriteEvalResponse(
                     id: req.id,
                     ok: true,
                     text: nil,
@@ -408,11 +310,58 @@ struct QISRewriteMain {
                     ideogram_valid: valid,
                     ideogram_errors: errors,
                     ideogram_normalized: normalized,
+                    retried: nil,
                     error: nil
                 ))
                 continue
             }
 
+            // High-level target rewrite mode (uses shared RewritePrompts + RewriteGuarantees + retry)
+            if let targetRaw = req.target, let target = RewriteTarget(rawValue: targetRaw), let prompt = req.prompt {
+                do {
+                    let res = try await session.rewrite(target: target, prompt: prompt)
+                    writeJSONLine(RewriteEvalResponse(
+                        id: req.id,
+                        ok: true,
+                        text: res.output,
+                        prompt_tokens: res.promptTokens,
+                        generation_tokens: res.generationTokens,
+                        prompt_tps: nil,
+                        generation_tps: nil,
+                        latency_s: res.latencySeconds,
+                        peak_memory_gb: res.peakMemoryGB,
+                        stop_reason: "stop",
+                        thinking_context_accepted: res.thinkingContextAccepted,
+                        ideogram_valid: target == .ideogram4 ? true : nil,
+                        ideogram_errors: target == .ideogram4 ? [] : nil,
+                        ideogram_normalized: target == .ideogram4 ? res.output : nil,
+                        retried: res.retried,
+                        error: nil
+                    ))
+                } catch {
+                    writeJSONLine(RewriteEvalResponse(
+                        id: req.id,
+                        ok: false,
+                        text: nil,
+                        prompt_tokens: nil,
+                        generation_tokens: nil,
+                        prompt_tps: nil,
+                        generation_tps: nil,
+                        latency_s: nil,
+                        peak_memory_gb: Double(Memory.peakMemory) / 1e9,
+                        stop_reason: nil,
+                        thinking_context_accepted: nil,
+                        ideogram_valid: target == .ideogram4 ? false : nil,
+                        ideogram_errors: nil,
+                        ideogram_normalized: nil,
+                        retried: nil,
+                        error: "\(error.localizedDescription)"
+                    ))
+                }
+                continue
+            }
+
+            // Raw message generation mode (used by tools/bench/enhance_eval.py)
             let messages = makeChatMessages(from: req)
             let maxTokens = req.max_tokens ?? 512
             let temperature = req.temperature ?? 0.6
@@ -422,8 +371,7 @@ struct QISRewriteMain {
             let validateIdeogram = req.validate_ideogram ?? false
 
             do {
-                let res = try await runGeneration(
-                    container: container,
+                let res = try await session.generateRaw(
                     messages: messages,
                     maxTokens: maxTokens,
                     temperature: temperature,
@@ -440,7 +388,7 @@ struct QISRewriteMain {
                     idErrors = v.errors
                     idNorm = v.normalized
                 }
-                writeJSONLine(RewriteResponse(
+                writeJSONLine(RewriteEvalResponse(
                     id: req.id,
                     ok: true,
                     text: res.text,
@@ -448,17 +396,18 @@ struct QISRewriteMain {
                     generation_tokens: res.generationTokens,
                     prompt_tps: res.promptTps,
                     generation_tps: res.generationTps,
-                    latency_s: res.latencyS,
-                    peak_memory_gb: res.peakGB,
+                    latency_s: res.latencySeconds,
+                    peak_memory_gb: res.peakMemoryGB,
                     stop_reason: res.stopReason,
-                    thinking_context_accepted: res.thinkingAccepted,
+                    thinking_context_accepted: res.thinkingContextAccepted,
                     ideogram_valid: idValid,
                     ideogram_errors: idErrors,
                     ideogram_normalized: idNorm,
+                    retried: nil,
                     error: nil
                 ))
             } catch {
-                writeJSONLine(RewriteResponse(
+                writeJSONLine(RewriteEvalResponse(
                     id: req.id,
                     ok: false,
                     text: nil,
@@ -473,6 +422,7 @@ struct QISRewriteMain {
                     ideogram_valid: nil,
                     ideogram_errors: nil,
                     ideogram_normalized: nil,
+                    retried: nil,
                     error: "Generate failed: \(error)"
                 ))
             }

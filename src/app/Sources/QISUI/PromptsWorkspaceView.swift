@@ -105,6 +105,7 @@ private struct FeedEntryCard: View {
     let containerWidth: CGFloat
 
     @State private var expanded = false
+    @State private var enhancedExpanded = false
     @State private var hover = false
 
     private var root: Generation {
@@ -196,6 +197,34 @@ private struct FeedEntryCard: View {
                 .onTapGesture { expanded.toggle() }
                 .help(expanded ? "Click to collapse" : "Click to show full prompt")
 
+            // Collapsible "Enhanced prompt" disclosure (supports Ideogram readable fields + Show JSON + Use this prompt)
+            if let rewritten = root.rewrittenPrompt,
+               !rewritten.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                EnhancedPromptDisclosureView(
+                    rewrittenPrompt: rewritten,
+                    isExpanded: Binding(
+                        get: { enhancedExpanded || app.forceExpandEnhancedPromptGroupID == group.id },
+                        set: { enhancedExpanded = $0 }
+                    ),
+                    onUsePrompt: { app.reusePrompt(rewritten) }
+                )
+            }
+
+            // Quiet note when Enhance failed and generation fell back to the original prompt
+            if let rewriteErr = root.rewriteError,
+               !rewriteErr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                HStack(spacing: Theme.s1) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: Theme.iconSm - 2))
+                        .foregroundStyle(Theme.warn)
+                    Text("Enhance failed: \(rewriteErr)")
+                        .font(Theme.fontXS())
+                        .foregroundStyle(Theme.muted)
+                        .lineLimit(2)
+                }
+                .accessibilityIdentifier("feed.rewriteErrorNote")
+            }
+
             // Tags + hover actions row
             HStack(alignment: .center, spacing: Theme.s1) {
                 FlowTags(spacing: Theme.s1) {
@@ -272,6 +301,9 @@ private struct FeedEntryCard: View {
                     Tag(text: "\(root.width)×\(root.height)", mono: true)
                     if root.steps > 0 {
                         Tag(text: "\(root.steps) steps", mono: true)
+                    }
+                    if let rw = root.rewrittenPrompt, !rw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Tag(text: "enhanced", style: .acc)
                     }
                     if let dur = durationSeconds {
                         Tag(text: AppModel.formatDuration(dur), mono: true)
@@ -725,7 +757,17 @@ struct RunningSlotView: View {
                     .foregroundStyle(Theme.muted)
             }
         } else if let p = progress {
-            if let comp = p.loadingComponent {
+            if p.isEnhancing {
+                if p.loadingComponent == .rewriter {
+                    (Text("Loading ").fontWeight(.semibold).foregroundColor(Theme.text)
+                        + Text("rewriter…").foregroundColor(Theme.muted))
+                        .font(Theme.fontXS())
+                } else {
+                    Text("Enhancing…")
+                        .font(Theme.fontXS(.semibold))
+                        .foregroundStyle(Theme.text)
+                }
+            } else if let comp = p.loadingComponent {
                 (Text("Loading ").fontWeight(.semibold).foregroundColor(Theme.text)
                     + Text(componentName(comp) + imgSuffix).foregroundColor(Theme.muted))
                     .font(Theme.fontXS())
@@ -754,6 +796,149 @@ struct RunningSlotView: View {
         case .textEncoder: return "text encoder"
         case .transformer: return "transformer"
         case .vae: return "VAE"
+        case .rewriter: return "rewriter"
+        }
+    }
+}
+
+/// Shared collapsible "Enhanced prompt" disclosure used in Feed entries and Light Table info panel.
+/// Displays Ideogram 4 captions as readable structured fields with a "Show JSON" toggle,
+/// and provides "Use this prompt" to copy the enhanced prompt into the composer.
+struct EnhancedPromptDisclosureView: View {
+    let rewrittenPrompt: String
+    @Binding var isExpanded: Bool
+    let onUsePrompt: () -> Void
+    @State private var showRawJSON = false
+
+    private var ideogramSummary: IdeogramCaptionSummary? {
+        IdeogramCaptionHelper.parseSummary(from: rewrittenPrompt)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.s1) {
+            Button {
+                withAnimation(.easeOut(duration: 0.15)) {
+                    isExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Theme.faint)
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 11, weight: .regular))
+                        .foregroundStyle(Theme.accent)
+                    Text("Enhanced prompt")
+                        .font(Theme.fontXS(.medium))
+                        .foregroundStyle(Theme.muted)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("feed.enhancedDisclosure")
+
+            if isExpanded {
+                VStack(alignment: .leading, spacing: Theme.s2) {
+                    if let summary = ideogramSummary, !showRawJSON {
+                        VStack(alignment: .leading, spacing: Theme.s1) {
+                            if let hld = summary.highLevelDescription, !hld.isEmpty {
+                                Text(hld)
+                                    .font(Theme.fontSM())
+                                    .lineSpacing(3)
+                                    .foregroundStyle(Theme.text)
+                                    .textSelection(.enabled)
+                            }
+                            if !summary.styleFields.isEmpty {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    ForEach(Array(summary.styleFields.enumerated()), id: \.offset) { _, pair in
+                                        HStack(alignment: .top, spacing: Theme.s1) {
+                                            Text("\(pair.label):")
+                                                .font(Theme.fontXS(.medium))
+                                                .foregroundStyle(Theme.faint)
+                                            Text(pair.value)
+                                                .font(Theme.fontXS())
+                                                .foregroundStyle(Theme.muted)
+                                                .textSelection(.enabled)
+                                        }
+                                    }
+                                }
+                            }
+                            if !summary.background.isEmpty {
+                                HStack(alignment: .top, spacing: Theme.s1) {
+                                    Text("Background:")
+                                        .font(Theme.fontXS(.medium))
+                                        .foregroundStyle(Theme.faint)
+                                    Text(summary.background)
+                                        .font(Theme.fontXS())
+                                        .foregroundStyle(Theme.muted)
+                                        .textSelection(.enabled)
+                                }
+                            }
+                            if !summary.elements.isEmpty {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    ForEach(Array(summary.elements.enumerated()), id: \.offset) { _, el in
+                                        HStack(alignment: .top, spacing: Theme.s1) {
+                                            Text(el.type == "text" ? "Text:" : "Element:")
+                                                .font(Theme.fontXS(.medium))
+                                                .foregroundStyle(Theme.faint)
+                                            if let t = el.text, !t.isEmpty {
+                                                Text("\"\(t)\" — \(el.desc)")
+                                                    .font(Theme.fontXS())
+                                                    .foregroundStyle(Theme.muted)
+                                                    .textSelection(.enabled)
+                                            } else {
+                                                Text(el.desc)
+                                                    .font(Theme.fontXS())
+                                                    .foregroundStyle(Theme.muted)
+                                                    .textSelection(.enabled)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else if let summary = ideogramSummary, showRawJSON {
+                        Text(summary.prettyJSON)
+                            .font(Theme.mono)
+                            .foregroundStyle(Theme.muted)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        Text(rewrittenPrompt)
+                            .font(Theme.fontSM())
+                            .lineSpacing(3)
+                            .foregroundStyle(Theme.muted)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+
+                    HStack(spacing: Theme.s1) {
+                        Button(action: onUsePrompt) {
+                            HStack(spacing: Theme.s1) {
+                                Image(systemName: "text.quote")
+                                    .font(.system(size: Theme.iconSm))
+                                Text("Use this prompt")
+                            }
+                        }
+                        .buttonStyle(QISButtonStyle(kind: .normal, size: .s))
+                        .accessibilityIdentifier("feed.useEnhancedPrompt")
+
+                        if ideogramSummary != nil {
+                            Button {
+                                showRawJSON.toggle()
+                            } label: {
+                                Text(showRawJSON ? "Show summary" : "Show JSON")
+                            }
+                            .buttonStyle(QISButtonStyle(kind: .normal, size: .s))
+                            .accessibilityIdentifier("feed.toggleIdeogramJSON")
+                        }
+                    }
+                }
+                .padding(Theme.s2)
+                .frame(maxWidth: 980, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: Theme.radius).fill(Theme.sunken))
+                .overlay(RoundedRectangle(cornerRadius: Theme.radius).stroke(Theme.lineSoft, lineWidth: 1))
+            }
         }
     }
 }

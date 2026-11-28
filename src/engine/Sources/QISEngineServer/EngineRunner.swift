@@ -19,10 +19,24 @@ final class EngineRunner {
         let net: RRDBNet
     }
 
+    private struct ResidentRewriter {
+        let weightsDir: String
+        let session: PromptRewriterSession
+    }
+
+    /// Physical RAM threshold (48 GB) below which the resident rewriter LLM (~4.9 GB)
+    /// is released before loading a diffusion model so peak memory stays comfortable.
+    /// `h3image` always releases the rewriter because H3 peaks near 70+ GB.
+    private static let coResidentRewriterMinRAMBytes: UInt64 = 48_000_000_000
+
     private var resident: Resident?
     /// Separate second resident slot for Real-ESRGAN (9-34 MB) so `upscale` can run
     /// while a diffusion model stays resident.
     private var residentUpscaler: ResidentUpscaler?
+    /// Separate resident slot for the local prompt rewriter LLM (Gemma 4 E4B, ~4.9 GB).
+    /// Released on `unload`, `convert`, engine idle exit, before `h3image`, or on Macs with < 48 GB RAM
+    /// when a diffusion model needs the memory.
+    private var residentRewriter: ResidentRewriter?
     private let writer: EventWriter
 
     init(writer: EventWriter) {
@@ -32,7 +46,88 @@ final class EngineRunner {
     func unload() {
         resident = nil
         residentUpscaler = nil
+        residentRewriter = nil
         Memory.clearCache()
+    }
+
+    private func releaseRewriterIfNeeded(for family: EngineFamily) {
+        guard residentRewriter != nil else { return }
+        if family == .h3image || ProcessInfo.processInfo.physicalMemory < Self.coResidentRewriterMinRAMBytes {
+            residentRewriter = nil
+            Memory.clearCache()
+        }
+    }
+
+    func runRewrite(_ req: RewriteRequest, shouldCancel: @escaping () -> Bool) {
+        let reqStart = CFAbsoluteTimeGetCurrent()
+        Memory.peakMemory = 0
+
+        let box = RewriteRunBox()
+        let sema = DispatchSemaphore(value: 0)
+
+        Task.detached { [self] in
+            do {
+                if shouldCancel() { throw QISCancelled() }
+                let session = try await self.acquireRewriter(id: req.id, weightsDir: req.weightsDir)
+                if shouldCancel() { throw QISCancelled() }
+
+                let result = try await session.rewrite(
+                    target: req.target,
+                    prompt: req.prompt,
+                    shouldCancel: shouldCancel
+                )
+                box.result = .success(result)
+            } catch {
+                box.result = .failure(error)
+            }
+            sema.signal()
+        }
+        sema.wait()
+
+        switch box.result {
+        case .success(let res):
+            let wallSeconds = CFAbsoluteTimeGetCurrent() - reqStart
+            let peakMemoryGB = Double(Memory.peakMemory) / 1e9
+            Memory.clearCache()
+            writer.emitRewriteDone(
+                id: req.id,
+                target: req.target,
+                output: res.output,
+                seconds: wallSeconds,
+                peakMemoryGB: peakMemoryGB,
+                promptTokens: res.promptTokens,
+                generationTokens: res.generationTokens,
+                retried: res.retried
+            )
+        case .failure(let err):
+            Memory.clearCache()
+            if err is QISCancelled {
+                writer.emitCancelled(id: req.id, completed: nil)
+            } else if let rwErr = err as? PromptRewriterError {
+                writer.emitError(id: req.id, code: .internal, message: rwErr.localizedDescription)
+            } else if let promptErr = err as? RewritePromptsError {
+                writer.emitError(id: req.id, code: .internal, message: promptErr.localizedDescription)
+            } else {
+                logError("rewrite request \(req.id) failed: \(err)")
+                writer.emitError(id: req.id, code: .internal, message: "\(err)")
+            }
+        case .none:
+            Memory.clearCache()
+            writer.emitError(id: req.id, code: .internal, message: "rewrite exited without result")
+        }
+    }
+
+    private func acquireRewriter(id: String, weightsDir: String) async throws -> PromptRewriterSession {
+        if let existing = residentRewriter, existing.weightsDir == weightsDir {
+            return existing.session
+        }
+        residentRewriter = nil
+        Memory.clearCache()
+        writer.emitComponentLoading(id: id, component: "rewriter")
+        let session = try await PromptRewriterSession.load(from: URL(fileURLWithPath: weightsDir, isDirectory: true))
+        writer.emitComponentLoaded(id: id, component: "rewriter", seconds: session.loadSeconds)
+        residentRewriter = ResidentRewriter(weightsDir: weightsDir, session: session)
+        return session
     }
 
     func runUpscale(_ req: UpscaleRequest, shouldCancel: @escaping () -> Bool) {
@@ -250,6 +345,7 @@ final class EngineRunner {
 
         do {
             if shouldCancel() { throw QISCancelled() }
+            releaseRewriterIfNeeded(for: req.family)
 
             switch req.family {
             case .krea2:
@@ -542,4 +638,8 @@ final class EngineRunner {
             )
         }
     }
+}
+
+private final class RewriteRunBox: @unchecked Sendable {
+    var result: Result<RewriteResult, Error>?
 }

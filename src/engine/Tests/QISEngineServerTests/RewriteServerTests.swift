@@ -1,0 +1,352 @@
+import Foundation
+import QISEngine
+import XCTest
+
+private final class RewriteTestProcess {
+    let process: Process
+    let stdinPipe: Pipe
+    let stdoutPipe: Pipe
+    let stderrPipe: Pipe
+
+    private let lineLock = NSCondition()
+    private var lines: [String] = []
+    private var stdoutClosed = false
+    private var stderrData = Data()
+    private let stderrLock = NSLock()
+
+    init(executableURL: URL) throws {
+        self.process = Process()
+        self.stdinPipe = Pipe()
+        self.stdoutPipe = Pipe()
+        self.stderrPipe = Pipe()
+
+        process.executableURL = executableURL
+        process.arguments = ["--serve"]
+        var env = ProcessInfo.processInfo.environment
+        env["MLX_CONV_WINOGRAD"] = "0"
+        process.environment = env
+        process.standardInput = stdinPipe
+        process.standardOutput = stdoutPipe
+        process.standardError = stderrPipe
+
+        try process.run()
+
+        let outFD = stdoutPipe.fileHandleForReading.fileDescriptor
+        Thread.detachNewThread { [weak self] in
+            guard let self else { return }
+            var buffer = Data()
+            let chunk = UnsafeMutablePointer<UInt8>.allocate(capacity: 65536)
+            defer { chunk.deallocate() }
+            while true {
+                let n = Darwin.read(outFD, chunk, 65536)
+                if n <= 0 { break }
+                buffer.append(chunk, count: n)
+                while let nl = buffer.firstIndex(of: 0x0A) {
+                    let line = String(decoding: buffer[buffer.startIndex ..< nl], as: UTF8.self)
+                    buffer.removeSubrange(buffer.startIndex ... nl)
+                    self.lineLock.lock()
+                    self.lines.append(line)
+                    self.lineLock.broadcast()
+                    self.lineLock.unlock()
+                }
+            }
+            self.lineLock.lock()
+            self.stdoutClosed = true
+            self.lineLock.broadcast()
+            self.lineLock.unlock()
+        }
+
+        let errFD = stderrPipe.fileHandleForReading.fileDescriptor
+        Thread.detachNewThread { [weak self] in
+            guard let self else { return }
+            let chunk = UnsafeMutablePointer<UInt8>.allocate(capacity: 16384)
+            defer { chunk.deallocate() }
+            while true {
+                let n = Darwin.read(errFD, chunk, 16384)
+                if n <= 0 { break }
+                self.stderrLock.lock()
+                self.stderrData.append(chunk, count: n)
+                self.stderrLock.unlock()
+            }
+        }
+    }
+
+    func sendJSON(_ obj: [String: Any]) throws {
+        var data = try JSONSerialization.data(withJSONObject: obj)
+        data.append(0x0A)
+        try stdinPipe.fileHandleForWriting.write(contentsOf: data)
+    }
+
+    func nextEvent(timeout: TimeInterval = 120.0) throws -> [String: Any]? {
+        let deadline = Date().addingTimeInterval(timeout)
+        lineLock.lock()
+        while lines.isEmpty && !stdoutClosed {
+            if !lineLock.wait(until: deadline) {
+                lineLock.unlock()
+                throw NSError(
+                    domain: "RewriteTestProcess",
+                    code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: "timed out waiting for event; stderr:\n\(stderrText())"]
+                )
+            }
+        }
+        if lines.isEmpty {
+            lineLock.unlock()
+            return nil
+        }
+        let line = lines.removeFirst()
+        lineLock.unlock()
+        guard let data = line.data(using: .utf8),
+              let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else {
+            throw NSError(
+                domain: "RewriteTestProcess",
+                code: 2,
+                userInfo: [NSLocalizedDescriptionKey: "non-JSON stdout line: \(line)"]
+            )
+        }
+        return obj
+    }
+
+    func stderrText() -> String {
+        stderrLock.lock()
+        defer { stderrLock.unlock() }
+        return String(decoding: stderrData, as: UTF8.self)
+    }
+
+    func terminateAndWait() {
+        if process.isRunning {
+            try? sendJSON(["cmd": "quit"])
+            let deadline = Date().addingTimeInterval(3.0)
+            while process.isRunning && Date() < deadline {
+                Thread.sleep(forTimeInterval: 0.05)
+            }
+            if process.isRunning {
+                process.terminate()
+                process.waitUntilExit()
+            }
+        }
+    }
+}
+
+final class RewriteServerTests: XCTestCase {
+    private let gemmaWeightsPath = "$QUANTUM_DEV_DATA/QIS/llm-eval/mlx-community/gemma-4-e4b-it-4bit"
+
+    private func engineExecutableURL() throws -> URL {
+        let bundleDir = Bundle(for: type(of: self)).bundleURL.deletingLastPathComponent()
+        let direct = bundleDir.appendingPathComponent("qis-engine")
+        if FileManager.default.isExecutableFile(atPath: direct.path) {
+            return direct
+        }
+        let repoEngineDir = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let fallback = repoEngineDir.appendingPathComponent(".build/debug/qis-engine")
+        if FileManager.default.isExecutableFile(atPath: fallback.path) {
+            return fallback
+        }
+        XCTFail("qis-engine binary not found at \(direct.path) or \(fallback.path)")
+        throw NSError(domain: "RewriteServerTests", code: 1)
+    }
+
+    func testRewriteProtocolValidationErrors() throws {
+        let proc = try RewriteTestProcess(executableURL: try engineExecutableURL())
+        defer { proc.terminateAndWait() }
+
+        let ready = try XCTUnwrap(proc.nextEvent(timeout: 15))
+        XCTAssertEqual(ready["event"] as? String, "ready")
+
+        // 1. Missing id
+        try proc.sendJSON(["cmd": "rewrite", "weights": "/tmp", "target": "krea2", "prompt": "a mug"])
+        let e1 = try XCTUnwrap(proc.nextEvent())
+        XCTAssertEqual(e1["event"] as? String, "error")
+        XCTAssertEqual(e1["code"] as? String, "invalid")
+
+        // 2. Unknown target
+        try proc.sendJSON(["cmd": "rewrite", "id": "v2", "weights": "/tmp", "target": "bogus", "prompt": "a mug"])
+        let e2 = try XCTUnwrap(proc.nextEvent())
+        XCTAssertEqual(e2["event"] as? String, "error")
+        XCTAssertEqual(e2["id"] as? String, "v2")
+        XCTAssertEqual(e2["code"] as? String, "invalid")
+
+        // 3. Empty prompt
+        try proc.sendJSON(["cmd": "rewrite", "id": "v3", "weights": "/tmp", "target": "krea2", "prompt": "   "])
+        let e3 = try XCTUnwrap(proc.nextEvent())
+        XCTAssertEqual(e3["event"] as? String, "error")
+        XCTAssertEqual(e3["id"] as? String, "v3")
+        XCTAssertEqual(e3["code"] as? String, "invalid")
+
+        // 4. Missing weights directory
+        try proc.sendJSON(["cmd": "rewrite", "id": "v4", "weights": "/nonexistent/rewriter", "target": "krea2", "prompt": "a mug"])
+        let e4 = try XCTUnwrap(proc.nextEvent())
+        XCTAssertEqual(e4["event"] as? String, "error")
+        XCTAssertEqual(e4["id"] as? String, "v4")
+        XCTAssertEqual(e4["code"] as? String, "weights")
+    }
+
+    func testRewriteBusyAndCancelWithRealGemma() throws {
+        try XCTSkipUnless(
+            FileManager.default.fileExists(atPath: gemmaWeightsPath + "/model.safetensors"),
+            "Gemma 4 E4B weights not found at \(gemmaWeightsPath)"
+        )
+
+        let proc = try RewriteTestProcess(executableURL: try engineExecutableURL())
+        defer { proc.terminateAndWait() }
+
+        let ready = try XCTUnwrap(proc.nextEvent(timeout: 15))
+        XCTAssertEqual(ready["event"] as? String, "ready")
+
+        // Start a qwen21 rewrite (longer output so we can reliably hit busy + cancel)
+        try proc.sendJSON([
+            "cmd": "rewrite",
+            "id": "rw-cancel-1",
+            "weights": gemmaWeightsPath,
+            "target": "qwen21",
+            "prompt": "a sprawling steampunk harbour at dusk with airships, brass cranes, and glowing lanterns",
+        ])
+
+        // Wait for loading event so the worker is definitely busy
+        let ev1 = try XCTUnwrap(proc.nextEvent(timeout: 30))
+        XCTAssertEqual(ev1["event"] as? String, "loading")
+        XCTAssertEqual(ev1["component"] as? String, "rewriter")
+
+        // Send a second rewrite while busy -> expect immediate error code: busy
+        try proc.sendJSON([
+            "cmd": "rewrite",
+            "id": "rw-busy-2",
+            "weights": gemmaWeightsPath,
+            "target": "krea2",
+            "prompt": "a mug",
+        ])
+
+        var sawBusy = false
+        var sawCancelled = false
+        var sentCancel = false
+
+        while !sawCancelled {
+            guard let ev = try proc.nextEvent(timeout: 60) else {
+                XCTFail("Unexpected EOF waiting for cancel")
+                break
+            }
+            let eventName = ev["event"] as? String
+            let evID = ev["id"] as? String
+            if eventName == "error" && evID == "rw-busy-2" {
+                XCTAssertEqual(ev["code"] as? String, "busy")
+                sawBusy = true
+                if !sentCancel {
+                    sentCancel = true
+                    try proc.sendJSON(["cmd": "cancel", "id": "rw-cancel-1"])
+                }
+            } else if eventName == "loaded" && !sentCancel {
+                sentCancel = true
+                try proc.sendJSON(["cmd": "cancel", "id": "rw-cancel-1"])
+            } else if eventName == "cancelled" && evID == "rw-cancel-1" {
+                sawCancelled = true
+            } else if eventName == "done" && evID == "rw-cancel-1" {
+                XCTFail("Expected rw-cancel-1 to be cancelled, but it completed")
+                break
+            }
+        }
+        XCTAssertTrue(sawBusy, "Expected busy rejection while rewrite was active")
+        XCTAssertTrue(sawCancelled, "Expected cancelled terminal event")
+
+        // Engine must remain alive and unload cleanly
+        try proc.sendJSON(["cmd": "unload"])
+        let unloaded = try XCTUnwrap(proc.nextEvent(timeout: 15))
+        XCTAssertEqual(unloaded["event"] as? String, "unloaded")
+    }
+
+    func testRealRewriteAllSixTargetsWithGemma() throws {
+        try XCTSkipUnless(
+            FileManager.default.fileExists(atPath: gemmaWeightsPath + "/model.safetensors"),
+            "Gemma 4 E4B weights not found at \(gemmaWeightsPath)"
+        )
+
+        let proc = try RewriteTestProcess(executableURL: try engineExecutableURL())
+        defer { proc.terminateAndWait() }
+
+        let ready = try XCTUnwrap(proc.nextEvent(timeout: 15))
+        XCTAssertEqual(ready["event"] as? String, "ready")
+
+        let cases: [(target: String, prompt: String, expectedSubstring: String?)] = [
+            ("krea2", "a neon sign reading \"QUANTUM STUDIO\" in a rainy alley", "QUANTUM STUDIO"),
+            ("qwen21", "un phare breton sous un ciel d'orage avec une affiche « PHARE OUEST »", "PHARE OUEST"),
+            ("flux3", "watercolor illustration of a red fox in autumn woods", nil),
+            ("h3image", "cinematic photograph of a brass compass on an antique map", nil),
+            ("anima", "une jeune magicienne aux cheveux argentés tenant une lanterne", nil),
+            ("ideogram4", "a vintage travel poster reading \"ZURICH EXPRESS\" with a red mountain train", "ZURICH EXPRESS"),
+        ]
+
+        var sawInitialLoad = false
+        for (idx, tc) in cases.enumerated() {
+            let reqID = "rw-\(tc.target)"
+            try proc.sendJSON([
+                "cmd": "rewrite",
+                "id": reqID,
+                "weights": gemmaWeightsPath,
+                "target": tc.target,
+                "prompt": tc.prompt,
+            ])
+
+            var doneEvent: [String: Any]?
+            var loadedThisRequest = false
+            while doneEvent == nil {
+                guard let ev = try proc.nextEvent(timeout: 120) else {
+                    XCTFail("Unexpected EOF on \(tc.target); stderr:\n\(proc.stderrText())")
+                    return
+                }
+                let name = ev["event"] as? String
+                if name == "loading" {
+                    XCTAssertEqual(ev["component"] as? String, "rewriter")
+                    loadedThisRequest = true
+                } else if name == "loaded" {
+                    XCTAssertEqual(ev["component"] as? String, "rewriter")
+                } else if name == "done" {
+                    doneEvent = ev
+                } else if name == "error" {
+                    XCTFail("Rewrite failed for \(tc.target): \(ev)")
+                    return
+                }
+            }
+
+            if idx == 0 {
+                XCTAssertTrue(loadedThisRequest, "First rewrite should emit loading/loaded for rewriter")
+                sawInitialLoad = true
+            } else {
+                XCTAssertFalse(loadedThisRequest, "Subsequent rewrite for \(tc.target) should reuse resident rewriter")
+            }
+
+            let done = try XCTUnwrap(doneEvent)
+            let seconds = try XCTUnwrap(done["seconds"] as? Double)
+            let peakGB = try XCTUnwrap(done["peakMemoryGB"] as? Double)
+            let pToks = try XCTUnwrap(done["promptTokens"] as? Int)
+            let gToks = try XCTUnwrap(done["generationTokens"] as? Int)
+            let retried = (done["retried"] as? Bool) ?? false
+
+            let outputText: String
+            if tc.target == "ideogram4" {
+                outputText = try XCTUnwrap(done["caption"] as? String, "ideogram4 must return 'caption'")
+                XCTAssertNil(done["prompt"])
+                let errors = Ideogram4CaptionVerifier().verifyRaw(outputText)
+                XCTAssertEqual(errors, [], "Ideogram4 caption failed verifier: \(errors)")
+            } else {
+                outputText = try XCTUnwrap(done["prompt"] as? String, "\(tc.target) must return 'prompt'")
+                XCTAssertNil(done["caption"])
+            }
+
+            XCTAssertFalse(outputText.isEmpty)
+            if let expected = tc.expectedSubstring {
+                XCTAssertTrue(outputText.contains(expected), "\(tc.target) output missing verbatim '\(expected)': \(outputText)")
+            }
+            let checkText = tc.target == "ideogram4" ? RewriteGuarantees.ideogramProseForLanguageCheck(outputText) : outputText
+            XCTAssertTrue(RewriteGuarantees.isEnglishOutput(checkText).isEnglish, "\(tc.target) output not English: \(outputText)")
+
+            print(String(
+                format: "[P2-EngineRewrite] target=%-9s seconds=%.2f peak=%.2fGB promptTok=%d genTok=%d retried=%@",
+                (tc.target as NSString).utf8String!, seconds, peakGB, pToks, gToks, retried ? "true" : "false"
+            ))
+        }
+        XCTAssertTrue(sawInitialLoad)
+    }
+}

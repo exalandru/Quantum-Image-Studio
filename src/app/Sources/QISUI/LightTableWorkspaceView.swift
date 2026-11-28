@@ -330,25 +330,17 @@ struct LightTableWorkspaceView: View {
 
                     if let rewritten = root.rewrittenPrompt,
                        !rewritten.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        VStack(alignment: .leading, spacing: Theme.s1) {
-                            Button {
-                                enhancedExpanded.toggle()
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Text(enhancedExpanded ? "▾" : "▸")
-                                    HeaderLabel(text: "Enhanced prompt")
-                                }
-                                .foregroundStyle(Theme.faint)
-                            }
-                            .buttonStyle(.plain)
-
-                            if enhancedExpanded {
-                                Text(rewritten)
-                                    .font(Theme.fontSM())
-                                    .lineSpacing(3)
-                                    .foregroundStyle(Theme.muted)
-                            }
-                        }
+                        EnhancedPromptDisclosureView(
+                            rewrittenPrompt: rewritten,
+                            isExpanded: $enhancedExpanded,
+                            onUsePrompt: { app.reusePrompt(rewritten) }
+                        )
+                    }
+                    if let rewriteErr = root.rewriteError,
+                       !rewriteErr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text("Enhance failed: \(rewriteErr)")
+                            .font(Theme.fontXS())
+                            .foregroundStyle(Theme.muted)
                     }
                 }
 

@@ -123,4 +123,152 @@ final class RealEngineIntegrationTests: XCTestCase {
 
         await queue.shutdown()
     }
+
+    /// Brief P2 real-engine test 1: Krea 2 generation with Enhance on through the real `qis-engine` in `GenerationQueue`.
+    func testRealEnhanceKrea2ThroughQueue() async throws {
+        let engineURL = Self.builtEngineURL()
+        guard FileManager.default.isExecutableFile(atPath: engineURL.path) else {
+            throw XCTSkip("Built qis-engine not found at \(engineURL.path)")
+        }
+        let modelsDir = URL(fileURLWithPath: "$QUANTUM_DEV_DATA/QIS/models", isDirectory: true)
+        let krea = try XCTUnwrap(Catalogue.model(id: "krea-2-turbo"))
+        let settings = Settings(modelsDirectory: modelsDir.path)
+        guard WeightsResolver.resolve(model: krea, settings: settings).isRunnable else {
+            throw XCTSkip("Krea 2 Turbo converted weights not installed in \(modelsDir.path)")
+        }
+        guard Rewriter.isInstalled(in: modelsDir) else {
+            throw XCTSkip("Gemma 4 E4B rewriter not installed in \(modelsDir.path)")
+        }
+
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("qis-real-p2-krea2-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let paths = Paths(root: tempRoot.appendingPathComponent("data", isDirectory: true))
+        try paths.ensureDirectories()
+        try settings.save(to: paths.settingsURL)
+
+        let host = EngineHost(config: EngineHost.Config(
+            executable: engineURL,
+            logURL: paths.engineLogURL,
+            environment: ["MLX_CONV_WINOGRAD": "0"],
+            readyTimeoutSeconds: 30
+        ))
+        let store = try Store(paths: paths)
+        let queue = GenerationQueue(store: store, engine: host, paths: paths)
+        try queue.start()
+
+        let phaseLock = NSLock()
+        var sawEnhancing = false
+        var sawStep = false
+        queue.addProgressObserver { prog in
+            guard let prog else { return }
+            phaseLock.withLock {
+                if prog.isEnhancing { sawEnhancing = true }
+                if !prog.isEnhancing && prog.step > 0 { sawStep = true }
+            }
+        }
+
+        let proj = try store.createProject(title: "Real P2 Krea2 Enhance")
+        let t0 = CFAbsoluteTimeGetCurrent()
+        let gen = try store.appendGeneration(
+            projectID: proj.id,
+            prompt: "a neon sign reading \"QUANTUM STUDIO\" in a rainy Tokyo alley",
+            modelID: "krea-2-turbo",
+            n: 1,
+            width: 512,
+            height: 512,
+            steps: 4,
+            params: GenerationParams(sampler: "er_sde", enhance: true),
+            seeds: [42],
+            createdAt: 10
+        )
+        try queue.enqueue(gen)
+        await queue.waitUntilIdle()
+        let elapsed = CFAbsoluteTimeGetCurrent() - t0
+
+        let done = try XCTUnwrap(store.getGeneration(id: gen.id))
+        XCTAssertEqual(done.status, .completed, "Krea2 enhanced generation failed: \(done.error ?? "none")")
+        let rewritten = try XCTUnwrap(done.rewrittenPrompt, "Expected rewrittenPrompt to be persisted")
+        XCTAssertFalse(rewritten.isEmpty)
+        XCTAssertTrue(rewritten.contains("QUANTUM STUDIO"), "Verbatim quoted text must be preserved: \(rewritten)")
+        XCTAssertNil(done.rewriteError)
+        XCTAssertEqual(done.images.count, 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: paths.imageURL(done.images[0].filename).path))
+        XCTAssertTrue(phaseLock.withLock { sawEnhancing })
+        XCTAssertTrue(phaseLock.withLock { sawStep })
+        XCTAssertEqual(host.starts, 1)
+
+        print(String(format: "[RealEngineP2-Krea2] total=%.2fs rewrittenLen=%d", elapsed, rewritten.count))
+        await queue.shutdown()
+    }
+
+    /// Brief P2 real-engine test 2: Ideogram 4 generation with plain text prompt -> Gemma 4 E4B writes JSON caption
+    /// -> Ideogram 4 8-bit renders PNG through the real `qis-engine` in `GenerationQueue`.
+    func testRealEnhanceIdeogram4ThroughQueue() async throws {
+        let engineURL = Self.builtEngineURL()
+        guard FileManager.default.isExecutableFile(atPath: engineURL.path) else {
+            throw XCTSkip("Built qis-engine not found at \(engineURL.path)")
+        }
+        let modelsDir = URL(fileURLWithPath: "$QUANTUM_DEV_DATA/QIS/models", isDirectory: true)
+        let ideo = try XCTUnwrap(Catalogue.model(id: "ideogram-4"))
+        let settings = Settings(modelsDirectory: modelsDir.path)
+        guard WeightsResolver.resolve(model: ideo, settings: settings).isRunnable else {
+            throw XCTSkip("Ideogram 4 converted weights not installed in \(modelsDir.path)")
+        }
+        guard Rewriter.isInstalled(in: modelsDir) else {
+            throw XCTSkip("Gemma 4 E4B rewriter not installed in \(modelsDir.path)")
+        }
+
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("qis-real-p2-ideo4-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let paths = Paths(root: tempRoot.appendingPathComponent("data", isDirectory: true))
+        try paths.ensureDirectories()
+        try settings.save(to: paths.settingsURL)
+
+        let host = EngineHost(config: EngineHost.Config(
+            executable: engineURL,
+            logURL: paths.engineLogURL,
+            environment: ["MLX_CONV_WINOGRAD": "0"],
+            readyTimeoutSeconds: 30
+        ))
+        let store = try Store(paths: paths)
+        let queue = GenerationQueue(store: store, engine: host, paths: paths)
+        try queue.start()
+
+        let proj = try store.createProject(title: "Real P2 Ideogram4 Enhance")
+        let t0 = CFAbsoluteTimeGetCurrent()
+        let gen = try store.appendGeneration(
+            projectID: proj.id,
+            prompt: "a vintage travel poster reading \"ZURICH EXPRESS\" with a red mountain train",
+            modelID: "ideogram-4",
+            n: 1,
+            width: 512,
+            height: 512,
+            steps: 12,
+            params: GenerationParams(preset: "V4_TURBO_12", enhance: true),
+            seeds: [42],
+            createdAt: 10
+        )
+        try queue.enqueue(gen)
+        await queue.waitUntilIdle()
+        let elapsed = CFAbsoluteTimeGetCurrent() - t0
+
+        let done = try XCTUnwrap(store.getGeneration(id: gen.id))
+        XCTAssertEqual(done.status, .completed, "Ideogram4 enhanced generation failed: \(done.error ?? "none")")
+        let caption = try XCTUnwrap(done.rewrittenPrompt, "Expected Ideogram 4 JSON caption in rewrittenPrompt")
+        XCTAssertTrue(IdeogramCaptionHelper.isValidCaptionJSON(caption), "Caption must be valid Ideogram 4 JSON: \(caption)")
+        XCTAssertTrue(caption.contains("ZURICH EXPRESS"))
+        XCTAssertNil(done.rewriteError)
+        XCTAssertEqual(done.images.count, 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: paths.imageURL(done.images[0].filename).path))
+        XCTAssertEqual(host.starts, 1)
+
+        print(String(format: "[RealEngineP2-Ideogram4] total=%.2fs captionLen=%d", elapsed, caption.count))
+        await queue.shutdown()
+    }
 }

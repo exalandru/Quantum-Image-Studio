@@ -47,6 +47,8 @@ public struct GenerationParams: Codable, Equatable, Sendable {
     public var sourceImageFilename: String?
     /// Reference image filenames stored in the library (`images/`) for reference-image edits.
     public var referenceImages: [String]?
+    /// Whether the user enabled Enhance (local prompt rewriter) for this generation.
+    public var enhance: Bool?
 
     enum CodingKeys: String, CodingKey {
         case sampler
@@ -63,6 +65,7 @@ public struct GenerationParams: Codable, Equatable, Sendable {
         case sourceGenerationID = "source_generation_id"
         case sourceImageFilename = "source_image_filename"
         case referenceImages = "reference_images"
+        case enhance
     }
 
     public init(
@@ -79,7 +82,8 @@ public struct GenerationParams: Codable, Equatable, Sendable {
         upscaleModel: String? = nil,
         sourceGenerationID: String? = nil,
         sourceImageFilename: String? = nil,
-        referenceImages: [String]? = nil
+        referenceImages: [String]? = nil,
+        enhance: Bool? = nil
     ) {
         self.sampler = sampler
         self.preset = preset
@@ -95,6 +99,7 @@ public struct GenerationParams: Codable, Equatable, Sendable {
         self.sourceGenerationID = sourceGenerationID
         self.sourceImageFilename = sourceImageFilename
         self.referenceImages = referenceImages
+        self.enhance = enhance
     }
 }
 
@@ -885,6 +890,29 @@ public final class Store: @unchecked Sendable {
                 defer { sqlite3_finalize(stmt) }
                 bindText(stmt, 1, seedsJSON)
                 bindText(stmt, 2, id)
+                try stepDone(stmt)
+                guard let updated = try fetchGeneration(id: id) else {
+                    throw StoreError.generationNotFound(id)
+                }
+                return updated
+            }
+        }
+    }
+
+    /// Persists the rewritten prompt or rewrite error on a generation row.
+    @discardableResult
+    public func updateGenerationRewrite(
+        id: String,
+        rewrittenPrompt: String?,
+        rewriteError: String?
+    ) throws -> Generation {
+        try withLock {
+            try inTransaction {
+                let stmt = try prepare("UPDATE generations SET rewritten_prompt = ?, rewrite_error = ? WHERE id = ?;")
+                defer { sqlite3_finalize(stmt) }
+                bindOptionalText(stmt, 1, rewrittenPrompt)
+                bindOptionalText(stmt, 2, rewriteError)
+                bindText(stmt, 3, id)
                 try stepDone(stmt)
                 guard let updated = try fetchGeneration(id: id) else {
                     throw StoreError.generationNotFound(id)

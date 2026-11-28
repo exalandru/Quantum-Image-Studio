@@ -159,6 +159,11 @@ public struct MainView: View {
                     .zIndex(50)
             }
 
+            if app.showRewriterInstallSheet {
+                InstallRewriterSheet(app: app)
+                    .zIndex(50)
+            }
+
             if let target = app.upscaleTarget {
                 GeometryReader { geo in
                     let winFrame = geo.frame(in: .global)
@@ -254,6 +259,20 @@ public struct MainView: View {
         } message: { item in
             let freed = InstallModelSheet.formatGB(item.bytes)
             Text("Remove \(item.model.label) (\(item.bits) bits)? This will free \(freed) on disk. You can install it again later.")
+        }
+        .alert(
+            "Remove Prompt Rewriter?",
+            isPresented: $app.confirmRemoveRewriterAlert
+        ) {
+            Button("Remove", role: .destructive) {
+                app.performRemoveRewriter()
+            }
+            Button("Cancel", role: .cancel) {
+                app.confirmRemoveRewriterAlert = false
+            }
+        } message: {
+            let freed = InstallModelSheet.formatGB(app.rewriterInstalledBytes)
+            Text("Remove Gemma 4 E4B? This will free \(freed) on disk. You can install it again later.")
         }
     }
 }

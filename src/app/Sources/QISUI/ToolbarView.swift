@@ -319,7 +319,9 @@ private struct QueueJobRow: View {
         }
         if isRunning, let prog = app.progress, prog.generationID == job.id {
             var parts = [modelEntry.label]
-            if prog.loadingComponent != nil {
+            if prog.isEnhancing {
+                parts.append("Enhancing…")
+            } else if prog.loadingComponent != nil {
                 parts.append("loading")
             } else if prog.step > 0 {
                 parts.append("step \(prog.step) / \(prog.steps)")

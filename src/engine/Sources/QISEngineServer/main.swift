@@ -41,6 +41,7 @@ enum WorkItem {
     case generate(GenerateRequest)
     case convert(ConvertRequest)
     case upscale(UpscaleRequest)
+    case rewrite(RewriteRequest)
     case unload
 }
 
@@ -201,6 +202,43 @@ Thread.detachNewThread {
                 writer.emitError(id: reqId, code: .invalid, message: "\(error)")
             }
 
+        case "rewrite":
+            condition.lock()
+            let currentlyBusyRewrite = busy
+            condition.unlock()
+
+            if currentlyBusyRewrite {
+                let reqId = (obj["id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                if let reqId {
+                    writer.emitError(id: reqId, code: .busy, message: "engine is busy")
+                } else {
+                    writer.emitError(id: nil, code: .invalid, message: "rewrite requires a non-empty string field 'id'")
+                }
+                continue
+            }
+
+            do {
+                let req = try RequestValidator.parseAndValidateRewrite(obj)
+                condition.lock()
+                if busy {
+                    condition.unlock()
+                    writer.emitError(id: req.id, code: .busy, message: "engine is busy")
+                } else {
+                    busy = true
+                    activeRequestId = req.id
+                    cancelRequested = false
+                    pendingWork = .rewrite(req)
+                    lastActivity = Date()
+                    condition.broadcast()
+                    condition.unlock()
+                }
+            } catch let err as RequestValidationError {
+                writer.emitError(id: err.id, code: err.code, message: err.message)
+            } catch {
+                let reqId = obj["id"] as? String
+                writer.emitError(id: reqId, code: .invalid, message: "\(error)")
+            }
+
         case "cancel":
             guard let targetId = obj["id"] as? String, !targetId.isEmpty else {
                 writer.emitError(id: nil, code: .invalid, message: "cancel requires a non-empty string field 'id'")
@@ -310,6 +348,13 @@ while true {
         }
     case .upscale(let req):
         runner.runUpscale(req) {
+            condition.lock()
+            let cancelled = cancelRequested
+            condition.unlock()
+            return cancelled
+        }
+    case .rewrite(let req):
+        runner.runRewrite(req) {
             condition.lock()
             let cancelled = cancelRequested
             condition.unlock()

@@ -44,6 +44,22 @@ enum QISVerifyCLI {
             exit(exitCode)
         }
 
+        if args[1] == "--install-rewriter" {
+            let sema = DispatchSemaphore(value: 0)
+            var exitCode: Int32 = 0
+            Task.detached {
+                do {
+                    try await runCLIInstallRewriter()
+                } catch {
+                    fputs("[qis-verify] ERROR: \(error.localizedDescription)\n", stderr)
+                    exitCode = 1
+                }
+                sema.signal()
+            }
+            sema.wait()
+            exit(exitCode)
+        }
+
         let mode: VerifyMode
         if args[1] == "--install-sheet" {
             guard args.count >= 4 else {
@@ -87,6 +103,12 @@ enum QISVerifyCLI {
                 exit(2)
             }
             mode = .editVerify(outDir: URL(fileURLWithPath: args[2], isDirectory: true))
+        } else if args[1] == "--enhance-verify" {
+            guard args.count >= 3 else {
+                fputs("Usage: qis-verify --enhance-verify <out-dir>\n", stderr)
+                exit(2)
+            }
+            mode = .enhanceVerify(outDir: URL(fileURLWithPath: args[2], isDirectory: true))
         } else {
             mode = .fullWorkspace(outDir: URL(fileURLWithPath: args[1], isDirectory: true))
         }
@@ -128,6 +150,23 @@ enum QISVerifyCLI {
         await host.stopAndWait()
     }
 
+    nonisolated static func runCLIInstallRewriter() async throws {
+        let paths = Paths.standard()
+        let settings = try QISCore.Settings.load(from: paths.settingsURL)
+        let installer = RewriterInstaller()
+        fputs("[qis-verify] Installing Gemma 4 E4B rewriter -> \(Rewriter.weightsDirectory(in: settings.modelsDirectoryURL).path)\n", stderr)
+        let t0 = CFAbsoluteTimeGetCurrent()
+        let dir = try await installer.install(settings: settings) { prog in
+            if prog.phase == .copyingLocal || prog.phase == .downloading {
+                fputs("[qis-verify]   \(prog.phase.rawValue): \(prog.currentFile)\n", stderr)
+            }
+        }
+        let elapsed = CFAbsoluteTimeGetCurrent() - t0
+        let size = Rewriter.installedSizeBytes(in: settings.modelsDirectoryURL)
+        fputs(String(format: "[qis-verify] Installed rewriter at %@ (%.2f GB) in %.2fs\n",
+                     dir.path, Double(size) / 1e9, elapsed), stderr)
+    }
+
     nonisolated private static func resolveEngineURLForCLI() -> URL {
         let candidates = [
             "/Applications/QIS.app/Contents/MacOS/qis-engine",
@@ -149,6 +188,7 @@ enum VerifyMode {
     case upscaleVerify(outDir: URL)
     case refineVerify(outDir: URL)
     case editVerify(outDir: URL)
+    case enhanceVerify(outDir: URL)
     case fullWorkspace(outDir: URL)
 }
 
@@ -166,13 +206,18 @@ final class VerifyDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         let modelPaths: Paths
         switch mode {
-        case .refineVerify, .editVerify:
+        case .refineVerify, .editVerify, .enhanceVerify:
             let tmp = FileManager.default.temporaryDirectory
                 .appendingPathComponent("qis-verify-\(UUID().uuidString)", isDirectory: true)
             tempRoot = tmp
             modelPaths = Paths(root: tmp)
             try? modelPaths.ensureDirectories()
             if case .editVerify = mode {
+                let stdSettings = Paths.standard().settingsURL
+                if FileManager.default.fileExists(atPath: stdSettings.path) {
+                    try? FileManager.default.copyItem(at: stdSettings, to: modelPaths.settingsURL)
+                }
+            } else if case .enhanceVerify = mode {
                 let stdSettings = Paths.standard().settingsURL
                 if FileManager.default.fileExists(atPath: stdSettings.path) {
                     try? FileManager.default.copyItem(at: stdSettings, to: modelPaths.settingsURL)
@@ -217,6 +262,8 @@ final class VerifyDelegate: NSObject, NSApplicationDelegate {
                 await runRefineVerifyCapture(app: model, win: win, outDir: outDir)
             case .editVerify(let outDir):
                 await runEditVerifyCapture(app: model, win: win, outDir: outDir)
+            case .enhanceVerify(let outDir):
+                await runEnhanceVerifyCapture(app: model, win: win, outDir: outDir)
             case .fullWorkspace(let outDir):
                 await runFullWorkspaceCapture(app: model, win: win, outputDir: outDir)
             }
@@ -708,6 +755,91 @@ final class VerifyDelegate: NSObject, NSApplicationDelegate {
             try? await Task.sleep(nanoseconds: 450_000_000)
             capture(win: win, to: outDir.appendingPathComponent("e1-context-ideogram-hint.png"))
             fputs("[qis-verify] captured e1-context-ideogram-hint.png (hint=\(app.contextRowHint), btn=\(app.generateButtonTitle))\n", stderr)
+        }
+
+        app.shutdownOnQuit()
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        NSApp.terminate(nil)
+    }
+
+    private func runEnhanceVerifyCapture(app: AppModel, win: NSWindow, outDir: URL) async {
+        defer {
+            if let tmp = tempRoot {
+                try? FileManager.default.removeItem(at: tmp)
+            }
+        }
+        try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+        setWindowSize(win, width: 1440, height: 900)
+        try? await Task.sleep(nanoseconds: 350_000_000)
+
+        let repoRoot = URL(fileURLWithPath: "$QUANTUM_DEV_DATA/Projects/Quantum-Diffusion-Server")
+        let sampleSrc = repoRoot.appendingPathComponent("build/agents/s3-bench-1024x1024.png")
+
+        if let proj = try? app.store.createProject(title: "Prompt Enhance Study") {
+            let imgName = "p2-sample.png"
+            if FileManager.default.fileExists(atPath: sampleSrc.path) {
+                let dst = app.paths.imageURL(imgName)
+                try? FileManager.default.copyItem(at: sampleSrc, to: dst)
+                _ = try? ThumbnailGenerator.generate(from: dst, to: app.paths.thumbnailURL(imgName))
+            }
+
+            if let enhGen = try? app.store.appendGeneration(
+                projectID: proj.id,
+                prompt: "a neon sign reading \"QUANTUM STUDIO\" in a rainy Tokyo alleyway at night",
+                rewrittenPrompt: "A glowing crimson neon sign reading \"QUANTUM STUDIO\" mounted in weathered dark aluminium lettering above a narrow rain-slicked Tokyo alleyway at night, reflections shimmering across wet dark asphalt and puddles, warm tungsten glow spilling from shuttered shopfronts, fine mist drifting through cool night air, moody cinematic atmosphere, medium-wide street-level framing with deep perspective.",
+                modelID: "krea-2-turbo",
+                n: 1,
+                width: 1024,
+                height: 1024,
+                steps: 8,
+                params: GenerationParams(sampler: "er_sde", enhance: true),
+                seeds: [42],
+                createdAt: Date().timeIntervalSince1970 - 30
+            ) {
+                _ = try? app.store.transitionGeneration(id: enhGen.id, to: .running)
+                _ = try? app.store.addImage(generationID: enhGen.id, position: 0, filename: imgName, seed: 42, width: 1024, height: 1024)
+                _ = try? app.store.transitionGeneration(id: enhGen.id, to: .completed)
+
+                app.selectProject(proj.id)
+                app.setWorkspaceTab(.prompts)
+                app.toast = nil
+
+                // 1. Composer with Enhance on
+                app.selectModel("krea-2-turbo")
+                app.composerEnhance = true
+                app.prompt = "a red ceramic mug on a weathered oak table, warm morning sunlight"
+                app.forceExpandEnhancedPromptGroupID = nil
+                try? await Task.sleep(nanoseconds: 450_000_000)
+                capture(win: win, to: outDir.appendingPathComponent("p2-composer-enhance-on.png"))
+                fputs("[qis-verify] captured p2-composer-enhance-on.png\n", stderr)
+
+                // 2. Entry with "Enhanced prompt" open
+                app.forceExpandEnhancedPromptGroupID = enhGen.groupID
+                try? await Task.sleep(nanoseconds: 450_000_000)
+                capture(win: win, to: outDir.appendingPathComponent("p2-entry-enhanced-open.png"))
+                fputs("[qis-verify] captured p2-entry-enhanced-open.png\n", stderr)
+
+                // 3. Ideogram 4 selected (locked Enhance toggle)
+                app.forceExpandEnhancedPromptGroupID = nil
+                app.selectModel("ideogram-4")
+                app.prompt = "a vintage travel poster reading \"ZURICH EXPRESS\" with a red mountain train"
+                try? await Task.sleep(nanoseconds: 450_000_000)
+                capture(win: win, to: outDir.appendingPathComponent("p2-ideogram-locked.png"))
+                fputs("[qis-verify] captured p2-ideogram-locked.png\n", stderr)
+
+                // 4. Component install sheet
+                app.openRewriterInstallSheet(pendingAction: .enableEnhance)
+                try? await Task.sleep(nanoseconds: 450_000_000)
+                capture(win: win, to: outDir.appendingPathComponent("p2-rewriter-sheet.png"))
+                fputs("[qis-verify] captured p2-rewriter-sheet.png\n", stderr)
+                app.closeRewriterInstallSheet()
+            }
+        }
+
+        for (k, rect) in ControlFrameRegistry.shared.frames.sorted(by: { $0.key < $1.key })
+            where k.contains("enhance") || k.contains("rewriter")
+        {
+            fputs(String(format: "[qis-verify] FRAME %@: w=%.1f h=%.1f\n", k, rect.width, rect.height), stderr)
         }
 
         app.shutdownOnQuit()

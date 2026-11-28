@@ -38,6 +38,10 @@ let convertTensorDelayMs = Int(env["FAKE_ENGINE_CONVERT_DELAY_MS"] ?? "10") ?? 1
 let convertTensorsPerComponent = Int(env["FAKE_ENGINE_CONVERT_TENSORS"] ?? "4") ?? 4
 let upscaleTiles = Int(env["FAKE_ENGINE_UPSCALE_TILES"] ?? "4") ?? 4
 let upscaleTileDelayMs = Int(env["FAKE_ENGINE_UPSCALE_DELAY_MS"] ?? "10") ?? 10
+let rewriteMode = env["FAKE_ENGINE_REWRITE_MODE"] ?? "succeed"
+let rewriteDelayMs = Int(env["FAKE_ENGINE_REWRITE_DELAY_MS"] ?? "20") ?? 20
+let rewriteCustomOutput = env["FAKE_ENGINE_REWRITE_OUTPUT"]
+let rewriteErrorMessage = env["FAKE_ENGINE_REWRITE_ERROR"] ?? "scripted rewrite failure"
 
 if mode == "ignore_quit" {
     signal(SIGTERM, SIG_IGN)
@@ -131,8 +135,10 @@ var quitRequested = false
 var pendingGenerate: [String: Any]?
 var pendingConvert: [String: Any]?
 var pendingUpscale: [String: Any]?
+var pendingRewrite: [String: Any]?
 var pendingUnload = false
 var loadedFamily: String?
+var rewriterLoaded = false
 
 Thread.detachNewThread {
     while let line = readLine(strippingNewline: true) {
@@ -199,6 +205,24 @@ Thread.detachNewThread {
                 cond.unlock()
             }
 
+        case "rewrite":
+            appendRequestLog(line)
+            cond.lock()
+            if busy {
+                let reqID = obj["id"] as? String
+                cond.unlock()
+                var payload: [String: Any] = ["event": "error", "code": "busy", "message": "engine is busy"]
+                if let reqID { payload["id"] = reqID }
+                emit(payload)
+            } else {
+                busy = true
+                activeID = obj["id"] as? String
+                cancelRequested = false
+                pendingRewrite = obj
+                cond.broadcast()
+                cond.unlock()
+            }
+
         case "cancel":
             let targetID = obj["id"] as? String
             cond.lock()
@@ -248,10 +272,10 @@ Thread.detachNewThread {
 
 while true {
     cond.lock()
-    while pendingGenerate == nil && pendingConvert == nil && pendingUpscale == nil && !pendingUnload && !quitRequested {
+    while pendingGenerate == nil && pendingConvert == nil && pendingUpscale == nil && pendingRewrite == nil && !pendingUnload && !quitRequested {
         cond.wait()
     }
-    if pendingGenerate == nil && pendingConvert == nil && pendingUpscale == nil && !pendingUnload && quitRequested {
+    if pendingGenerate == nil && pendingConvert == nil && pendingUpscale == nil && pendingRewrite == nil && !pendingUnload && quitRequested {
         cond.unlock()
         break
     }
@@ -261,13 +285,71 @@ while true {
     pendingConvert = nil
     let upsc = pendingUpscale
     pendingUpscale = nil
+    let rw = pendingRewrite
+    pendingRewrite = nil
     let doUnload = pendingUnload
     pendingUnload = false
     cond.unlock()
 
     if doUnload {
         loadedFamily = nil
+        rewriterLoaded = false
         emit(["event": "unloaded"])
+    } else if let obj = rw {
+        let id = (obj["id"] as? String) ?? "unknown"
+        let target = (obj["target"] as? String) ?? "krea2"
+        let prompt = (obj["prompt"] as? String) ?? ""
+
+        if !rewriterLoaded {
+            emit(["event": "loading", "id": id, "component": "rewriter"])
+            emit(["event": "loaded", "id": id, "component": "rewriter", "seconds": 0.01])
+            rewriterLoaded = true
+        }
+
+        let chunks = max(1, rewriteDelayMs / 10)
+        var wasCancelled = false
+        for _ in 0..<chunks {
+            cond.lock()
+            let c = cancelRequested
+            cond.unlock()
+            if c {
+                wasCancelled = true
+                break
+            }
+            if rewriteDelayMs > 0 {
+                usleep(10_000)
+            }
+        }
+        if !wasCancelled {
+            cond.lock()
+            wasCancelled = cancelRequested
+            cond.unlock()
+        }
+
+        if wasCancelled {
+            emit(["event": "cancelled", "id": id])
+        } else if rewriteMode == "fail" || mode == "fail" {
+            emit(["event": "error", "id": id, "code": errorCode, "message": rewriteErrorMessage])
+        } else {
+            var payload: [String: Any] = [
+                "event": "done",
+                "id": id,
+                "seconds": 0.05,
+                "peakMemoryGB": 4.9,
+                "promptTokens": 120,
+                "generationTokens": 80,
+                "retried": false,
+            ]
+            if target == "ideogram4" {
+                let caption = rewriteCustomOutput ?? """
+                {"high_level_description":"A rich editorial scene of \(prompt) in warm natural light.","style_description":{"aesthetics":"clean natural photography","lighting":"soft daylight","photo":"50mm lens","medium":"photograph"},"compositional_deconstruction":{"background":"A softly blurred studio backdrop.","elements":[{"type":"obj","desc":"The main subject of \(prompt)."}]}}
+                """
+                payload["caption"] = caption
+            } else {
+                payload["prompt"] = rewriteCustomOutput ?? "Enhanced: \(prompt), warm morning light, rich textures and shallow depth of field."
+            }
+            emit(payload)
+        }
     } else if let obj = upsc {
         let id = (obj["id"] as? String) ?? "unknown"
         let scale = (obj["scale"] as? Int) ?? 4

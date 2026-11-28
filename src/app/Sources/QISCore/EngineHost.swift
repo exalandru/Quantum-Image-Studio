@@ -7,6 +7,7 @@ public enum EngineComponent: String, Codable, Equatable, Sendable {
     case textEncoder = "text_encoder"
     case transformer = "transformer"
     case vae = "vae"
+    case rewriter = "rewriter"
 }
 
 public enum EngineStage: String, Codable, Equatable, Sendable {
@@ -33,6 +34,16 @@ public enum EngineEvent: Equatable, Sendable {
     case image(id: String, image: Int, seed: UInt64, out: String, seconds: Double)
     case progress(id: String, tile: Int, tiles: Int)
     case done(id: String, width: Int, height: Int, seconds: Double, peakMemoryGB: Double)
+    case rewriteDone(
+        id: String,
+        prompt: String?,
+        caption: String?,
+        seconds: Double,
+        peakMemoryGB: Double,
+        promptTokens: Int,
+        generationTokens: Int,
+        retried: Bool
+    )
     case convertProgress(id: String, component: String, tensor: Int, tensors: Int, bytesWritten: Int64)
     case converted(id: String, out: String, bytes: Int64, seconds: Double, peakMemoryGB: Double)
     case cancelled(id: String, completed: [Int])
@@ -116,10 +127,28 @@ public enum EngineEventParser {
 
         case "done":
             guard let id = obj["id"] as? String,
-                  let width = intValue(obj["width"]),
-                  let height = intValue(obj["height"]),
                   let seconds = doubleValue(obj["seconds"]),
                   let peakMemoryGB = doubleValue(obj["peakMemoryGB"])
+            else { return nil }
+            if obj["prompt"] != nil || obj["caption"] != nil {
+                let prompt = obj["prompt"] as? String
+                let caption = obj["caption"] as? String
+                let promptTokens = intValue(obj["promptTokens"]) ?? 0
+                let genTokens = intValue(obj["generationTokens"]) ?? 0
+                let retried = (obj["retried"] as? Bool) ?? false
+                return .rewriteDone(
+                    id: id,
+                    prompt: prompt,
+                    caption: caption,
+                    seconds: seconds,
+                    peakMemoryGB: peakMemoryGB,
+                    promptTokens: promptTokens,
+                    generationTokens: genTokens,
+                    retried: retried
+                )
+            }
+            guard let width = intValue(obj["width"]),
+                  let height = intValue(obj["height"])
             else { return nil }
             return .done(id: id, width: width, height: height, seconds: seconds, peakMemoryGB: peakMemoryGB)
 
@@ -304,6 +333,48 @@ public enum EngineUpscaleOutcome: Equatable, Sendable {
     case died(message: String, exitCode: Int32, signal: Int32?)
 }
 
+/// Wire payload for `PROTOCOL.md` `rewrite` request.
+public struct EngineRewriteRequest: Codable, Equatable, Sendable {
+    public var cmd: String
+    public var id: String
+    public var weights: String
+    public var target: String
+    public var prompt: String
+
+    public init(
+        id: String,
+        weights: String,
+        target: String,
+        prompt: String
+    ) {
+        self.cmd = "rewrite"
+        self.id = id
+        self.weights = weights
+        self.target = target
+        self.prompt = prompt
+    }
+
+    public func toJSONData() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return try encoder.encode(self)
+    }
+}
+
+public enum EngineRewriteOutcome: Equatable, Sendable {
+    case done(
+        text: String,
+        seconds: Double,
+        peakMemoryGB: Double,
+        promptTokens: Int,
+        generationTokens: Int,
+        retried: Bool
+    )
+    case cancelled
+    case error(code: EngineErrorCode, message: String)
+    case died(message: String, exitCode: Int32, signal: Int32?)
+}
+
 public enum EngineHostError: Error, LocalizedError, Equatable {
     case pipeFailed(errno: Int32)
     case spawnFailed(path: String, errno: Int32, message: String)
@@ -443,6 +514,12 @@ public final class EngineHost: @unchecked Sendable {
         let finish: (EngineUpscaleOutcome) -> Void
     }
 
+    private struct ActiveRewrite {
+        let id: String
+        let onEvent: (@Sendable (EngineEvent) -> Void)?
+        let finish: (EngineRewriteOutcome) -> Void
+    }
+
     private struct ActiveUnload {
         let finish: (Result<Void, Error>) -> Void
     }
@@ -459,6 +536,7 @@ public final class EngineHost: @unchecked Sendable {
     private var activeGenerate: ActiveGenerate?
     private var activeConvert: ActiveConvert?
     private var activeUpscale: ActiveUpscale?
+    private var activeRewrite: ActiveRewrite?
     private var activeUnload: ActiveUnload?
     private var gpuSlotHeld = false
     private var gpuWaiters: [CheckedContinuation<Void, Never>] = []
@@ -492,7 +570,11 @@ public final class EngineHost: @unchecked Sendable {
     public var isBusy: Bool {
         lock.lock()
         defer { lock.unlock() }
-        return activeGenerate != nil || activeConvert != nil || activeUpscale != nil || activeUnload != nil
+        return activeGenerate != nil
+            || activeConvert != nil
+            || activeUpscale != nil
+            || activeRewrite != nil
+            || activeUnload != nil
     }
 
     public var isConverting: Bool {
@@ -632,7 +714,7 @@ public final class EngineHost: @unchecked Sendable {
                 guard let activeSession = session, activeSession.isReady else {
                     return .failure(EngineHostError.writeFailed(message: "Engine is not running"))
                 }
-                guard activeGenerate == nil, activeConvert == nil, activeUpscale == nil, activeUnload == nil else {
+                guard activeGenerate == nil, activeConvert == nil, activeUpscale == nil, activeRewrite == nil, activeUnload == nil else {
                     return .failure(EngineHostError.busy)
                 }
                 lastUse = clock()
@@ -671,7 +753,7 @@ public final class EngineHost: @unchecked Sendable {
                 guard let activeSession = session, activeSession.isReady else {
                     return .failure(EngineHostError.writeFailed(message: "Engine is not running"))
                 }
-                guard activeGenerate == nil, activeConvert == nil, activeUpscale == nil, activeUnload == nil else {
+                guard activeGenerate == nil, activeConvert == nil, activeUpscale == nil, activeRewrite == nil, activeUnload == nil else {
                     return .failure(EngineHostError.busy)
                 }
                 lastUse = clock()
@@ -712,7 +794,7 @@ public final class EngineHost: @unchecked Sendable {
                 guard let activeSession = session, activeSession.isReady else {
                     return .failure(EngineHostError.writeFailed(message: "Engine is not running"))
                 }
-                guard activeGenerate == nil, activeConvert == nil, activeUpscale == nil, activeUnload == nil else {
+                guard activeGenerate == nil, activeConvert == nil, activeUpscale == nil, activeRewrite == nil, activeUnload == nil else {
                     return .failure(EngineHostError.busy)
                 }
                 lastUse = clock()
@@ -738,6 +820,45 @@ public final class EngineHost: @unchecked Sendable {
         }
     }
 
+    /// Sends one `rewrite` request and awaits its terminal outcome (`done`, `cancelled`, `error`, or `died`).
+    public func rewrite(
+        _ request: EngineRewriteRequest,
+        onEvent: (@Sendable (EngineEvent) -> Void)? = nil
+    ) async throws -> EngineRewriteOutcome {
+        try await startIfNeeded()
+        let wireData = try request.toJSONData()
+
+        return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<EngineRewriteOutcome, Error>) in
+            let fdResult: Result<Int32, Error> = lock.withLock {
+                guard let activeSession = session, activeSession.isReady else {
+                    return .failure(EngineHostError.writeFailed(message: "Engine is not running"))
+                }
+                guard activeGenerate == nil, activeConvert == nil, activeUpscale == nil, activeRewrite == nil, activeUnload == nil else {
+                    return .failure(EngineHostError.busy)
+                }
+                lastUse = clock()
+                activeRewrite = ActiveRewrite(id: request.id, onEvent: onEvent) { outcome in
+                    cont.resume(returning: outcome)
+                }
+                return .success(activeSession.stdinFD)
+            }
+            switch fdResult {
+            case .failure(let err):
+                cont.resume(throwing: err)
+            case .success(let fd):
+                if !writeLine(wireData, to: fd) {
+                    let pending: ActiveRewrite? = lock.withLock {
+                        let p = activeRewrite
+                        activeRewrite = nil
+                        lastUse = clock()
+                        return p
+                    }
+                    pending?.finish(.died(message: "Failed to write rewrite request to engine stdin", exitCode: -1, signal: nil))
+                }
+            }
+        }
+    }
+
     /// Sends cooperative `cancel` for the given request ID.
     public func cancel(id: String) {
         let fd = lock.withLock { session?.stdinFD ?? -1 }
@@ -756,7 +877,7 @@ public final class EngineHost: @unchecked Sendable {
         }
         let pre: PreCheck = lock.withLock {
             guard let activeSession = session, activeSession.isReady else { return .notRunning }
-            guard activeGenerate == nil, activeConvert == nil, activeUpscale == nil, activeUnload == nil else { return .busy }
+            guard activeGenerate == nil, activeConvert == nil, activeUpscale == nil, activeRewrite == nil, activeUnload == nil else { return .busy }
             return .proceed
         }
         switch pre {
@@ -773,7 +894,7 @@ public final class EngineHost: @unchecked Sendable {
             }
             let action: StartUnload = lock.withLock {
                 guard let activeSession = session, activeSession.isReady else { return .notRunning }
-                guard activeGenerate == nil, activeConvert == nil, activeUpscale == nil, activeUnload == nil else { return .busy }
+                guard activeGenerate == nil, activeConvert == nil, activeUpscale == nil, activeRewrite == nil, activeUnload == nil else { return .busy }
                 lastUse = clock()
                 activeUnload = ActiveUnload { result in
                     cont.resume(with: result)
@@ -828,6 +949,7 @@ public final class EngineHost: @unchecked Sendable {
             && activeGenerate == nil
             && activeConvert == nil
             && activeUpscale == nil
+            && activeRewrite == nil
             && activeUnload == nil
             && clock().timeIntervalSince(lastUse) >= limit
         lock.unlock()
@@ -890,6 +1012,8 @@ public final class EngineHost: @unchecked Sendable {
         activeConvert = nil
         let upsc = activeUpscale
         activeUpscale = nil
+        let rw = activeRewrite
+        activeRewrite = nil
         let unl = activeUnload
         activeUnload = nil
         lock.unlock()
@@ -909,6 +1033,7 @@ public final class EngineHost: @unchecked Sendable {
         gen?.finish(.died(message: "The engine was stopped", exitCode: 0, signal: nil))
         conv?.finish(.died(message: "The engine was stopped", exitCode: 0, signal: nil))
         upsc?.finish(.died(message: "The engine was stopped", exitCode: 0, signal: nil))
+        rw?.finish(.died(message: "The engine was stopped", exitCode: 0, signal: nil))
         unl?.finish(.failure(EngineHostError.writeFailed(message: "The engine was stopped")))
         onStop?(reason)
         return activeSession
@@ -1076,8 +1201,24 @@ public final class EngineHost: @unchecked Sendable {
             pending?.finish(.success(()))
 
         case .loading(let id, _),
-             .loaded(let id, _, _),
-             .stage(let id, _),
+             .loaded(let id, _, _):
+            lock.lock()
+            guard session === sourceSession else { lock.unlock(); return }
+            if let pending = activeGenerate, pending.id == id {
+                if case .loaded = event {
+                    residentFamily = pending.family
+                }
+                lock.unlock()
+                pending.onEvent?(event)
+            } else if let pending = activeRewrite, pending.id == id {
+                lastUse = clock()
+                lock.unlock()
+                pending.onEvent?(event)
+            } else {
+                lock.unlock()
+            }
+
+        case .stage(let id, _),
              .step(let id, _, _, _, _),
              .preview(let id, _, _, _, _),
              .image(let id, _, _, _, _):
@@ -1085,9 +1226,6 @@ public final class EngineHost: @unchecked Sendable {
             guard session === sourceSession, let pending = activeGenerate, pending.id == id else {
                 lock.unlock()
                 return
-            }
-            if case .loaded = event {
-                residentFamily = pending.family
             }
             lock.unlock()
             pending.onEvent?(event)
@@ -1121,6 +1259,26 @@ public final class EngineHost: @unchecked Sendable {
             } else {
                 lock.unlock()
             }
+
+        case .rewriteDone(let id, let prompt, let caption, let seconds, let peakMemoryGB, let promptTokens, let generationTokens, let retried):
+            lock.lock()
+            guard session === sourceSession, let pending = activeRewrite, pending.id == id else {
+                lock.unlock()
+                return
+            }
+            activeRewrite = nil
+            lastUse = clock()
+            lock.unlock()
+            pending.onEvent?(event)
+            let text = caption ?? prompt ?? ""
+            pending.finish(.done(
+                text: text,
+                seconds: seconds,
+                peakMemoryGB: peakMemoryGB,
+                promptTokens: promptTokens,
+                generationTokens: generationTokens,
+                retried: retried
+            ))
 
         case .convertProgress(let id, _, _, _, _):
             lock.lock()
@@ -1165,6 +1323,12 @@ public final class EngineHost: @unchecked Sendable {
                 lock.unlock()
                 pending.onEvent?(event)
                 pending.finish(.cancelled)
+            } else if let pending = activeRewrite, pending.id == id {
+                activeRewrite = nil
+                lastUse = clock()
+                lock.unlock()
+                pending.onEvent?(event)
+                pending.finish(.cancelled)
             } else {
                 lock.unlock()
             }
@@ -1190,6 +1354,12 @@ public final class EngineHost: @unchecked Sendable {
                 lock.unlock()
                 pending.onEvent?(event)
                 pending.finish(.error(code: code, message: message))
+            } else if let id, let pending = activeRewrite, pending.id == id {
+                activeRewrite = nil
+                lastUse = clock()
+                lock.unlock()
+                pending.onEvent?(event)
+                pending.finish(.error(code: code, message: message))
             } else if id == nil, let unloadPending = activeUnload {
                 activeUnload = nil
                 lastUse = clock()
@@ -1210,6 +1380,7 @@ public final class EngineHost: @unchecked Sendable {
         var gen: ActiveGenerate?
         var conv: ActiveConvert?
         var upsc: ActiveUpscale?
+        var rw: ActiveRewrite?
         var unl: ActiveUnload?
 
         if wasCurrent {
@@ -1227,6 +1398,8 @@ public final class EngineHost: @unchecked Sendable {
             activeConvert = nil
             upsc = activeUpscale
             activeUpscale = nil
+            rw = activeRewrite
+            activeRewrite = nil
             unl = activeUnload
             activeUnload = nil
         }
@@ -1250,6 +1423,9 @@ public final class EngineHost: @unchecked Sendable {
         }
         if let upsc {
             upsc.finish(.died(message: desc.message, exitCode: desc.exitCode, signal: desc.signal))
+        }
+        if let rw {
+            rw.finish(.died(message: desc.message, exitCode: desc.exitCode, signal: desc.signal))
         }
         if let unl {
             unl.finish(.failure(EngineHostError.writeFailed(message: desc.message)))

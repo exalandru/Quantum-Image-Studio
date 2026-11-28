@@ -91,6 +91,8 @@ public struct Settings: Codable, Equatable, Sendable {
     public var composerResolutionMP: Double?
     /// Persisted Anima variant (`"aesthetic"` or `"turbo"`).
     public var composerAnimaVariant: String?
+    /// Persisted Enhance toggle state in the composer.
+    public var composerEnhance: Bool
     /// Last chosen upscaler model (`"photo"` or `"illustration"`) per source kind (`"anima"` or `"other"`).
     public var upscaleModelByKind: [String: String]
     /// Last chosen upscale factor (`2` or `4`).
@@ -129,6 +131,7 @@ public struct Settings: Codable, Equatable, Sendable {
         composerOrientation: String? = nil,
         composerResolutionMP: Double? = nil,
         composerAnimaVariant: String? = nil,
+        composerEnhance: Bool = false,
         upscaleModelByKind: [String: String] = [:],
         upscaleScale: Int? = nil,
         unknownFields: [String: JSONValue] = [:]
@@ -143,6 +146,7 @@ public struct Settings: Codable, Equatable, Sendable {
         self.composerOrientation = composerOrientation
         self.composerResolutionMP = composerResolutionMP
         self.composerAnimaVariant = composerAnimaVariant
+        self.composerEnhance = composerEnhance
         self.upscaleModelByKind = upscaleModelByKind
         self.upscaleScale = upscaleScale
         self.unknownFields = unknownFields
@@ -159,6 +163,7 @@ public struct Settings: Codable, Equatable, Sendable {
         case composerOrientation
         case composerResolutionMP
         case composerAnimaVariant
+        case composerEnhance
         case upscaleModelByKind
         case upscaleScale
     }
@@ -218,6 +223,10 @@ public struct Settings: Codable, Equatable, Sendable {
             String.self,
             forKey: DynamicCodingKey(stringValue: KnownKey.composerAnimaVariant.rawValue)
         )
+        self.composerEnhance = try container.decodeIfPresent(
+            Bool.self,
+            forKey: DynamicCodingKey(stringValue: KnownKey.composerEnhance.rawValue)
+        ) ?? false
         self.upscaleModelByKind = try container.decodeIfPresent(
             [String: String].self,
             forKey: DynamicCodingKey(stringValue: KnownKey.upscaleModelByKind.rawValue)
@@ -263,6 +272,7 @@ public struct Settings: Codable, Equatable, Sendable {
         if let composerAnimaVariant {
             try container.encode(composerAnimaVariant, forKey: DynamicCodingKey(stringValue: KnownKey.composerAnimaVariant.rawValue))
         }
+        try container.encode(composerEnhance, forKey: DynamicCodingKey(stringValue: KnownKey.composerEnhance.rawValue))
         if !upscaleModelByKind.isEmpty {
             try container.encode(upscaleModelByKind, forKey: DynamicCodingKey(stringValue: KnownKey.upscaleModelByKind.rawValue))
         }

@@ -52,7 +52,7 @@ struct ComposerView: View {
                                 .foregroundStyle(Theme.muted)
                         }
                         .padding(.horizontal, 12)
-                        .frame(minWidth: 200)
+                        .frame(minWidth: 168)
                         .frame(height: Theme.controlH)
                         .background(RoundedRectangle(cornerRadius: Theme.radius).fill(Theme.sunken))
                         .overlay(RoundedRectangle(cornerRadius: Theme.radius).stroke(Theme.line, lineWidth: 1))
@@ -137,12 +137,35 @@ struct ComposerView: View {
                     .trackControlFrame("composer.stepper")
                     .help("Images per prompt (1–16)")
 
+                    // Enhance toggle (per mockup, right before Generate; locked on for Ideogram 4)
+                    Button {
+                        app.toggleEnhance()
+                    } label: {
+                        HStack(spacing: Theme.s1) {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: Theme.icon, weight: .regular))
+                            Text("Enhance")
+                                .lineLimit(1)
+                            if app.isEnhanceLockedForSelectedModel {
+                                Image(systemName: "lock.fill")
+                                    .font(.system(size: 11, weight: .regular))
+                                    .opacity(0.85)
+                            }
+                        }
+                    }
+                    .buttonStyle(QISButtonStyle(kind: app.isEnhanceEffectiveOn ? .on : .normal, size: .l))
+                    .fixedSize(horizontal: true, vertical: false)
+                    .accessibilityIdentifier("composer.enhance")
+                    .trackControlFrame("composer.enhance")
+                    .help(app.enhanceToggleTooltip)
+
                     // Generate button (never disabled; states what is missing)
                     Button {
                         app.submitGenerate()
                     } label: {
                         HStack(spacing: Theme.s1) {
                             Text(app.generateButtonTitle)
+                                .lineLimit(1)
                             if app.generateErrorLabel == nil
                                 && app.installState(for: model) != .notDownloaded
                                 && app.installState(for: model) != .needsUpdate
@@ -150,9 +173,10 @@ struct ComposerView: View {
                                 KbdBadge(text: "⌘↩", dark: true)
                             }
                         }
-                        .frame(minWidth: 132)
+                        .frame(minWidth: 120)
                     }
                     .buttonStyle(QISButtonStyle(kind: .primary, size: .l))
+                    .fixedSize(horizontal: true, vertical: false)
                     .accessibilityIdentifier("composer.generate")
                     .trackControlFrame("composer.generate")
                 }

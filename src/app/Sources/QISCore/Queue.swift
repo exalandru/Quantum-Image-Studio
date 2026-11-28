@@ -86,6 +86,8 @@ public struct QueueProgress: Equatable, Sendable {
     public var previewJPEGData: Data?
     /// 1-based step index corresponding to `previewJPEGData`.
     public var previewStep: Int
+    /// True while this job is in its prompt-enhancement (`rewrite`) phase.
+    public var isEnhancing: Bool
     /// True when this progress update belongs to an upscale job.
     public var isUpscale: Bool
     /// 1-based completed tile count during an upscale job.
@@ -113,6 +115,7 @@ public struct QueueProgress: Equatable, Sendable {
         etaSeconds: Double?,
         previewJPEGData: Data? = nil,
         previewStep: Int = 0,
+        isEnhancing: Bool = false,
         isUpscale: Bool = false,
         tile: Int = 0,
         tiles: Int = 0,
@@ -130,6 +133,7 @@ public struct QueueProgress: Equatable, Sendable {
         self.etaSeconds = etaSeconds
         self.previewJPEGData = previewJPEGData
         self.previewStep = previewStep
+        self.isEnhancing = isEnhancing
         self.isUpscale = isUpscale
         self.tile = tile
         self.tiles = tiles
@@ -538,12 +542,177 @@ public final class GenerationQueue: @unchecked Sendable {
             resolvedReferences = refPaths
         }
 
+        // 5. Optional / required prompt rewrite phase (single job: rewrite -> generate)
+        let isIdeogram = model.family == .ideogram4
+        let ideogramAlreadyJSON = isIdeogram && IdeogramCaptionHelper.isValidCaptionJSON(runningJob.prompt)
+        let needsRewrite: Bool
+        if isIdeogram {
+            needsRewrite = !ideogramAlreadyJSON
+        } else {
+            needsRewrite = (runningJob.params.enhance == true)
+        }
+
+        let expectedSteps: Int
+        if let initImg = resolvedInit {
+            expectedSteps = Catalogue.actualImg2ImgSteps(steps: runningJob.steps, strength: initImg.strength)
+        } else {
+            expectedSteps = runningJob.steps
+        }
+
+        // Acquire the single GPU slot across rewrite -> generate so they execute atomically as one job.
+        await engine.acquireGPUSlot()
+        defer { engine.releaseGPUSlot() }
+
+        var effectivePrompt = runningJob.prompt
+
+        if needsRewrite {
+            if lock.withLock({ cancelledActiveID == runningJob.id }) {
+                finish(id: runningJob.id, status: .cancelled, error: nil)
+                return
+            }
+
+            let rewriterInstalled = Rewriter.isInstalled(in: settings.modelsDirectoryURL)
+            if !rewriterInstalled {
+                let reason = "Rewriter model (Gemma 4 E4B) is not installed"
+                if isIdeogram {
+                    if let updated = try? store.updateGenerationRewrite(
+                        id: runningJob.id,
+                        rewrittenPrompt: nil,
+                        rewriteError: reason
+                    ) {
+                        notifyGeneration(updated)
+                    }
+                    finish(id: runningJob.id, status: .failed, error: "Enhance failed: \(reason)")
+                    return
+                } else {
+                    if let updated = try? store.updateGenerationRewrite(
+                        id: runningJob.id,
+                        rewrittenPrompt: nil,
+                        rewriteError: reason
+                    ) {
+                        notifyGeneration(updated)
+                    }
+                }
+            } else {
+                updateProgress(QueueProgress(
+                    generationID: runningJob.id,
+                    imageIndex: 0,
+                    imageCount: count,
+                    step: 0,
+                    steps: expectedSteps,
+                    stage: nil,
+                    loadingComponent: nil,
+                    etaSeconds: nil,
+                    isEnhancing: true
+                ))
+
+                let rewriterDir = Rewriter.weightsDirectory(in: settings.modelsDirectoryURL)
+                let rewriteReq = EngineRewriteRequest(
+                    id: runningJob.id,
+                    weights: rewriterDir.path,
+                    target: model.family.rawValue,
+                    prompt: runningJob.prompt
+                )
+
+                let rewriteOutcome: EngineRewriteOutcome
+                do {
+                    rewriteOutcome = try await engine.rewrite(rewriteReq) { [weak self] event in
+                        guard let self else { return }
+                        if case .loading(_, let comp) = event {
+                            self.updateProgress(QueueProgress(
+                                generationID: runningJob.id,
+                                imageIndex: 0,
+                                imageCount: count,
+                                step: 0,
+                                steps: expectedSteps,
+                                stage: nil,
+                                loadingComponent: comp,
+                                etaSeconds: nil,
+                                isEnhancing: true
+                            ))
+                        } else if case .loaded = event {
+                            self.updateProgress(QueueProgress(
+                                generationID: runningJob.id,
+                                imageIndex: 0,
+                                imageCount: count,
+                                step: 0,
+                                steps: expectedSteps,
+                                stage: nil,
+                                loadingComponent: nil,
+                                etaSeconds: nil,
+                                isEnhancing: true
+                            ))
+                        }
+                    }
+                } catch {
+                    let msg = error.localizedDescription
+                    if let updated = try? store.updateGenerationRewrite(
+                        id: runningJob.id,
+                        rewrittenPrompt: nil,
+                        rewriteError: msg
+                    ) {
+                        notifyGeneration(updated)
+                    }
+                    if isIdeogram {
+                        finish(id: runningJob.id, status: .failed, error: "Enhance failed: \(msg)")
+                        return
+                    }
+                    rewriteOutcome = .error(code: .internal, message: msg)
+                }
+
+                switch rewriteOutcome {
+                case .done(let rewrittenText, _, _, _, _, _):
+                    effectivePrompt = rewrittenText
+                    if let updated = try? store.updateGenerationRewrite(
+                        id: runningJob.id,
+                        rewrittenPrompt: rewrittenText,
+                        rewriteError: nil
+                    ) {
+                        notifyGeneration(updated)
+                    }
+                case .cancelled:
+                    finish(id: runningJob.id, status: .cancelled, error: nil)
+                    return
+                case .error(_, let message):
+                    if let updated = try? store.updateGenerationRewrite(
+                        id: runningJob.id,
+                        rewrittenPrompt: nil,
+                        rewriteError: message
+                    ) {
+                        notifyGeneration(updated)
+                    }
+                    if isIdeogram {
+                        finish(id: runningJob.id, status: .failed, error: "Enhance failed: \(message)")
+                        return
+                    }
+                case .died(let message, _, _):
+                    if let updated = try? store.updateGenerationRewrite(
+                        id: runningJob.id,
+                        rewrittenPrompt: nil,
+                        rewriteError: message
+                    ) {
+                        notifyGeneration(updated)
+                    }
+                    if isIdeogram {
+                        finish(id: runningJob.id, status: .failed, error: "Enhance failed: \(message)")
+                        return
+                    }
+                }
+            }
+        }
+
+        if lock.withLock({ cancelledActiveID == runningJob.id }) {
+            finish(id: runningJob.id, status: .cancelled, error: nil)
+            return
+        }
+
+        // 6. Build single PROTOCOL.md generate request (with live preview enabled)
         let genParams: GenerationParameters
         switch model.family {
         case .krea2:
             genParams = GenerationParameters(
                 requestID: runningJob.id,
-                prompt: runningJob.prompt,
+                prompt: effectivePrompt,
                 negativePrompt: runningJob.negativePrompt,
                 width: runningJob.width,
                 height: runningJob.height,
@@ -556,7 +725,7 @@ public final class GenerationQueue: @unchecked Sendable {
         case .ideogram4:
             genParams = GenerationParameters(
                 requestID: runningJob.id,
-                prompt: runningJob.prompt,
+                prompt: effectivePrompt,
                 negativePrompt: runningJob.negativePrompt,
                 width: runningJob.width,
                 height: runningJob.height,
@@ -568,7 +737,7 @@ public final class GenerationQueue: @unchecked Sendable {
         case .h3image:
             genParams = GenerationParameters(
                 requestID: runningJob.id,
-                prompt: runningJob.prompt,
+                prompt: effectivePrompt,
                 negativePrompt: runningJob.negativePrompt,
                 width: runningJob.width,
                 height: runningJob.height,
@@ -580,7 +749,7 @@ public final class GenerationQueue: @unchecked Sendable {
         case .qwen21:
             genParams = GenerationParameters(
                 requestID: runningJob.id,
-                prompt: runningJob.prompt,
+                prompt: effectivePrompt,
                 negativePrompt: runningJob.negativePrompt,
                 guidance: runningJob.params.guidance,
                 width: runningJob.width,
@@ -593,7 +762,7 @@ public final class GenerationQueue: @unchecked Sendable {
         case .flux3:
             genParams = GenerationParameters(
                 requestID: runningJob.id,
-                prompt: runningJob.prompt,
+                prompt: effectivePrompt,
                 width: runningJob.width,
                 height: runningJob.height,
                 steps: runningJob.steps,
@@ -604,7 +773,7 @@ public final class GenerationQueue: @unchecked Sendable {
         case .anima:
             genParams = GenerationParameters(
                 requestID: runningJob.id,
-                prompt: runningJob.prompt,
+                prompt: effectivePrompt,
                 negativePrompt: runningJob.negativePrompt,
                 guidance: runningJob.params.guidance,
                 width: runningJob.width,
@@ -617,7 +786,7 @@ public final class GenerationQueue: @unchecked Sendable {
         default:
             genParams = GenerationParameters(
                 requestID: runningJob.id,
-                prompt: runningJob.prompt,
+                prompt: effectivePrompt,
                 negativePrompt: runningJob.negativePrompt,
                 width: runningJob.width,
                 height: runningJob.height,
@@ -639,14 +808,7 @@ public final class GenerationQueue: @unchecked Sendable {
             return
         }
 
-        let expectedSteps: Int
-        if let initImg = resolvedInit {
-            expectedSteps = Catalogue.actualImg2ImgSteps(steps: runningJob.steps, strength: initImg.strength)
-        } else {
-            expectedSteps = runningJob.steps
-        }
-
-        // Initial progress state
+        // Initial diffusion progress state
         let initialProgress = QueueProgress(
             generationID: runningJob.id,
             imageIndex: 0,
@@ -666,11 +828,9 @@ public final class GenerationQueue: @unchecked Sendable {
             defaultSteps: expectedSteps
         )
 
-        // 6. Execute via EngineHost (coordinated with ModelInstaller conversion via GPU slot)
-        await engine.acquireGPUSlot()
+        // 7. Execute diffusion via EngineHost
         let outcome: EngineGenerateOutcome
         do {
-            defer { engine.releaseGPUSlot() }
             outcome = try await engine.generate(request) { [weak self] event in
                 guard let self else { return }
                 self.handleEngineEvent(event, job: runningJob, tracker: tracker)
@@ -921,7 +1081,7 @@ public final class GenerationQueue: @unchecked Sendable {
                 notifyGeneration(refreshed)
             }
 
-        case .ready, .progress, .done, .convertProgress, .converted, .cancelled, .error, .unloaded:
+        case .ready, .progress, .done, .rewriteDone, .convertProgress, .converted, .cancelled, .error, .unloaded:
             break
         }
     }
