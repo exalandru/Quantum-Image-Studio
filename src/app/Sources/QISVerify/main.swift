@@ -4,7 +4,7 @@ import QISCore
 import QISUI
 import SwiftUI
 
-/// Dev-only verification executable (`qis-verify`, never copied into `dist/QIS.app`).
+/// Dev-only verification executable (`qis-verify`, never copied into the app bundle).
 /// Supports:
 ///   1. `qis-verify --install-sheet <state:a|b|c|d|e> <out.png>`
 ///      Captures the install model sheet in the requested state at 1440x900 and prints measured control heights.
@@ -175,8 +175,8 @@ enum QISVerifyCLI {
 
     nonisolated private static func resolveEngineURLForCLI() -> URL {
         let candidates = [
-            "/Applications/QIS.app/Contents/MacOS/qis-engine",
-            RepoPaths.root.appendingPathComponent("dist/QIS.app/Contents/MacOS/qis-engine").path,
+            "/Applications/Quantum Image Studio.app/Contents/MacOS/qis-engine",
+            RepoPaths.root.appendingPathComponent("dist/Quantum Image Studio.app/Contents/MacOS/qis-engine").path,
             RepoPaths.root.appendingPathComponent("src/engine/.build/release/qis-engine").path,
         ]
         for path in candidates where FileManager.default.isExecutableFile(atPath: path) {

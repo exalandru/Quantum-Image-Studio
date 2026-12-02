@@ -29,14 +29,14 @@ assets/                  icons (icon.svg/icns/png), dmg background, screenshots
 ## Build and test
 
 ```sh
-make build        # engine (release) + dist/QIS.app
+make build        # engine (release) + dist/Quantum Image Studio.app
 make test         # engine suite, then app suite (several minutes each; they need the Metal GPU)
 make lint         # ruff on tools/ and scripts/ (config: ruff.toml)
-make install      # copy dist/QIS.app to /Applications (refuses while QIS runs)
+make install      # copy the app to /Applications (refuses while QIS runs)
 make help         # all targets
 ```
 
-`src/app/Makefile` is the app's own entry point (`make app` assembles `dist/QIS.app`: app binary, `qis-engine`,
+`src/app/Makefile` is the app's own entry point (`make app` assembles `dist/Quantum Image Studio.app`: app binary, `qis-engine`,
 `mlx.metallib` (MLX needs it next to the engine binary), `footprints.json`, `rewrite/` prompts, icon, ad-hoc signature).
 
 Tests that need real weights, goldens or a built release engine **skip with a message** when those are absent. Paths come

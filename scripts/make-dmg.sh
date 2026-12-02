@@ -1,15 +1,15 @@
 #!/bin/bash
 #
-# Package QIS.app into a distributable disk image.
+# Package "Quantum Image Studio.app" into a distributable disk image.
 #
-# SwiftPM has no bundler, so `make build-app` (src/app/Makefile) assembles QIS.app
+# SwiftPM has no bundler, so `make build-app` (src/app/Makefile) assembles the app
 # by hand and the image is made here: `hdiutil` over a staging directory holding
 # the app and a symlink to /Applications, the drag-to-install layout macOS users
 # expect.
 #
 # The version is read from the built app's `Info.plist`, not from the source tree:
 # only the bundle is a statement about what is actually being packaged, so a stale
-# `dist/QIS.app` cannot ship under a fresh version number.
+# app bundle in `dist/` cannot ship under a fresh version number.
 #
 # ## Why this is a two-stage build
 #
@@ -19,7 +19,7 @@
 # image, mount it, let Finder arrange it, unmount, then convert to UDZO. The
 # single `hdiutil create -format UDZO` this replaces could not carry any of it,
 # which is why the window opened with Finder's defaults -- and why Applications
-# sat to the LEFT of QIS.app, making the install drag run right-to-left.
+# sat to the LEFT of the app, making the install drag run right-to-left.
 #
 # The background is `assets/dmg/background*.png`, committed to the repository and
 # regenerated only on demand by `make dmg-background`. Nothing here draws it, so
@@ -28,7 +28,8 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST="$ROOT/dist"
-APP="$DIST/QIS.app"
+APP_NAME="Quantum Image Studio.app"
+APP="$DIST/$APP_NAME"
 ART="$ROOT/assets/dmg"
 
 [ -d "$APP" ] || {
@@ -57,10 +58,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "==> packaging QIS $VERSION"
-# `cp -R` and not a move: `dist/QIS.app` stays where `make build-app` put it,
+echo "==> packaging Quantum Image Studio $VERSION"
+# `cp -R` and not a move: the bundle in `dist/` stays where `make build-app` put it,
 # so building the image twice does not consume the thing it packages.
-cp -R "$APP" "$STAGE/QIS.app"
+cp -R "$APP" "$STAGE/$APP_NAME"
 ln -s /Applications "$STAGE/Applications"
 
 # The window dressing, when the artwork is present. Absent, the image is still
@@ -144,22 +145,22 @@ fi
 chflags hidden "$MOUNTPOINT/.background" 2>/dev/null || true
 chflags hidden "$MOUNTPOINT/.VolumeIcon.icns" 2>/dev/null || true
 
-# Caption the icon "QIS", not "QIS.app".
+# Caption the icon "Quantum Image Studio", not "Quantum Image Studio.app".
 #
 # Set on the MOUNTED copy, before Finder is told to arrange the window: applied
 # to the staging directory instead, the flag did not survive `hdiutil create`
-# and the finished image still read "QIS.app". `-a E` is the extension-hidden
-# bit; it lives in the item's own metadata, so `dist/QIS.app` and the
+# and the finished image still showed the extension. `-a E` is the extension-hidden
+# bit; it lives in the item's own metadata, so the bundle in `dist/` and the
 # installed application are untouched either way.
 #
 # Best effort by nature, and the limit is worth stating so a future reader does
 # not chase it: a user who has turned on "Show all filename extensions"
-# (`NSGlobalDomain AppleShowAllExtensions`, off by default) sees "QIS.app"
+# (`NSGlobalDomain AppleShowAllExtensions`, off by default) sees the ".app"
 # regardless. That preference deliberately overrides the per-item flag, and no
 # disk image can opt out of it — verified on a machine with it enabled, where
 # the flag is set and Finder shows the extension anyway.
-SetFile -a E "$MOUNTPOINT/QIS.app" 2>/dev/null || \
-  echo "warning: could not hide the .app extension; the icon will read 'QIS.app'"
+SetFile -a E "$MOUNTPOINT/$APP_NAME" 2>/dev/null || \
+  echo "warning: could not hide the .app extension; the icon will read '$APP_NAME'"
 
 # `bounds` is the window's frame, and the background fills its *content* area —
 # the two differ by the title bar. Setting {200,140,900,580} gave a 700-wide
@@ -177,7 +178,7 @@ TITLEBAR=28
 #
 # Everything below is deliberate:
 #
-# * QIS.app on the LEFT, Applications on the RIGHT. This is the fix that
+# * The app on the LEFT, Applications on the RIGHT. This is the fix that
 #   matters most and it costs nothing: the default layout had them reversed,
 #   so the drag people are asked to perform ran right-to-left.
 # * Coordinates are the *centres* of the icons and must agree with the artwork's
@@ -212,7 +213,7 @@ if [ "$DRESSED" != "0" ]; then
         set icon size of options to 92
         set text size of options to 12
         set background picture of options to file ".background:$BACKGROUND_FILE"
-        set position of item "QIS.app" of container window to {190, 185}
+        set position of item "$APP_NAME" of container window to {190, 185}
         set position of item "Applications" of container window to {510, 185}
         -- Force the write, then give the daemon a moment to flush it. Without
         -- the delay the .DS_Store is sometimes still buffered when we detach and

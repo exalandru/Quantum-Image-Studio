@@ -15,14 +15,14 @@ RUFF   ?= $(firstword $(wildcard $(ROOT)/.venv/bin/ruff) ruff)
 help:
 	@printf '%s\n' \
 		'make build           Build the engine and the app (release)' \
-		'make build-app       Assemble dist/QIS.app (engine, metallib, resources, ad-hoc signed)' \
+		'make build-app       Assemble dist/Quantum Image Studio.app (engine, metallib, resources, ad-hoc signed)' \
 		'make test            Run the engine and app test suites (slow: several minutes each)' \
 		'make lint            ruff over tools/ and scripts/' \
-		'make install         Copy dist/QIS.app to /Applications (refuses while QIS is running)' \
-		'make build-dmg       Package dist/QIS.app into dist/Quantum-Image-Studio-<version>.dmg' \
+		'make install         Copy the app to /Applications (refuses while QIS is running)' \
+		'make build-dmg       Package the app into dist/Quantum-Image-Studio-<version>.dmg' \
 		'make dmg-background  Re-render assets/dmg/background*.png (rare; commit the result)' \
 		'make dmg-preview     Composite the real icons onto the background -> /tmp/qis-dmg-preview.png' \
-		'make app-icon        Repack assets/icons/icon.icns from assets/icons/png (rare)' \
+		'make app-icon        Render assets/icons/*.svg to png/ and repack icon.icns (rare)' \
 		'make clean           Remove dist/ and the SwiftPM build directories'
 
 build: build-engine build-app

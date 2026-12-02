@@ -1,9 +1,9 @@
 # QIS build entry points. Run from src/app.
 ROOT      := $(abspath ../..)
 DIST      := $(ROOT)/dist
-APP       ?= $(DIST)/QIS.app
+APP       ?= $(DIST)/Quantum Image Studio.app
 ENGINEDIR := $(ROOT)/src/engine
-INSTALL   := /Applications/QIS.app
+INSTALL   := /Applications/Quantum Image Studio.app
 
 .PHONY: build test engine app install clean
 
@@ -18,8 +18,8 @@ engine:
 
 app: engine
 	swift build -c release --product QIS
-	rm -rf $(APP)
-	mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources
+	rm -rf "$(APP)"
+	mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Resources"
 	BIN=$$(swift build -c release --show-bin-path); \
 	  cp "$$BIN/QIS" "$(APP)/Contents/MacOS/QIS"
 	ENGBIN=$$(cd $(ENGINEDIR) && swift build -c release --show-bin-path); \
