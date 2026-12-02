@@ -138,6 +138,23 @@ public enum ReferenceImageBehavior: Equatable, Sendable {
     case unsupported
 }
 
+/// A licence-gated Hugging Face repository: downloading needs an access token whose account accepted the licence on the model page.
+public struct Gate: Codable, Equatable, Sendable {
+    public var repoID: String
+    /// The pinned revision of the repository (the probe resolves a file of exactly this revision).
+    public var revision: String
+    /// A WEIGHT file of the repository that the install really downloads. Never the README: it answers 200 before the licence is accepted.
+    public var probeFile: String
+    public var modelPage: URL
+
+    public init(repoID: String, revision: String, probeFile: String) {
+        self.repoID = repoID
+        self.revision = revision
+        self.probeFile = probeFile
+        self.modelPage = URL(string: "https://huggingface.co/\(repoID)")!
+    }
+}
+
 public struct ModelEntry: Codable, Equatable, Sendable, Identifiable {
     public var id: String
     public var label: String
@@ -172,6 +189,8 @@ public struct ModelEntry: Codable, Equatable, Sendable, Identifiable {
     public var downloadSizeBytes: Int64
     public var licenceName: String
     public var licenceURL: String?
+    /// Licence-gated repositories, probed in order before anything downloads. Empty: nothing to accept.
+    public var gates: [Gate]
     public var capabilities: ModelCapabilities
     /// QDS model keys that map onto this entry.
     public var qdsModelIDs: [String]
@@ -205,6 +224,7 @@ public struct ModelEntry: Codable, Equatable, Sendable, Identifiable {
         downloadSizeBytes: Int64 = 0,
         licenceName: String = "",
         licenceURL: String? = nil,
+        gates: [Gate] = [],
         capabilities: ModelCapabilities,
         qdsModelIDs: [String]
     ) {
@@ -228,6 +248,7 @@ public struct ModelEntry: Codable, Equatable, Sendable, Identifiable {
         self.downloadSizeBytes = downloadSizeBytes
         self.licenceName = licenceName
         self.licenceURL = licenceURL
+        self.gates = gates
         self.capabilities = capabilities
         self.qdsModelIDs = qdsModelIDs
     }
@@ -551,6 +572,9 @@ public enum Catalogue {
             downloadSizeBytes: 35_678_071_180,
             licenceName: "Krea",
             licenceURL: "https://huggingface.co/krea/Krea-2-Turbo",
+            gates: [
+                Gate(repoID: "krea/Krea-2-Turbo", revision: "98e0fe118d17c9e3547fbb2e25acdbae2cadf7c7", probeFile: "turbo.safetensors"),
+            ],
             capabilities: ModelCapabilities(
                 supportsNegativePrompt: false,
                 supportsImageToImage: true,
@@ -647,6 +671,10 @@ public enum Catalogue {
             downloadSizeBytes: 20_320_941_745,
             licenceName: "FLUX Kommunity",
             licenceURL: "https://huggingface.co/black-forest-labs/flux-3-image-klein",
+            gates: [
+                Gate(repoID: "black-forest-labs/flux-3-image-klein", revision: "3b767ff9b5261d71645e2ec49d87d298d955238d",
+                     probeFile: flux3TransformerShards[0]),
+            ],
             capabilities: ModelCapabilities(
                 supportsNegativePrompt: false,
                 supportsGuidance: false,
@@ -689,6 +717,10 @@ public enum Catalogue {
             downloadSizeBytes: 27_538_281_517,
             licenceName: "Ideogram",
             licenceURL: "https://huggingface.co/ideogram-ai/ideogram-4-fp8",
+            gates: [
+                Gate(repoID: "ideogram-ai/ideogram-4-fp8", revision: "ee79a7237b519f1402ceacf952f30c8a31ec5073",
+                     probeFile: "transformer/diffusion_pytorch_model.safetensors"),
+            ],
             capabilities: ModelCapabilities(
                 supportsNegativePrompt: false,
                 defaultSteps: 20,
@@ -840,6 +872,12 @@ public enum Catalogue {
             downloadSizeBytes: 41_500_000_000,
             licenceName: "CC BY-NC 4.0",
             licenceURL: "https://creativecommons.org/licenses/by-nc/4.0/deed.en",
+            gates: [
+                Gate(repoID: "briaai/Fibo-2.0-dev", revision: "b01e5a34a0a9540c65f585c2c281535deabac16d",
+                     probeFile: "transformer/diffusion_pytorch_model-00001-of-00002.safetensors"),
+                Gate(repoID: "briaai/Fibo-2.0-edit-turbo", revision: "f14db8d1c94a314a5cb803d2fafb9db5664e1ddc",
+                     probeFile: "transformer/diffusion_pytorch_model-00001-of-00002.safetensors"),
+            ],
             capabilities: ModelCapabilities(
                 supportsNegativePrompt: true,
                 supportsGuidance: true,

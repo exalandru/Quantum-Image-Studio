@@ -6,7 +6,7 @@ import XCTest
 
 // MARK: - Minimal Local HTTP Fixture Server (POSIX sockets, loopback only)
 
-private final class LocalHTTPFixtureServer: @unchecked Sendable {
+final class LocalHTTPFixtureServer: @unchecked Sendable {
     struct FixtureFile {
         var data: Data
         var etag: String
@@ -26,6 +26,8 @@ private final class LocalHTTPFixtureServer: @unchecked Sendable {
     var repoCommit: String = "98e0fe118d17c9e3547fbb2e25acdbae2cadf7c7"
     var receivedRangeHeaders: [String] = []
     var receivedAuthHeaders: [String] = []
+    /// `METHOD path` of every request the server saw (for "nothing was downloaded" assertions).
+    var receivedRequests: [String] = []
 
     var baseURL: URL {
         URL(string: "http://127.0.0.1:\(port)")!
@@ -141,6 +143,7 @@ private final class LocalHTTPFixtureServer: @unchecked Sendable {
         }
 
         lock.lock()
+        receivedRequests.append("\(method) \(path)")
         if let r = headers["range"] { receivedRangeHeaders.append(r) }
         if let a = headers["authorization"] { receivedAuthHeaders.append(a) }
         let gated = gatedPrefixes.contains { path.hasPrefix($0) }
@@ -287,7 +290,7 @@ final class WeightsDownloaderTests: XCTestCase {
         defer { server.stop() }
 
         let settings = Settings(modelsDirectory: root.path)
-        let downloader = WeightsDownloader(baseURL: server.baseURL, environment: [:])
+        let downloader = WeightsDownloader(baseURL: server.baseURL, environment: [:], tokenStore: nil)
 
         let progressLock = NSLock()
         var progressEvents: [WeightsDownloadProgress] = []
@@ -335,7 +338,7 @@ final class WeightsDownloaderTests: XCTestCase {
         try server.start()
         defer { server.stop() }
 
-        let downloader = WeightsDownloader(baseURL: server.baseURL, environment: [:])
+        let downloader = WeightsDownloader(baseURL: server.baseURL, environment: [:], tokenStore: nil)
 
         // Cancel after receiving first chunk
         let task = Task {
@@ -396,7 +399,7 @@ final class WeightsDownloaderTests: XCTestCase {
         try server.start()
         defer { server.stop() }
 
-        let downloader = WeightsDownloader(baseURL: server.baseURL, environment: [:])
+        let downloader = WeightsDownloader(baseURL: server.baseURL, environment: [:], tokenStore: nil)
         do {
             try await downloader.downloadFiles(repoID: "org/bad", revision: rev, files: ["model.safetensors"], into: root)
             XCTFail("Expected checksumMismatch")
@@ -427,7 +430,7 @@ final class WeightsDownloaderTests: XCTestCase {
         defer { server.stop() }
 
         // 1. Without token -> gatedRepository error naming licence page
-        let noAuth = WeightsDownloader(baseURL: server.baseURL, environment: [:], homeDirectory: root)
+        let noAuth = WeightsDownloader(baseURL: server.baseURL, environment: [:], homeDirectory: root, tokenStore: nil)
         do {
             try await noAuth.downloadFiles(
                 repoID: "ideogram-ai/ideogram-4-fp8",
@@ -451,7 +454,7 @@ final class WeightsDownloaderTests: XCTestCase {
         try FileManager.default.createDirectory(at: hfHome, withIntermediateDirectories: true)
         try "hf_secret_test_token\n".write(to: hfHome.appendingPathComponent("token"), atomically: true, encoding: .utf8)
 
-        let withFileToken = WeightsDownloader(baseURL: server.baseURL, environment: ["HF_HOME": hfHome.path], homeDirectory: root)
+        let withFileToken = WeightsDownloader(baseURL: server.baseURL, environment: ["HF_HOME": hfHome.path], homeDirectory: root, tokenStore: nil)
         XCTAssertEqual(withFileToken.resolveToken(), "hf_secret_test_token")
         try await withFileToken.downloadFiles(
             repoID: "ideogram-ai/ideogram-4-fp8",
@@ -476,7 +479,7 @@ final class WeightsDownloaderTests: XCTestCase {
         try server.start()
         defer { server.stop() }
 
-        let downloader = WeightsDownloader(baseURL: server.baseURL, environment: [:])
+        let downloader = WeightsDownloader(baseURL: server.baseURL, environment: [:], tokenStore: nil)
         let started = expectation(description: "first download started")
         started.assertForOverFulfill = false
 
@@ -518,7 +521,7 @@ final class WeightsDownloaderTests: XCTestCase {
         let root = try makeTempDir("qis-live-hf")
         defer { try? FileManager.default.removeItem(at: root) }
 
-        let downloader = WeightsDownloader()
+        let downloader = WeightsDownloader(tokenStore: nil)
         try await downloader.downloadFiles(
             repoID: "hf-internal-testing/tiny-random-gpt2",
             revision: "main",

@@ -73,6 +73,9 @@ struct InstallModelSheet: View {
                     } else {
                         infoNote
                     }
+                    if !model.gates.isEmpty {
+                        gateNote
+                    }
                     if let err = app.installError {
                         errorNote(err)
                     }
@@ -563,6 +566,130 @@ struct InstallModelSheet: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: Theme.radius).fill(tint))
         .padding(.top, Theme.s3)
+    }
+
+    // MARK: - Licence gate (gated models)
+
+    /// The gated repository the note talks about: the one the last probe stopped at, else the first.
+    private var activeGate: Gate? {
+        app.accessGate ?? model.gates.first
+    }
+
+    private var gateVendor: String {
+        model.licenceName.replacingOccurrences(of: " Community", with: "")
+    }
+
+    /// Says what to do, takes the token, and checks a weight file of every gated repository before anything downloads.
+    @ViewBuilder private var gateNote: some View {
+        if let gate = activeGate {
+            let state = app.accessState
+            let ok = state == .ok
+            let tint: Color = ok ? Theme.live : (state == .checking || state == .unchecked ? Theme.warn : Theme.down)
+            VStack(alignment: .leading, spacing: Theme.s2) {
+                HStack(alignment: .top, spacing: Theme.s2) {
+                    Image(systemName: ok ? "checkmark.seal" : "key")
+                        .font(.system(size: Theme.icon, weight: .regular))
+                        .foregroundStyle(tint)
+                        .frame(width: Theme.icon, height: Theme.icon)
+                        .padding(.top, 1)
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        gateMessage(state: state, gate: gate)
+                        if !ok {
+                            ForEach(model.gates.count > 1 && state != .unchecked && state != .noToken ? [gate] : model.gates, id: \.repoID) { g in
+                                Button {
+                                    NSWorkspace.shared.open(g.modelPage)
+                                } label: {
+                                    Text(model.gates.count > 1 ? "Open the model page · \(g.repoID)" : "Open the model page")
+                                        .font(Theme.fontXS())
+                                        .foregroundStyle(Theme.accent)
+                                        .underline()
+                                }
+                                .buttonStyle(.qisPlain)
+                                .help(g.modelPage.absoluteString)
+                            }
+                        }
+                        if state == .noToken {
+                            Text("Paste your Hugging Face access token first: \(model.label) is licence-gated.")
+                                .foregroundStyle(Theme.down)
+                        }
+                    }
+                    .font(Theme.fontSM())
+                    .foregroundStyle(Theme.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+
+                if !ok {
+                    HStack(spacing: Theme.s2) {
+                        SecureField(
+                            app.tokenIsSet ? "hf_… (a token is in the Keychain)" : "hf_…",
+                            text: $app.tokenField
+                        )
+                        .textFieldStyle(.plain)
+                        .font(Theme.mono)
+                        .foregroundStyle(Theme.text)
+                        .padding(.horizontal, Theme.s2)
+                        .frame(height: 32)
+                        .background(RoundedRectangle(cornerRadius: Theme.radius).fill(Theme.sunken))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: Theme.radius)
+                                .stroke(app.tokenOutlined ? Theme.down : Theme.line, lineWidth: 1)
+                        )
+                        .onSubmit { Task { await app.checkAccess() } }
+                        .accessibilityIdentifier("install.tokenField")
+                        .trackControlFrame("install.tokenField")
+
+                        Button {
+                            Task { await app.checkAccess() }
+                        } label: {
+                            Text(state == .checking ? "Checking…" : "Check access")
+                                .lineLimit(1)
+                                .fixedSize()
+                        }
+                        .buttonStyle(QISButtonStyle(kind: .normal, size: .l))
+                        .disabled(state == .checking)
+                        .accessibilityIdentifier("install.checkAccess")
+                        .trackControlFrame("install.checkAccess")
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(Theme.s3)
+            .background(RoundedRectangle(cornerRadius: Theme.radiusLg).fill(tint.opacity(0.16)))
+            .overlay(
+                RoundedRectangle(cornerRadius: Theme.radiusLg)
+                    .stroke(app.tokenOutlined ? Theme.down : Color.clear, lineWidth: 1)
+            )
+            .padding(.top, Theme.s3)
+        }
+    }
+
+    private func gateMessage(state: AccessState, gate: Gate) -> Text {
+        switch state {
+        case .ok:
+            return Text("Access confirmed. ").fontWeight(.semibold)
+                + Text("This token can download the \(model.label) weights.")
+        case .checking:
+            return Text("Checking access…").fontWeight(.semibold)
+        case .licenceNotAccepted:
+            return Text("Licence not accepted for \(gate.repoID) (403). ").fontWeight(.semibold)
+                + Text("The token is valid, but the licence has not been accepted on that model page yet. Accept it, then check again.")
+        case .tokenInvalid:
+            return Text("The token was not accepted (401). ").fontWeight(.semibold)
+                + Text("Hugging Face does not know it. Paste a valid access token (read) and check again.")
+        case .network(let message):
+            return Text("Could not reach Hugging Face. ").fontWeight(.semibold)
+                + Text("\(message) Check the connection, then check again.")
+        case .unexpected(let status, let host):
+            return Text("Unexpected answer (\(status)) from \(host) for \(gate.repoID). ").fontWeight(.semibold)
+                + Text("Try again in a moment.")
+        case .unchecked, .noToken:
+            let repos = model.gates.count > 1 ? "Open each model page" : "Open the model page"
+            return Text("\(gateVendor) asks every user to accept its licence before downloading.\n").fontWeight(.semibold)
+                + Text("1. \(repos) and accept the licence with your Hugging Face account. "
+                       + "2. Paste an access token (read) below; it is kept in the macOS Keychain.")
+        }
     }
 
     // MARK: - Footer Actions

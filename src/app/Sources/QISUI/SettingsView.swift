@@ -9,6 +9,20 @@ public struct SettingsView: View {
         self.app = app
     }
 
+    private var tokenTagText: String {
+        guard app.tokenIsSet else { return "Not set" }
+        switch app.tokenAccess {
+        case .ok: return "Set · access ok"
+        case .tokenInvalid: return "Set · rejected"
+        default: return "Set"
+        }
+    }
+
+    private func saveTokenDraft() {
+        app.saveToken(app.tokenDraft ?? "")
+        app.tokenDraft = nil
+    }
+
     public var body: some View {
         Form {
             Section("Model Weights") {
@@ -63,6 +77,40 @@ public struct SettingsView: View {
                     }
                 }
             }
+
+            Section("Hugging Face") {
+                if app.tokenDraft != nil {
+                    HStack {
+                        SecureField(
+                            "Access token (read)",
+                            text: Binding(get: { app.tokenDraft ?? "" }, set: { app.tokenDraft = $0 })
+                        )
+                        .font(Theme.mono)
+                        .onSubmit { saveTokenDraft() }
+                        Button("Save") { saveTokenDraft() }
+                            .accessibilityIdentifier("settings.saveToken")
+                        Button("Cancel") { app.tokenDraft = nil }
+                            .accessibilityIdentifier("settings.cancelToken")
+                    }
+                    Text("Saving an empty field removes the token from the Keychain.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Access token")
+                            Text("For licence-gated models (Krea 2, FLUX.3 klein, Ideogram 4, Fibo 2.0) · stored in the Keychain")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Tag(text: tokenTagText, style: app.tokenIsSet ? .live : .plain)
+                        Button("Change…") { app.tokenDraft = "" }
+                            .accessibilityIdentifier("settings.changeToken")
+                    }
+                }
+            }
+            .onAppear { app.refreshTokenState() }
 
             Section("Engine") {
                 Stepper(

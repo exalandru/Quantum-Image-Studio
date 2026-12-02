@@ -19,7 +19,7 @@ enum QISVerifyCLI {
     static func main() {
         let args = CommandLine.arguments
         guard args.count >= 2 else {
-            fputs("Usage: qis-verify <output-dir> | --install-sheet <a|b|c|d|e> <out.png> | --install-model <model-id> <bits>\n", stderr)
+            fputs("Usage: qis-verify <output-dir> | --install-sheet <a|b|c|d|e|f|g|h> <out.png> | --install-model <model-id> <bits>\n", stderr)
             exit(2)
         }
 
@@ -63,7 +63,7 @@ enum QISVerifyCLI {
         let mode: VerifyMode
         if args[1] == "--install-sheet" {
             guard args.count >= 4 else {
-                fputs("Usage: qis-verify --install-sheet <a|b|c|d|e> <out.png>\n", stderr)
+                fputs("Usage: qis-verify --install-sheet <a|b|c|d|e|f|g|h> <out.png>\n", stderr)
                 exit(2)
             }
             mode = .installSheet(state: args[2].lowercased(), outURL: URL(fileURLWithPath: args[3]))
@@ -251,7 +251,13 @@ final class VerifyDelegate: NSObject, NSApplicationDelegate {
         default:
             modelPaths = Paths.standard()
         }
-        let model = AppModel(paths: modelPaths)
+        // Install-sheet renders never touch the Keychain: state "h" pretends a token is stored.
+        let model: AppModel
+        if case .installSheet(let state, _) = mode {
+            model = AppModel(paths: modelPaths, tokens: MemoryTokenStore(token: state == "h" ? "hf_render" : nil))
+        } else {
+            model = AppModel(paths: modelPaths)
+        }
         self.model = model
 
         let rootView = MainView(app: model)
@@ -354,6 +360,25 @@ final class VerifyDelegate: NSObject, NSApplicationDelegate {
         case "e":
             if let h3 = Catalogue.model(id: "h3-image") {
                 app.openInstallSheet(for: h3)
+            }
+        case "f":
+            // Gated model, nothing checked yet: explanation + token field.
+            if let krea = Catalogue.model(id: "krea-2-turbo") {
+                app.openInstallSheet(for: krea)
+            }
+        case "g":
+            // Gated model, token valid but the licence is not accepted (403).
+            if let krea = Catalogue.model(id: "krea-2-turbo") {
+                app.openInstallSheet(for: krea)
+                app.accessState = .licenceNotAccepted
+                app.accessGate = krea.gates.first
+            }
+        case "h":
+            // Fibo 2.0: the first licence is accepted, the companion repository's is not (403); a token is in the store.
+            if let fibo = Catalogue.model(id: "fibo-2") {
+                app.openInstallSheet(for: fibo)
+                app.accessState = .licenceNotAccepted
+                app.accessGate = fibo.gates.last
             }
         default:
             fputs("[qis-verify] Unknown install sheet state: \(state)\n", stderr)

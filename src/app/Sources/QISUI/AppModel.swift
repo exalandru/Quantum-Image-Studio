@@ -78,6 +78,8 @@ public final class AppModel {
     public let engine: EngineHost
     public let queue: GenerationQueue
     public let downloader: WeightsDownloader
+    /// The Hugging Face access token's home (Keychain by default). Shared with every downloader this model creates.
+    public let tokens: TokenStore
     public let installer: ModelInstaller
     public let rewriterInstaller: RewriterInstaller
 
@@ -132,6 +134,25 @@ public final class AppModel {
     public var installSheetReplacingBits: Int?
     public var installProgress: InstallProgress?
     public var installError: String?
+
+    // Hugging Face access (licence-gated models)
+    /// Whether the token store holds a token (refreshed by `refreshTokenState()`, never read per render).
+    public private(set) var tokenIsSet: Bool = false
+    /// What the last probe said about the saved token (Settings tag): `.unchecked` until a probe ran.
+    public var tokenAccess: AccessState = .unchecked
+    /// The Settings field's draft while the user changes the token (`nil`: not editing).
+    public var tokenDraft: String? = nil
+    /// Install sheet: result of the last access probe of the sheet's model.
+    public var accessState: AccessState = .unchecked
+    /// Install sheet: the gate (repository) the last non-ok probe stopped at.
+    public var accessGate: Gate?
+    /// Install sheet: the token field's content.
+    public var tokenField: String = ""
+    /// Install sheet: outline the token field (an install was attempted without a token).
+    public var tokenOutlined: Bool = false
+    /// Where `HFAccess` probes (tests point this at a stub) and with which session configuration.
+    public var accessBaseURL: URL = URL(string: "https://huggingface.co")!
+    public var accessSessionConfiguration: URLSessionConfiguration = .ephemeral
     private var installTask: Task<Void, Never>?
     var modelPendingRemove: (model: ModelEntry, bits: Int, bytes: Int64)?
     public var originalWeightsPendingDelete: (model: ModelEntry, plan: OriginalWeightsPlan)?
@@ -218,8 +239,10 @@ public final class AppModel {
     public static let aspectOptions = ["Auto", "1:1", "4:3", "3:2", "16:9", "21:9"]
     public static let resolutionOptions: [Double] = [0.25, 1.0, 2.0, 4.0]
 
-    public init(paths: Paths = Paths.standard()) {
+    public init(paths: Paths = Paths.standard(), tokens: TokenStore = KeychainTokenStore(), downloader: WeightsDownloader? = nil) {
         self.paths = paths
+        self.tokens = tokens
+        self.upscalerDownloaderFactory = { WeightsDownloader(tokenStore: tokens) }
         let loadedSettings = (try? QISCore.Settings.load(from: paths.settingsURL)) ?? QISCore.Settings()
         self.settings = loadedSettings
         self.sidebarWidth = CGFloat(QISCore.Settings.clampedSidebarWidth(
@@ -241,9 +264,10 @@ public final class AppModel {
         engineConfig.idleCheckInterval = 5.0
         self.engine = EngineHost(config: engineConfig)
         self.queue = GenerationQueue(store: store, engine: engine, paths: paths)
-        self.downloader = WeightsDownloader()
-        self.installer = ModelInstaller(engine: engine, downloader: downloader)
-        self.rewriterInstaller = RewriterInstaller(downloader: WeightsDownloader())
+        let sharedDownloader = downloader ?? WeightsDownloader(tokenStore: tokens)
+        self.downloader = sharedDownloader
+        self.installer = ModelInstaller(engine: engine, downloader: sharedDownloader)
+        self.rewriterInstaller = RewriterInstaller(downloader: WeightsDownloader(tokenStore: tokens))
         self.queuePaused = queue.isPaused
 
         let settingsURL = paths.settingsURL
@@ -1790,6 +1814,8 @@ public final class AppModel {
         showSettingsPopover = false
         showQueuePopover = false
         installError = nil
+        resetInstallAccess()
+        refreshTokenState()
         installSheetReplacingBits = replacingBits
         installSheetModel = model
     }
@@ -1798,6 +1824,75 @@ public final class AppModel {
         installSheetModel = nil
         installSheetReplacingBits = nil
         installError = nil
+        resetInstallAccess()
+    }
+
+    private func resetInstallAccess() {
+        accessState = .unchecked
+        accessGate = nil
+        tokenField = ""
+        tokenOutlined = false
+    }
+
+    // MARK: - Hugging Face access token
+
+    /// Re-reads whether the token store holds a token (call when the UI that shows it appears).
+    public func refreshTokenState() {
+        tokenIsSet = tokens.read().map { !$0.isEmpty } ?? false
+    }
+
+    /// Saves a token to the store; an empty (or whitespace-only) one clears it. Returns false when the store refused it.
+    @discardableResult
+    public func saveToken(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var ok = true
+        if trimmed.isEmpty {
+            tokens.clear()
+        } else {
+            ok = tokens.write(trimmed)
+        }
+        refreshTokenState()
+        tokenAccess = .unchecked
+        if accessState == .noToken || accessState == .tokenInvalid || accessState == .ok { accessState = .unchecked }
+        return ok
+    }
+
+    /// Install sheet "Check access": saves a typed token, then probes every gate of the sheet's model (nothing is downloaded).
+    public func checkAccess() async {
+        guard let model = installSheetModel, !model.gates.isEmpty else { return }
+        _ = await probeGates(of: model)
+    }
+
+    /// Saves the typed token, probes the model's gates in order and records the outcome. True: every gate resolves.
+    private func probeGates(of model: ModelEntry) async -> Bool {
+        if !tokenField.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if saveToken(tokenField) { tokenField = "" } else { accessState = .unexpected(status: 0, host: "Keychain"); return false }
+        }
+        guard let token = downloader.resolveToken() else {
+            accessState = .noToken
+            accessGate = model.gates.first
+            tokenOutlined = true
+            return false
+        }
+        tokenOutlined = false
+        accessState = .checking
+        accessGate = nil
+        let result = await HFAccess.checkAll(
+            gates: model.gates, token: token, baseURL: accessBaseURL, sessionConfiguration: accessSessionConfiguration
+        )
+        accessState = result.state
+        accessGate = result.gate
+        if result.state == .ok {
+            tokenAccess = .ok
+        } else if result.state == .tokenInvalid {
+            tokenAccess = .tokenInvalid
+        }
+        return result.state == .ok
+    }
+
+    /// Resolves once the running install task (if any) finished; for tests.
+    func waitForInstall() async {
+        await installTask?.value
     }
 
     public func hideInstallSheetToBackground() {
@@ -1813,6 +1908,13 @@ public final class AppModel {
         let currentSettings = settings
         installTask = Task { [weak self] in
             guard let self else { return }
+            // Licence-gated models: prove access first. Nothing is downloaded unless every gate resolves.
+            if !model.gates.isEmpty {
+                guard await self.probeGates(of: model) else {
+                    self.installTask = nil
+                    return
+                }
+            }
             do {
                 let info = try await installer.install(
                     model: model,

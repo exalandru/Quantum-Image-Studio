@@ -49,7 +49,7 @@ public enum WeightsDownloadError: Error, LocalizedError, Equatable {
         case .missingHFRepo(let modelID):
             return "Model '\(modelID)' has no Hugging Face repository configured"
         case .gatedRepository(let repoID, let licenceURL, let status):
-            return "Access to '\(repoID)' is restricted (HTTP \(status)). Accept the licence at \(licenceURL.absoluteString) and configure HF_TOKEN or $HF_HOME/token."
+            return "Access to '\(repoID)' is restricted (HTTP \(status)). Accept the licence at \(licenceURL.absoluteString), then add a Hugging Face access token in Settings › Access token."
         case .httpError(let file, let status, let msg):
             return "Failed to download '\(file)' (HTTP \(status)): \(msg)"
         case .checksumMismatch(let file, let expected, let actual):
@@ -83,13 +83,15 @@ public protocol WeightsDownloading: AnyObject, Sendable {
 /// Resumable Hugging Face Hub downloader writing the standard `huggingface_hub` cache layout:
 /// `<modelsDirectory>/hub/models--<org>--<name>/{blobs/<etag>, snapshots/<rev>/<rel> -> ../../blobs/<etag>, refs/main}`.
 ///
-/// Supports `Range` resume from `.incomplete`, read-only token lookup (`HF_TOKEN` or `$HF_HOME/token`),
+/// Supports `Range` resume from `.incomplete`, read-only token lookup (Keychain, `HF_TOKEN` or `$HF_HOME/token`),
 /// gated-repo licence errors, SHA-256 verification for LFS files, progress, and cancellation.
 /// Runs one download at a time, independently of `EngineHost`/`GenerationQueue`.
 public final class WeightsDownloader: WeightsDownloading, @unchecked Sendable {
     public var baseURL: URL
     public var environment: [String: String]
     public var homeDirectory: URL
+    /// Consulted first by `resolveToken()` (the Keychain token the user saved in Settings or the install sheet). `nil`: env/files only.
+    public var tokenStore: TokenStore?
 
     private let lock = NSLock()
     private var activeModelID: String?
@@ -99,8 +101,10 @@ public final class WeightsDownloader: WeightsDownloading, @unchecked Sendable {
     public init(
         baseURL: URL = URL(string: "https://huggingface.co")!,
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+        tokenStore: TokenStore? = KeychainTokenStore()
     ) {
+        self.tokenStore = tokenStore
         self.baseURL = baseURL
         self.environment = environment
         self.homeDirectory = homeDirectory
@@ -119,8 +123,11 @@ public final class WeightsDownloader: WeightsDownloading, @unchecked Sendable {
     }
 
     /// Reads the Hugging Face token (read-only; never logged or persisted).
-    /// Priority: `HF_TOKEN` env var -> `$HF_HOME/token` -> `~/.cache/huggingface/token`.
+    /// Priority: Keychain token -> `HF_TOKEN` env var -> `$HF_HOME/token` -> `~/.cache/huggingface/token`.
     public func resolveToken() -> String? {
+        if let stored = tokenStore?.read()?.trimmingCharacters(in: .whitespacesAndNewlines), !stored.isEmpty {
+            return stored
+        }
         if let envToken = environment["HF_TOKEN"]?.trimmingCharacters(in: .whitespacesAndNewlines),
            !envToken.isEmpty {
             return envToken
