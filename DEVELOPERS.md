@@ -45,6 +45,11 @@ from environment variables, e.g. `QIS_GOLDENS`, `QIS_KREA2_SNAPSHOT`, `QIS_QWEN2
 Some defaults point at the author's machine under `$QUANTUM_DEV_DATA/...`; override them or let the tests skip.
 `QIS_DATA_ROOT` redirects app data; `QIS_FAKE_RAM_GB` / `QIS_FAKE_FREE_GB` fake hardware for install-sheet checks.
 
+README screenshots (`assets/screenshots/*.png`) are captured from a COPY of a real library, never the live one
+(`sqlite3 qis.db ".backup <copy>/qis.db"` plus `images/`, `thumbnails/`, `settings.json` with `sidebarWidth` 280):
+`QIS_DATA_ROOT=<copy> qis-verify --readme-shots "<project title prefix>" <out-dir>` writes `prompts.png`, `gallery.png`
+and `light-table.png` at 1440x900 for the matching project with the most generations.
+
 ## Goldens (how parity is proven)
 
 Every engine family is a Swift port of a reference implementation. Correctness is established by tensor parity against

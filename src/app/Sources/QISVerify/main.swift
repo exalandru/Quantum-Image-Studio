@@ -115,6 +115,12 @@ enum QISVerifyCLI {
                 exit(2)
             }
             mode = .u2Verify(outDir: URL(fileURLWithPath: args[2], isDirectory: true))
+        } else if args[1] == "--readme-shots" {
+            guard args.count >= 4 else {
+                fputs("Usage: QIS_DATA_ROOT=<library copy> qis-verify --readme-shots <project-title-prefix> <out-dir>\n", stderr)
+                exit(2)
+            }
+            mode = .readmeShots(projectTitlePrefix: args[2], outDir: URL(fileURLWithPath: args[3], isDirectory: true))
         } else {
             mode = .fullWorkspace(outDir: URL(fileURLWithPath: args[1], isDirectory: true))
         }
@@ -210,6 +216,7 @@ enum VerifyMode {
     case enhanceVerify(outDir: URL)
     case u2Verify(outDir: URL)
     case fullWorkspace(outDir: URL)
+    case readmeShots(projectTitlePrefix: String, outDir: URL)
 }
 
 @MainActor
@@ -299,6 +306,8 @@ final class VerifyDelegate: NSObject, NSApplicationDelegate {
                 await runU2VerifyCapture(app: model, win: win, outDir: outDir)
             case .fullWorkspace(let outDir):
                 await runFullWorkspaceCapture(app: model, win: win, outputDir: outDir)
+            case .readmeShots(let prefix, let outDir):
+                await runReadmeShotsCapture(app: model, win: win, projectTitlePrefix: prefix, outputDir: outDir)
             }
         }
     }
@@ -969,6 +978,34 @@ final class VerifyDelegate: NSObject, NSApplicationDelegate {
         capture(win: win, to: outputDir.appendingPathComponent("1440-prompts.png"))
         for (k, rect) in ControlFrameRegistry.shared.frames.sorted(by: { $0.key < $1.key }) {
             fputs(String(format: "[qis-verify] FRAME %@: w=%.1f h=%.1f\n", k, rect.width, rect.height), stderr)
+        }
+        app.shutdownOnQuit()
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        NSApp.terminate(nil)
+    }
+
+    /// README screenshots (`assets/screenshots/*.png`): the three workspaces of one project of the library at
+    /// `QIS_DATA_ROOT` (a copy of a real library, never the live one), the sidebar listing the other projects.
+    /// The project is the one whose title starts with `projectTitlePrefix` and holds the most generations.
+    private func runReadmeShotsCapture(app: AppModel, win: NSWindow, projectTitlePrefix: String, outputDir: URL) async {
+        try? FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
+        setWindowSize(win, width: 1440, height: 900)
+        try? await Task.sleep(nanoseconds: 450_000_000)
+        app.toast = nil
+        let candidates = app.projects.filter { ($0.project.title ?? "").hasPrefix(projectTitlePrefix) }
+        guard let project = candidates.max(by: { $0.generationCount < $1.generationCount }) else {
+            fputs("[qis-verify] no project titled \"\(projectTitlePrefix)…\" in \(app.paths.root.path)\n", stderr)
+            NSApp.terminate(nil)
+            return
+        }
+        app.selectProject(project.id)
+        let shots: [(WorkspaceTab, String)] = [(.prompts, "prompts.png"), (.gallery, "gallery.png"), (.lightTable, "light-table.png")]
+        for (tab, name) in shots {
+            app.activeTab = tab
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            app.toast = nil
+            capture(win: win, to: outputDir.appendingPathComponent(name))
+            fputs("[qis-verify] captured \(tab.rawValue) -> \(outputDir.appendingPathComponent(name).path)\n", stderr)
         }
         app.shutdownOnQuit()
         try? await Task.sleep(nanoseconds: 150_000_000)

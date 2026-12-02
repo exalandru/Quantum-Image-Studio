@@ -123,7 +123,7 @@ private struct GalleryImageTile: View {
                     HStack {
                         HStack(spacing: Theme.s1) {
                             ModelDot(color: Theme.modelEsr)
-                            Text("\(badge) · \(item.width)×\(item.height)")
+                            Text(verbatim: "\(badge) · \(item.width)×\(item.height)")
                                 .font(Theme.mono)
                                 .foregroundStyle(Theme.text)
                                 .lineLimit(1)
@@ -234,7 +234,7 @@ private struct GalleryImageTile: View {
                         if let badge = upscaleBadge {
                             HStack(spacing: Theme.s1) {
                                 ModelDot(color: Theme.modelEsr)
-                                Text("\(badge) · \(item.width)×\(item.height)")
+                                Text(verbatim: "\(badge) · \(item.width)×\(item.height)")
                                     .font(Theme.mono)
                                     .foregroundStyle(Theme.text)
                                     .lineLimit(1)
@@ -244,7 +244,7 @@ private struct GalleryImageTile: View {
                             .background(Capsule().fill(Theme.bg.opacity(0.82)))
                             .fixedSize()
                         } else {
-                            Text("seed \(item.storedImage.seed)")
+                            Text(verbatim: "seed \(item.storedImage.seed)")
                                 .font(Theme.mono)
                                 .foregroundStyle(Theme.muted)
                                 .lineLimit(1)

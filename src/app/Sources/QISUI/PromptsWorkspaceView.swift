@@ -495,7 +495,7 @@ private struct ImageTileView: View {
                     HStack {
                         HStack(spacing: Theme.s1) {
                             ModelDot(color: Theme.modelEsr)
-                            Text("\(badge) · \(item.width)×\(item.height)")
+                            Text(verbatim: "\(badge) · \(item.width)×\(item.height)")
                                 .font(Theme.mono)
                                 .foregroundStyle(Theme.text)
                                 .lineLimit(1)
@@ -596,7 +596,7 @@ private struct ImageTileView: View {
                         if let badge = upscaleBadge {
                             HStack(spacing: Theme.s1) {
                                 ModelDot(color: Theme.modelEsr)
-                                Text("\(badge) · \(item.width)×\(item.height)")
+                                Text(verbatim: "\(badge) · \(item.width)×\(item.height)")
                                     .font(Theme.mono)
                                     .foregroundStyle(Theme.text)
                                     .lineLimit(1)

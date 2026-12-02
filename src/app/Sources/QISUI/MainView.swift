@@ -285,7 +285,7 @@ public struct MainView: View {
                 app.imagePendingDelete = nil
             }
         } message: { item in
-            Text("Delete this \(item.width)×\(item.height) image (seed \(item.storedImage.seed))? This cannot be undone.")
+            Text(verbatim: "Delete this \(item.width)×\(item.height) image (seed \(item.storedImage.seed))? This cannot be undone.")
         }
         .alert(
             "Remove model?",
