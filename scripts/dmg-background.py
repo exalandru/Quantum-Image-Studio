@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Draw the DMG window's background, from the app icon's own palette.
+"""Draw the DMG window's background, from the app icon's own palette (slate + #5eb8ff accent).
 
 The disk image shipped no window settings at all, so Finder opened it with its
 defaults: two icons parked top-left in whatever order the filesystem returned
-them, which put **Applications to the left of QIS.app** — a drag that reads
+them, which put **Applications to the left of the app** — a drag that reads
 right-to-left, backwards from every installer people have used. Fixing the
 layout needs a `.DS_Store`; giving the window a face needs a picture, and this
 draws it.
 
-The subject is the icon's own gesture, unrolled: scattered particles on the left
-resolving band by band into crisp light on the right. Every colour below is read
+The subject is the icon's own gesture, unrolled: a scattered latent field on the
+left resolving band by band into a crisp picture on the right. Every colour below is read
 out of `assets/icons/icon.svg` rather than sampled by eye, so
 the window and the icon sitting on it cannot drift apart.
 
@@ -53,14 +53,14 @@ WIDTH, HEIGHT = 700, 400
 SUPERSAMPLE = 4
 
 # ── Palette, from assets/icons/icon.svg ───────────────────────────────────
-INK_TOP = (0x12, 0x10, 0x2A)
-INK_MID = (0x0B, 0x08, 0x20)
-INK_BOTTOM = (0x15, 0x0F, 0x30)
-PINK = (0xF5, 0x9A, 0xE0)
-VIOLET = (0x6B, 0x4B, 0xD6)
-VIOLET_SOFT = (0x8F, 0x7A, 0xE0)
-VIOLET_PALE = (0xB9, 0xA6, 0xF5)
-LILAC = (0xE8, 0xDE, 0xF8)
+INK_TOP = (28, 39, 51)
+INK_MID = (17, 23, 31)
+INK_BOTTOM = (13, 17, 23)
+PINK = (94, 184, 255)          # the glow: the icon's accent, which this palette has instead of a pink
+VIOLET = (40, 110, 170)
+VIOLET_SOFT = (62, 140, 200)
+VIOLET_PALE = (110, 190, 240)
+LILAC = (205, 232, 255)
 
 #: The bands, as `(x0, x1, y, width, opacity)`.
 #:

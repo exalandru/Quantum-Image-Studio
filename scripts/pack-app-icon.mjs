@@ -1,39 +1,11 @@
 /**
  * Pack `assets/icons/png/*.png` into `assets/icons/icon.icns`.
  *
- * ## Scope: this script does NOT rasterize
+ * ## Scope: this script does not rasterize
  *
- * The PNGs are exported by hand from Illustrator and committed. That is a
- * deliberate narrowing, and the reason is worth recording so nobody re-litigates
- * it: no rasterizer available on macOS can render this artwork correctly at
- * every size the iconset needs. Measured, not assumed:
- *
- *   | renderer  | large sizes            | 16 / 32 / 64 px           |
- *   |-----------|------------------------|---------------------------|
- *   | Chrome    | faithful (0.24 % diff) | impossible — see below    |
- *   | sips      | drops `feDropShadow`   | renders, but not faithful |
- *   | qlmanage  | composites onto white  | same                      |
- *
- * Headless Chrome will not honour a viewport below roughly 256 px: asking for
- * `--window-size=16,16` yields a 16x16 PNG containing zero opaque pixels, and
- * `--force-device-scale-factor` is clamped, so the small slots cannot be
- * produced at all. Rendering large and downscaling defeats the point — the whole
- * reason the artwork exists in three tiers is that a 16 px icon must be a
- * *different drawing*, not a shrunken one, and measuring the downscale against
- * the shipped icon confirmed it: mean absolute difference 18/255 at 16 px.
- *
- * `sips` renders natively at any size and is very close on the flat fills, but
- * it silently discards `feDropShadow` — alpha in the strip below the body reads
- * 13.1 on the shipped icon and 0.0 on the sips render. (Only `icon.svg`
- * carries a shadow; the 16 and 32 pt tiers deliberately have none, so this costs
- * nothing at small sizes and everything at large ones.)
- *
- * The SVGs beside them in `assets/icons/` remain the design source of truth.
- * They are what an
- * Illustrator export should be made to match, and what the previous, resvg-based
- * version of this script rendered before the Tauri app it depended on was
- * removed from the repository — taking `src-tauri/` and its `node_modules` with
- * it and leaving this script dead for months.
+ * `scripts/render-app-icon.mjs` renders the SVG tiers in `assets/icons/` into
+ * `assets/icons/png/`; this script only packs and validates. The split keeps
+ * the checks below independent of how the PNGs were produced.
  *
  * ## What this script is for
  *
@@ -49,7 +21,7 @@
  *     make app-icon
  *
  * Both `assets/icons/png/*.png` and the resulting `icon.icns` are committed. Run this
- * after re-exporting from Illustrator.
+ * after editing the SVGs.
  */
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
@@ -61,7 +33,7 @@ const repo = resolve(here, "..");
 // The artwork lives with the rest of the project's design assets, beside the
 // disk image's background, rather than inside the Swift package: none of it is
 // a build input to SwiftPM. `src/app/Makefile` copies the packed `.icns` into
-// QIS.app, and `make-dmg.sh` reuses it as the volume icon.
+// the app bundle, and `make-dmg.sh` reuses it as the volume icon.
 const source = join(repo, "assets", "icons", "png");
 const icons = join(repo, "assets", "icons");
 const staging = join(repo, "build", "icon");
@@ -108,7 +80,7 @@ function pngHeader(path) {
 
 if (!existsSync(source)) {
   throw new Error(
-    `Missing ${source}.\nExport the icon from Illustrator into that directory, ` +
+    `Missing ${source}.\nRun scripts/render-app-icon.mjs to fill that directory, ` +
       `one PNG per entry:\n  ` +
       ICONSET.map(([size, name]) => `${name} (${size}x${size})`).join("\n  "),
   );
@@ -132,10 +104,9 @@ for (const [size, name] of ICONSET) {
     problems.push(`${name}: is ${header.width}x${header.height}, must be ${size}x${size}`);
   }
   // An icon without transparency ships as a square tile with visible corners —
-  // the squircle is drawn by the artwork's own alpha, not clipped by macOS. Easy
-  // to get wrong in an Illustrator export ("PNG-24, white background").
+  // the squircle is drawn by the artwork's own alpha, not clipped by macOS.
   if (header.colourType !== 6 && header.colourType !== 4 && header.colourType !== 3) {
-    problems.push(`${name}: has no alpha channel (colour type ${header.colourType}); export as PNG-24 with transparency`);
+    problems.push(`${name}: has no alpha channel (colour type ${header.colourType}); render with a transparent background`);
   }
 }
 

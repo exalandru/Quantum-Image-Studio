@@ -60,8 +60,9 @@ dmg-background:
 dmg-preview:
 	"$(PYTHON)" "$(ROOT)/scripts/dmg-preview.py"
 
-# Packs assets/icons/png/*.png into assets/icons/icon.icns, validating every slot.
+# Renders assets/icons/*.svg into png/, then packs icon.icns, validating every slot.
 app-icon:
+	node "$(ROOT)/scripts/render-app-icon.mjs"
 	node "$(ROOT)/scripts/pack-app-icon.mjs"
 
 clean:

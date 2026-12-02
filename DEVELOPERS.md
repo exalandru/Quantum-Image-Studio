@@ -94,5 +94,5 @@ Release rule: the shipped app reads nothing outside its own folders by default. 
    `footprints.json` and `rewrite/` inside the bundle.
 5. The app is ad-hoc signed, not notarized; say so in the release notes.
 
-`make app-icon` repacks `assets/icons/icon.icns` from the hand-exported PNGs in `assets/icons/png/` (it validates sizes
-and alpha and does not rasterize the SVG).
+`make app-icon` renders the flat SVG tiers in `assets/icons/` (`icon.svg`, `icon-32.svg`, `icon-16.svg`) into
+`assets/icons/png/` with headless Chrome, then repacks and round-trip-validates `assets/icons/icon.icns`.
