@@ -278,7 +278,7 @@ struct InstallRewriterSheet: View {
                     Button("read") {
                         NSWorkspace.shared.open(url)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.qisPlain)
                     .font(Theme.fontXS())
                     .foregroundStyle(Theme.accent)
                 }

@@ -42,7 +42,7 @@ struct StatusBarView: View {
                         Text(installStatusText(inst))
                             .foregroundStyle(Theme.accent)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.qisPlain)
                     .help("Show installation progress")
 
                     Button {
@@ -52,7 +52,7 @@ struct StatusBarView: View {
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(Theme.muted)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.qisPlain)
                     .help("Cancel installation")
                 }
             }

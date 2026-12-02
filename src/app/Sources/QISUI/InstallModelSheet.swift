@@ -226,6 +226,7 @@ struct InstallModelSheet: View {
         )
         .opacity(opt.fits ? 1.0 : 0.55)
         .contentShape(RoundedRectangle(cornerRadius: Theme.radius))
+        .pointerCursor(opt.fits)
         .onTapGesture {
             if opt.fits {
                 selectedBits = opt.bits
@@ -580,7 +581,7 @@ struct InstallModelSheet: View {
                         Button("read") {
                             NSWorkspace.shared.open(url)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.qisPlain)
                         .font(Theme.fontXS())
                         .foregroundStyle(Theme.accent)
                     }

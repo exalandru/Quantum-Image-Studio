@@ -70,7 +70,7 @@ struct RailView: View {
                             .font(.system(size: Theme.iconSm))
                             .foregroundStyle(Theme.faint)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.qisPlain)
                     .help("Clear search")
                 }
             }
@@ -240,6 +240,7 @@ private struct ProjectRowView: View {
                     .stroke(isSelected ? Theme.accentLine : .clear, lineWidth: 1)
             )
             .contentShape(RoundedRectangle(cornerRadius: Theme.radius))
+            .pointerCursor(!isRenaming)
             .onTapGesture {
                 if !isRenaming {
                     app.selectProject(summary.id)
@@ -302,6 +303,7 @@ private struct CollapsedProjectRow: View {
         )
         .contentShape(RoundedRectangle(cornerRadius: Theme.radius))
         .onHover { hover = $0 }
+        .pointerCursor()
         .onTapGesture { app.selectProject(summary.id) }
         .help(summary.project.title ?? "Untitled project")
     }

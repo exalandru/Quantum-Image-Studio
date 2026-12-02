@@ -43,9 +43,11 @@ struct ToolbarView: View {
                 .truncationMode(.tail)
                 .layoutPriority(-1)
                 .padding(.leading, 4)
+                .allowsHitTesting(false)
 
             if app.selectedProject != nil {
                 Tag(text: "\(imageCount) image\(imageCount == 1 ? "" : "s")", mono: true)
+                    .allowsHitTesting(false)
             }
 
             Spacer(minLength: Theme.s2)
@@ -90,7 +92,7 @@ struct ToolbarView: View {
                     .background(RoundedRectangle(cornerRadius: Theme.radius).fill(Theme.sunken))
                     .overlay(RoundedRectangle(cornerRadius: Theme.radius).stroke(Theme.line, lineWidth: 1))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.qisPlain)
                 .accessibilityIdentifier("toolbar.queuePill")
                 .trackControlFrame("toolbar.queuePill")
                 .help("Generation queue")
@@ -128,8 +130,10 @@ struct ToolbarView: View {
         }
         .padding(.horizontal, Theme.s3)
         .frame(height: Theme.toolbarH)
-        .background(Theme.bg)
+        // The drag view must sit ABOVE the fill: an opaque SwiftUI colour in front of it swallows the
+        // mouse-down, which left only scattered spots of the bar able to move the window.
         .background(TitleBarDoubleClick())
+        .background(Theme.bg)
         .overlay(Rectangle().fill(Theme.lineSoft).frame(height: 1), alignment: .bottom)
     }
 

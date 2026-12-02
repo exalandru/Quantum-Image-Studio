@@ -37,6 +37,61 @@ extension View {
     }
 }
 
+extension View {
+    /// Pointing-hand cursor over a clickable control (the mockups' `cursor: pointer`).
+    @ViewBuilder
+    func pointerCursor(_ enabled: Bool = true) -> some View {
+        if #available(macOS 15.0, *) {
+            pointerStyle(enabled ? .link : nil)
+        } else {
+            onContinuousHover { phase in
+                guard enabled else { return }
+                switch phase {
+                case .active: NSCursor.pointingHand.set()
+                case .ended: NSCursor.arrow.set()
+                }
+            }
+        }
+    }
+
+    /// Left-right resize cursor (sidebar resize handle).
+    @ViewBuilder
+    func horizontalResizeCursor() -> some View {
+        if #available(macOS 15.0, *) {
+            pointerStyle(.columnResize)
+        } else {
+            onContinuousHover { phase in
+                switch phase {
+                case .active: NSCursor.resizeLeftRight.set()
+                case .ended: NSCursor.arrow.set()
+                }
+            }
+        }
+    }
+}
+
+/// `.plain` with the pointing-hand cursor: every bare clickable control in QIS uses this, never `.plain`.
+struct QISPlainButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        QISPlainButtonBody(configuration: configuration)
+    }
+}
+
+private struct QISPlainButtonBody: View {
+    let configuration: ButtonStyle.Configuration
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.75 : 1.0)
+            .pointerCursor(isEnabled)
+    }
+}
+
+extension ButtonStyle where Self == QISPlainButtonStyle {
+    static var qisPlain: QISPlainButtonStyle { QISPlainButtonStyle() }
+}
+
 /// Design tokens ported directly from `.hermes/mockups/qis-main.html` `:root` and `UI-DIRECTION.md`.
 enum Theme {
     // Surfaces & lines
@@ -47,6 +102,8 @@ enum Theme {
     static let line = Color(hex: 0x232c3a)
     static let lineSoft = Color(hex: 0x1a212b)
     static let fieldset = Color(hex: 0x1b2330)
+    /// Row hover on `raised` surfaces (menus, popovers): `fieldset` is darker than `raised` there.
+    static let hoverOnRaised = Color(hex: 0x2a3546)
 
     // Text
     static let text = Color(hex: 0xe8edf5)
@@ -96,7 +153,6 @@ enum Theme {
     static let toolbarH: CGFloat = 52
     static let statusH: CGFloat = 30
     static let projectRowH: CGFloat = 56
-    static let railW: CGFloat = 280
     static let railWCollapsed: CGFloat = 80
 
     // Typography
@@ -254,6 +310,7 @@ private struct QISButtonBody: View {
     let fill: Bool
     let leading: Bool
     @State private var hover = false
+    @Environment(\.isEnabled) private var isEnabled
 
     private var height: CGFloat { size == .l ? Theme.controlH : Theme.controlSm }
     private var hPad: CGFloat {
@@ -275,6 +332,7 @@ private struct QISButtonBody: View {
             )
             .contentShape(RoundedRectangle(cornerRadius: Theme.radius))
             .onHover { hover = $0 }
+            .pointerCursor(isEnabled)
     }
 
     private var fg: Color {
@@ -339,7 +397,7 @@ struct OverlayIconButton: View {
                         .stroke(active ? Theme.accentLine : .clear, lineWidth: active ? 1 : 0)
                 )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.qisPlain)
         .disabled(disabled)
         .opacity(disabled ? 0.35 : 1.0)
         .onHover { hover = $0 }
@@ -377,7 +435,7 @@ struct QISSwitch: View {
             }
             .animation(.easeOut(duration: 0.15), value: isOn)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.qisPlain)
         .accessibilityAddTraits(.isButton)
     }
 }
@@ -407,7 +465,7 @@ struct SegmentedPill<T: Hashable>: View {
                                 .shadow(color: selection == option ? .black.opacity(0.4) : .clear, radius: 1, y: 1)
                         )
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.qisPlain)
                 .disabled(disabled)
             }
         }

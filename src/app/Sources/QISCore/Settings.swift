@@ -71,6 +71,15 @@ public struct Settings: Codable, Equatable, Sendable {
             .path
     }
     public static let defaultEngineIdleSeconds = 300
+    /// Project sidebar width in points when expanded: default and the range the resize handle allows.
+    public static let defaultSidebarWidth: Double = 280
+    public static let sidebarWidthRange: ClosedRange<Double> = 220...400
+
+    /// Clamps a sidebar width into `sidebarWidthRange`; non-finite values fall back to the default.
+    public static func clampedSidebarWidth(_ width: Double) -> Double {
+        guard width.isFinite else { return defaultSidebarWidth }
+        return min(max(width, sidebarWidthRange.lowerBound), sidebarWidthRange.upperBound)
+    }
 
     /// Directory holding QIS's own converted models (`<modelsDirectory>/<model-id>/q<bits>/`).
     public var modelsDirectory: String
@@ -99,6 +108,8 @@ public struct Settings: Codable, Equatable, Sendable {
     public var upscaleModelByKind: [String: String]
     /// Last chosen upscale factor (`2` or `4`).
     public var upscaleScale: Int?
+    /// Persisted project sidebar width (points, expanded state). `nil` = `defaultSidebarWidth`.
+    public var sidebarWidth: Double?
     public var unknownFields: [String: JSONValue]
 
     public var modelsDirectoryURL: URL {
@@ -142,6 +153,7 @@ public struct Settings: Codable, Equatable, Sendable {
         composerEnhance: Bool = false,
         upscaleModelByKind: [String: String] = [:],
         upscaleScale: Int? = nil,
+        sidebarWidth: Double? = nil,
         unknownFields: [String: JSONValue] = [:]
     ) {
         self.modelsDirectory = modelsDirectory
@@ -158,6 +170,7 @@ public struct Settings: Codable, Equatable, Sendable {
         self.composerEnhance = composerEnhance
         self.upscaleModelByKind = upscaleModelByKind
         self.upscaleScale = upscaleScale
+        self.sidebarWidth = sidebarWidth
         self.unknownFields = unknownFields
     }
 
@@ -176,6 +189,7 @@ public struct Settings: Codable, Equatable, Sendable {
         case composerEnhance
         case upscaleModelByKind
         case upscaleScale
+        case sidebarWidth
     }
 
     public init(from decoder: Decoder) throws {
@@ -254,6 +268,10 @@ public struct Settings: Codable, Equatable, Sendable {
             Int.self,
             forKey: DynamicCodingKey(stringValue: KnownKey.upscaleScale.rawValue)
         )
+        self.sidebarWidth = try container.decodeIfPresent(
+            Double.self,
+            forKey: DynamicCodingKey(stringValue: KnownKey.sidebarWidth.rawValue)
+        )
 
         var extras: [String: JSONValue] = [:]
         for key in container.allKeys where !knownSet.contains(key.stringValue) {
@@ -302,6 +320,9 @@ public struct Settings: Codable, Equatable, Sendable {
         }
         if let upscaleScale {
             try container.encode(upscaleScale, forKey: DynamicCodingKey(stringValue: KnownKey.upscaleScale.rawValue))
+        }
+        if let sidebarWidth {
+            try container.encode(sidebarWidth, forKey: DynamicCodingKey(stringValue: KnownKey.sidebarWidth.rawValue))
         }
     }
 

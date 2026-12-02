@@ -43,14 +43,53 @@ public struct WindowConfigurator: NSViewRepresentable {
     public func updateNSView(_ nsView: NSView, context: Context) {}
 }
 
+/// Invisible 9 pt grab zone centred on the rail divider: drag to resize the project sidebar
+/// within `Settings.sidebarWidthRange`, double-click to restore the default width.
+struct SidebarResizeHandle: View {
+    @Bindable var app: AppModel
+    @State private var dragStartWidth: CGFloat?
+    @State private var hover = false
+
+    var body: some View {
+        Rectangle()
+            .fill(hover || dragStartWidth != nil ? Theme.accentLine : .clear)
+            .frame(width: 2)
+            .frame(width: 9)
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .padding(.top, Theme.toolbarH)
+            .onHover { hover = $0 }
+            .horizontalResizeCursor()
+            .onTapGesture(count: 2) { app.resetSidebarWidth() }
+            .gesture(
+                DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .onChanged { value in
+                        let start = dragStartWidth ?? app.sidebarWidth
+                        if dragStartWidth == nil { dragStartWidth = start }
+                        app.resizeSidebar(to: start + value.translation.width)
+                    }
+                    .onEnded { _ in
+                        dragStartWidth = nil
+                        app.commitSidebarWidth()
+                    }
+            )
+            .animation(.easeOut(duration: 0.12), value: hover)
+    }
+}
+
 struct TitleBarDoubleClick: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView { DoubleClickView() }
     func updateNSView(_ nsView: NSView, context: Context) {}
 
+    /// Title-bar backdrop: a drag moves the window, a double-click applies the system action.
     final class DoubleClickView: NSView {
+        override var mouseDownCanMoveWindow: Bool { true }
+
         override func mouseDown(with event: NSEvent) {
-            guard event.clickCount == 2, let w = window else {
-                return super.mouseDown(with: event)
+            guard let w = window else { return super.mouseDown(with: event) }
+            guard event.clickCount == 2 else {
+                w.performDrag(with: event)
+                return
             }
             switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
             case "None": break
@@ -74,11 +113,17 @@ public struct MainView: View {
             VStack(spacing: 0) {
                 HStack(spacing: 0) {
                     RailView(app: app)
-                        .frame(width: app.sidebarCollapsed ? Theme.railWCollapsed : Theme.railW)
+                        .frame(width: app.sidebarCollapsed ? Theme.railWCollapsed : app.sidebarWidth)
 
                     Rectangle()
                         .fill(Theme.line)
                         .frame(width: 1)
+                        .overlay {
+                            if !app.sidebarCollapsed {
+                                SidebarResizeHandle(app: app)
+                            }
+                        }
+                        .zIndex(10)
 
                     ZStack(alignment: .topTrailing) {
                         VStack(spacing: 0) {

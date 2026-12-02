@@ -267,6 +267,7 @@ private struct GalleryImageTile: View {
         .clipShape(RoundedRectangle(cornerRadius: Theme.radius))
         .contentShape(RoundedRectangle(cornerRadius: Theme.radius))
         .onHover { hover = $0 }
+        .pointerCursor()
         .onTapGesture {
             app.openLightTable(filename: item.storedImage.filename)
         }

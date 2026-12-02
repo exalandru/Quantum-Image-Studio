@@ -194,6 +194,7 @@ private struct FeedEntryCard: View {
                 .lineLimit(expanded ? nil : 2)
                 .frame(maxWidth: 980, alignment: .leading)
                 .contentShape(Rectangle())
+                .pointerCursor()
                 .onTapGesture { expanded.toggle() }
                 .help(expanded ? "Click to collapse" : "Click to show full prompt")
 
@@ -254,7 +255,7 @@ private struct FeedEntryCard: View {
                             .background(RoundedRectangle(cornerRadius: Theme.radius).fill(Theme.sunken))
                             .overlay(RoundedRectangle(cornerRadius: Theme.radius).stroke(Theme.line, lineWidth: 1))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.qisPlain)
                         .help("Reveal source image")
                         .accessibilityIdentifier("feed.refinedFromChip")
                         .trackControlFrame("feed.refinedFromChip")
@@ -286,7 +287,7 @@ private struct FeedEntryCard: View {
                                 .background(RoundedRectangle(cornerRadius: Theme.radius).fill(Theme.sunken))
                                 .overlay(RoundedRectangle(cornerRadius: Theme.radius).stroke(Theme.line, lineWidth: 1))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.qisPlain)
                             .help("Reference image \(idx + 1)")
                             .accessibilityIdentifier("feed.referenceChip.\(idx)")
                             .trackControlFrame("feed.referenceChip.\(idx)")
@@ -621,6 +622,7 @@ private struct ImageTileView: View {
         .clipShape(RoundedRectangle(cornerRadius: Theme.radius))
         .contentShape(RoundedRectangle(cornerRadius: Theme.radius))
         .onHover { hover = $0 }
+        .pointerCursor()
         .onTapGesture {
             app.openLightTable(filename: item.storedImage.filename)
         }
@@ -834,7 +836,7 @@ struct EnhancedPromptDisclosureView: View {
                 }
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.qisPlain)
             .accessibilityIdentifier("feed.enhancedDisclosure")
 
             if isExpanded {

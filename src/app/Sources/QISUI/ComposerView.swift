@@ -57,7 +57,7 @@ struct ComposerView: View {
                         .background(RoundedRectangle(cornerRadius: Theme.radius).fill(Theme.sunken))
                         .overlay(RoundedRectangle(cornerRadius: Theme.radius).stroke(Theme.line, lineWidth: 1))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.qisPlain)
                     .accessibilityIdentifier("composer.modelPicker")
                     .trackControlFrame("composer.modelPicker")
                     .overlay(alignment: .bottomLeading) {
@@ -108,7 +108,7 @@ struct ComposerView: View {
                                 .foregroundStyle(app.imageCount > 1 ? Theme.muted : Theme.faint)
                                 .frame(width: Theme.controlH, height: Theme.controlH)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.qisPlain)
                         .disabled(app.imageCount <= 1)
                         .accessibilityIdentifier("composer.stepperMinus")
 
@@ -125,7 +125,7 @@ struct ComposerView: View {
                                 .foregroundStyle(app.imageCount < 16 ? Theme.muted : Theme.faint)
                                 .frame(width: Theme.controlH, height: Theme.controlH)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.qisPlain)
                         .disabled(app.imageCount >= 16)
                         .accessibilityIdentifier("composer.stepperPlus")
                     }
@@ -182,15 +182,18 @@ struct ComposerView: View {
                 }
             }
             .padding(Theme.s2 + 2)
-            .background(
-                RoundedRectangle(cornerRadius: Theme.radiusXl)
-                    .fill(Theme.panel.opacity(0.92))
-                    .shadow(color: .black.opacity(0.75), radius: 32, y: 14)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.radiusXl)
-                    .stroke(isDropTargeted ? Theme.accent : Theme.line, lineWidth: isDropTargeted ? 2 : 1)
-            )
+            // Border lives in the background, not an overlay: the model menu and settings popover
+            // are drawn inside this panel and open upward over it, so an overlay stroke would
+            // cut across them.
+            .background {
+                ZStack {
+                    RoundedRectangle(cornerRadius: Theme.radiusXl)
+                        .fill(Theme.panel.opacity(0.92))
+                        .shadow(color: .black.opacity(0.75), radius: 32, y: 14)
+                    RoundedRectangle(cornerRadius: Theme.radiusXl)
+                        .stroke(isDropTargeted ? Theme.accent : Theme.line, lineWidth: isDropTargeted ? 2 : 1)
+                }
+            }
         }
         .frame(maxWidth: 880)
         .onDrop(of: [.fileURL, .image], isTargeted: $isDropTargeted) { providers in
@@ -382,7 +385,7 @@ private struct ReferenceChipView: View {
                     .frame(width: 24, height: 24)
                     .background(RoundedRectangle(cornerRadius: 6).fill(hover ? Theme.raised : .clear))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.qisPlain)
             .opacity(hover ? 1.0 : 0.7)
             .help("Remove")
         }
@@ -498,6 +501,7 @@ private struct ModelMenuRow: View {
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
                     .fixedSize()
+                    .pointerCursor()
                     .help("Model options")
                     .overlay(alignment: .topTrailing) {
                         if forceMenuOpen {
@@ -553,11 +557,12 @@ private struct ModelMenuRow: View {
         .padding(.vertical, 8)
         .background(
             RoundedRectangle(cornerRadius: Theme.radius)
-                .fill(isSelected ? Theme.accentTint : (hover && isSelectable ? Theme.fieldset : .clear))
+                .fill(isSelected ? Theme.accentTint : (hover && isSelectable ? Theme.hoverOnRaised : .clear))
         )
         .contentShape(RoundedRectangle(cornerRadius: Theme.radius))
         .opacity(isSelectable ? 1.0 : 0.65)
         .onHover { hover = $0 }
+        .pointerCursor(isSelectable)
         .onTapGesture {
             if isSelectable {
                 onSelect()

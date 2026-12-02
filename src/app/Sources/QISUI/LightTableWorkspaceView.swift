@@ -325,6 +325,7 @@ struct LightTableWorkspaceView: View {
                         .lineLimit(promptExpanded ? nil : 7)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
+                        .pointerCursor()
                         .onTapGesture { promptExpanded.toggle() }
                         .help(promptExpanded ? "Click to collapse" : "Click to show full prompt")
 
@@ -398,7 +399,7 @@ struct LightTableWorkspaceView: View {
                                     .background(RoundedRectangle(cornerRadius: Theme.radius).fill(Theme.sunken))
                                     .overlay(RoundedRectangle(cornerRadius: Theme.radius).stroke(Theme.line, lineWidth: 1))
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.qisPlain)
                                 .accessibilityIdentifier("lt.refinedFromChip")
                             }
                             if let strength = generation.params.imageStrength {
@@ -674,7 +675,7 @@ private struct FilmstripTile: View {
                     .padding(-1)
             )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.qisPlain)
         .onHover { hover = $0 }
     }
 }

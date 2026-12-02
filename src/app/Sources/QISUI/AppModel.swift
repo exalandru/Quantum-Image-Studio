@@ -92,6 +92,8 @@ public final class AppModel {
     }
     public var matchingProjectIDs: Set<String>? = nil
     public var sidebarCollapsed: Bool = false
+    /// Expanded sidebar width; follows the resize handle live, persisted by `commitSidebarWidth()`.
+    public var sidebarWidth: CGFloat = CGFloat(QISCore.Settings.defaultSidebarWidth)
     var searchFocusToken: Int = 0
     public var activeTab: WorkspaceTab = .prompts
 
@@ -220,6 +222,9 @@ public final class AppModel {
         self.paths = paths
         let loadedSettings = (try? QISCore.Settings.load(from: paths.settingsURL)) ?? QISCore.Settings()
         self.settings = loadedSettings
+        self.sidebarWidth = CGFloat(QISCore.Settings.clampedSidebarWidth(
+            loadedSettings.sidebarWidth ?? QISCore.Settings.defaultSidebarWidth
+        ))
 
         do {
             self.store = try Store(paths: paths)
@@ -577,6 +582,24 @@ public final class AppModel {
         withAnimation(.easeInOut(duration: 0.2)) {
             sidebarCollapsed.toggle()
         }
+    }
+
+    /// Live resize from the sidebar handle (clamped; not persisted until `commitSidebarWidth()`).
+    public func resizeSidebar(to width: CGFloat) {
+        sidebarWidth = CGFloat(QISCore.Settings.clampedSidebarWidth(Double(width)))
+    }
+
+    /// Persists the current sidebar width (end of a drag, or a reset).
+    public func commitSidebarWidth() {
+        let width = Double(sidebarWidth)
+        guard settings.sidebarWidth != width else { return }
+        settings.sidebarWidth = width
+        try? settings.save(to: paths.settingsURL)
+    }
+
+    public func resetSidebarWidth() {
+        resizeSidebar(to: CGFloat(QISCore.Settings.defaultSidebarWidth))
+        commitSidebarWidth()
     }
 
     public func focusSearch() {
