@@ -145,22 +145,12 @@ fi
 chflags hidden "$MOUNTPOINT/.background" 2>/dev/null || true
 chflags hidden "$MOUNTPOINT/.VolumeIcon.icns" 2>/dev/null || true
 
-# Caption the icon "Quantum Image Studio", not "Quantum Image Studio.app".
-#
-# Set on the MOUNTED copy, before Finder is told to arrange the window: applied
-# to the staging directory instead, the flag did not survive `hdiutil create`
-# and the finished image still showed the extension. `-a E` is the extension-hidden
-# bit; it lives in the item's own metadata, so the bundle in `dist/` and the
-# installed application are untouched either way.
-#
-# Best effort by nature, and the limit is worth stating so a future reader does
-# not chase it: a user who has turned on "Show all filename extensions"
-# (`NSGlobalDomain AppleShowAllExtensions`, off by default) sees the ".app"
-# regardless. That preference deliberately overrides the per-item flag, and no
-# disk image can opt out of it — verified on a machine with it enabled, where
-# the flag is set and Finder shows the extension anyway.
-SetFile -a E "$MOUNTPOINT/$APP_NAME" 2>/dev/null || \
-  echo "warning: could not hide the .app extension; the icon will read '$APP_NAME'"
+# The icon is captioned "Quantum Image Studio.app", on purpose. Hiding the
+# extension (`SetFile -a E` on the mounted bundle) writes Finder info onto the
+# bundle itself, and `codesign --verify --deep --strict` on the app INSIDE the
+# image then fails with "resource fork, Finder information, or similar detritus
+# not allowed", while the same check on `dist/` passes. A verifiable signature
+# beats a shorter caption, which "Show all filename extensions" overrides anyway.
 
 # `bounds` is the window's frame, and the background fills its *content* area —
 # the two differ by the title bar. Setting {200,140,900,580} gave a 700-wide
