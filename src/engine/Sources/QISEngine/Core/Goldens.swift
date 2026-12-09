@@ -28,6 +28,6 @@ public enum Goldens {
         guard FileManager.default.fileExists(atPath: fileURL.path) else {
             throw GoldensError.missing(fileURL)
         }
-        return try loadArrays(url: fileURL)
+        return try loadSafetensors(fileURL)
     }
 }

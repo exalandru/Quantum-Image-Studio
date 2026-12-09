@@ -13,6 +13,12 @@ public final class MossConditioner {
     public let encoder: Qwen35TextEncoder
     private let tokenizer: any Tokenizer
 
+    /// Store form: the tokenizer was built from the job's files (`TokenizerLoading`).
+    public init(tokenizer: any Tokenizer, encoder: Qwen35TextEncoder) {
+        self.tokenizer = tokenizer
+        self.encoder = encoder
+    }
+
     public init(tokenizerDirectory: URL, encoder: Qwen35TextEncoder) throws {
         self.tokenizer = try Self.loadTokenizer(from: tokenizerDirectory)
         self.encoder = encoder
@@ -33,7 +39,7 @@ public final class MossConditioner {
     }
 
     public convenience init(
-        tokenizerDirectory: URL,
+        tokenizer: any Tokenizer,
         prequantizedShards: [URL],
         bits: Int,
         groupSize: Int = QuantizedWeightStore.defaultGroupSize,
@@ -45,7 +51,7 @@ public final class MossConditioner {
             groupSize: groupSize,
             config: config
         )
-        try self.init(tokenizerDirectory: tokenizerDirectory, encoder: encoder)
+        self.init(tokenizer: tokenizer, encoder: encoder)
     }
 
     public static func loadTokenizer(from directory: URL) throws -> any Tokenizer {

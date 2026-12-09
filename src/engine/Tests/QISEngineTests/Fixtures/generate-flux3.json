@@ -1,0 +1,35 @@
+{
+  "cmd": "generate",
+  "family": "flux3",
+  "height": 1024,
+  "id": "golden-flux3",
+  "images": [
+    {
+      "out": "/tmp/qis-golden.png",
+      "seed": 42
+    }
+  ],
+  "prompt": "a red ceramic mug",
+  "steps": 4,
+  "weights": {
+    "models": [
+      {
+        "bits": 8,
+        "files": {
+          "text_encoder/model-00001-of-00002.safetensors": "$STORE/blobs/87efbc9b489d0945da10acbf23e615ad0ee719b22d0f5c87cb15c2d5169bd99a",
+          "text_encoder/model-00002-of-00002.safetensors": "$STORE/blobs/5aa97bb14ca9b216ac5ac4d89967f316952e8f96ebfd65b09cda13123b4e6014",
+          "tokenizer/chat_template.jinja": "$STORE/blobs/875b211b57b90234aa52627712bade933cc3a2a677c79ea5fe73484161cf40e9",
+          "tokenizer/tokenizer.json": "$STORE/blobs/b87c178459f0ae819d647691287f9c812817e2156df5a74f7a547a23021570f1",
+          "tokenizer/tokenizer_config.json": "$STORE/blobs/47a6faaf45c44a835738a0ee380db277b2a4db36d56b190b20a369c3f5ad72b0",
+          "transformer/diffusion_pytorch_model-00001-of-00002.safetensors": "$STORE/blobs/f94009964319ed94da5f16a355316aa81b6c25d83d058467b96299b42f28b8ea",
+          "transformer/diffusion_pytorch_model-00002-of-00002.safetensors": "$STORE/blobs/48c20e2a08ef2df6ccd5f9c3fa63d791057055100f6e2505899677eb4cf435fe",
+          "vae/diffusion_pytorch_model.safetensors": "$STORE/blobs/86e9ee3b4fe6bbf73c0ed3704eccf609ccb87259c38eac389bc0b87296d2586c"
+        },
+        "groupSize": 64,
+        "modelId": "flux-3-image-klein",
+        "variant": "q8"
+      }
+    ]
+  },
+  "width": 1024
+}

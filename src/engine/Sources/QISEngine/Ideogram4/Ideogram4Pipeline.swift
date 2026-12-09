@@ -36,7 +36,7 @@ public struct Ideogram4GenerationMetrics: Sendable {
 public final class Ideogram4Pipeline {
     private enum Source {
         case original(Ideogram4ModelPaths)
-        case converted(QISConvertedModel)
+        case converted(QISStoreModel)
     }
 
     private let source: Source
@@ -60,7 +60,7 @@ public final class Ideogram4Pipeline {
     }
 
     public init(
-        converted: QISConvertedModel,
+        converted: QISStoreModel,
         promptEncoder: Ideogram4PromptEncoder? = nil,
         conditionalTransformer: Ideogram4Transformer? = nil,
         unconditionalTransformer: Ideogram4Transformer? = nil,
@@ -155,10 +155,10 @@ public final class Ideogram4Pipeline {
                     )
                 case .converted(let model):
                     loaded = try Ideogram4PromptEncoder(
-                        tokenizerDirectory: model.tokenizerDirectory,
+                        tokenizer: try model.tokenizer(),
                         prequantizedShards: try model.safetensorsURLs(for: .textEncoder),
-                        bits: model.bits,
-                        groupSize: model.groupSize
+                        bits: try model.bits(for: .textEncoder),
+                        groupSize: try model.groupSize(for: .textEncoder)
                     )
                 }
                 let dt = CFAbsoluteTimeGetCurrent() - teLoadStart
@@ -197,8 +197,8 @@ public final class Ideogram4Pipeline {
             case .converted(let model):
                 loaded = try Ideogram4Transformer(
                     prequantizedShards: try model.safetensorsURLs(for: .transformer),
-                    bits: model.bits,
-                    groupSize: model.groupSize
+                    bits: try model.bits(for: .transformer),
+                    groupSize: try model.groupSize(for: .transformer)
                 )
             }
             conditionalTransformer = loaded
@@ -217,8 +217,8 @@ public final class Ideogram4Pipeline {
             case .converted(let model):
                 loaded = try Ideogram4Transformer(
                     prequantizedShards: try model.safetensorsURLs(for: .unconditionalTransformer),
-                    bits: model.bits,
-                    groupSize: model.groupSize
+                    bits: try model.bits(for: .unconditionalTransformer),
+                    groupSize: try model.groupSize(for: .unconditionalTransformer)
                 )
             }
             unconditionalTransformer = loaded

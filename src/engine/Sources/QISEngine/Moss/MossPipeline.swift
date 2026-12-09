@@ -20,7 +20,7 @@ public struct MossGenerationMetrics: Sendable {
 public final class MossPipeline {
     private enum Source {
         case original(MossModelPaths, quantizeBits: Int?)
-        case converted(QISConvertedModel)
+        case converted(QISStoreModel)
     }
 
     private let source: Source
@@ -42,7 +42,7 @@ public final class MossPipeline {
     }
 
     public init(
-        converted: QISConvertedModel,
+        converted: QISStoreModel,
         conditioner: MossConditioner? = nil,
         transformer: MossTransformer? = nil,
         vae: Flux2VAE? = nil
@@ -108,10 +108,10 @@ public final class MossPipeline {
             case .converted(let converted):
                 let shards = try converted.safetensorsURLs(for: .textEncoder)
                 cond = try MossConditioner(
-                    tokenizerDirectory: converted.tokenizerDirectory,
+                    tokenizer: try converted.tokenizer(),
                     prequantizedShards: shards,
-                    bits: converted.bits,
-                    groupSize: converted.groupSize
+                    bits: try converted.bits(for: .textEncoder),
+                    groupSize: try converted.groupSize(for: .textEncoder)
                 )
             }
             let elapsed = Date().timeIntervalSince(t0)
@@ -148,8 +148,8 @@ public final class MossPipeline {
                 let shards = try converted.safetensorsURLs(for: .transformer)
                 tr = try MossTransformer(
                     prequantizedShards: shards,
-                    bits: converted.bits,
-                    groupSize: converted.groupSize
+                    bits: try converted.bits(for: .transformer),
+                    groupSize: try converted.groupSize(for: .transformer)
                 )
             }
             let elapsed = Date().timeIntervalSince(t0)
@@ -171,11 +171,7 @@ public final class MossPipeline {
             case .original(let paths, _):
                 vaeURL = paths.vaeFile
             case .converted(let converted):
-                let urls = try converted.safetensorsURLs(for: .vae)
-                guard let first = urls.first else {
-                    throw QISModelFormatError.missingComponent(QISComponentName.vae.rawValue, converted.directory)
-                }
-                vaeURL = first
+                vaeURL = try converted.safetensorsURLs(for: .vae)[0]
             }
             vaeModel = try Flux2VAE(
                 safetensors: vaeURL,

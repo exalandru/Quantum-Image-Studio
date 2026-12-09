@@ -20,7 +20,7 @@ public struct Fibo2GenerationMetrics: Sendable {
 public final class Fibo2Pipeline {
     private enum Source {
         case original(Fibo2ModelPaths, quantizeBits: Int?)
-        case converted(QISConvertedModel)
+        case converted(QISStoreModel)
     }
 
     private let source: Source
@@ -45,7 +45,7 @@ public final class Fibo2Pipeline {
     }
 
     public init(
-        converted: QISConvertedModel,
+        converted: QISStoreModel,
         conditioner: Fibo2Conditioner? = nil,
         transformer: Fibo2Transformer? = nil,
         loadedVariant: Fibo2Variant? = nil,
@@ -164,11 +164,7 @@ public final class Fibo2Pipeline {
             case .original(let paths, _):
                 loaded = try Flux2VAE(safetensors: paths.vaeFile)
             case .converted(let model):
-                let vaeShards = try model.safetensorsURLs(for: .vae)
-                guard let first = vaeShards.first else {
-                    throw QISModelFormatError.missingComponent("vae", model.directory)
-                }
-                loaded = try Flux2VAE(safetensors: first)
+                loaded = try Flux2VAE(safetensors: try model.safetensorsURLs(for: .vae)[0])
             }
             let dt = CFAbsoluteTimeGetCurrent() - vaeStart
             loadSeconds += dt
@@ -211,11 +207,13 @@ public final class Fibo2Pipeline {
                     loaded = try Fibo2Transformer(directory: dir)
                 }
             case .converted(let model):
-                let shards = try model.safetensorsURLs(for: variant.transformerComponent)
+                // Store layout (D11): one `transformer/` component per model (`fibo-2-dev`, `fibo-2-edit-turbo`); the job's
+                // variant only selects the sampler settings, not the component.
+                let shards = try model.safetensorsURLs(for: .transformer)
                 loaded = try Fibo2Transformer(
                     prequantizedShards: shards,
-                    bits: model.manifest.bits,
-                    groupSize: model.manifest.groupSize
+                    bits: try model.bits(for: .transformer),
+                    groupSize: try model.groupSize(for: .transformer)
                 )
             }
             let dt = CFAbsoluteTimeGetCurrent() - trStart

@@ -66,6 +66,7 @@ let package = Package(
                 "QISEngine",
                 .product(name: "MLX", package: "mlx-swift"),
             ],
+            exclude: ["Fixtures"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .testTarget(

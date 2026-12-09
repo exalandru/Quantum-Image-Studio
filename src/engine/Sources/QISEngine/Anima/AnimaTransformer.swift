@@ -158,7 +158,7 @@ public final class AnimaTransformer {
         groupSize: Int = QuantizedWeightStore.defaultGroupSize,
         config: AnimaTransformerConfig = .default
     ) throws {
-        let raw = try loadArrays(url: url)
+        let raw = try loadSafetensors(url)
         var dense: [String: MLXArray] = [:]
         var quant: [String: QuantizedWeightStore.QuantizedWeight] = [:]
 

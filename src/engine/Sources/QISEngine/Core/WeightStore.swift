@@ -35,7 +35,7 @@ public final class WeightStore {
     public convenience init(safetensors urls: [URL], prefix: String? = nil) throws {
         var combined: [String: MLXArray] = [:]
         for url in urls {
-            let loaded = try loadArrays(url: url)
+            let loaded = try loadSafetensors(url)
             for (k, v) in loaded {
                 if let prefix, !k.hasPrefix(prefix) { continue }
                 combined[k] = v

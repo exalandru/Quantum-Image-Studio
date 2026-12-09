@@ -290,8 +290,7 @@ final class AnimaParityTests: XCTestCase {
             XCTAssertEqual(result.manifest.components["transformer_aesthetic"]?.quantized, true)
             XCTAssertEqual(result.manifest.components["transformer_turbo"]?.quantized, true)
 
-            let converted = try QISConvertedModel(directory: outDir, expectedFamily: .anima)
-            try converted.validateFilesExist()
+            let converted = try ConvertedOutput(directory: outDir).model(.anima)
 
             // Verify conditioner loads from converted dir and produces finite embeddings.
             let cond = try AnimaConditioner(converted: converted)
@@ -304,12 +303,12 @@ final class AnimaParityTests: XCTestCase {
                 let convTr = try AnimaTransformer(
                     prequantizedShards: try converted.safetensorsURLs(for: variant.convertedComponent),
                     bits: bits,
-                    groupSize: converted.groupSize
+                    groupSize: try converted.groupSize(for: variant.convertedComponent)
                 )
                 let refTr = try AnimaTransformer(
                     checkpointSafetensors: paths.transformerURL(for: variant),
                     quantizeBits: bits,
-                    groupSize: converted.groupSize
+                    groupSize: try converted.groupSize(for: variant.convertedComponent)
                 )
                 let yConv = convTr.predict(latents: sampleLatent, sigma: 1.0, encoderHiddenStates: sampleEmbeds)
                 let yRef = refTr.predict(latents: sampleLatent, sigma: 1.0, encoderHiddenStates: sampleEmbeds)

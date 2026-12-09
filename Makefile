@@ -37,11 +37,19 @@ test: test-engine test-app
 
 # The goldens were captured with MLX's Winograd convolution off (the Python side never
 # uses it); with it on, every conv-heavy parity test (VAEs, Real-ESRGAN) drifts past its bound.
-test-engine:
-	cd "$(ENGINEDIR)" && MLX_CONV_WINOGRAD=0 swift test
+#
+# Both suites run through scripts/swift-test-guarded.sh: it kills the run when the summed PHYSICAL footprint (MLX/Metal memory
+# included, unlike RSS) of the test process tree exceeds TEST_MEM_LIMIT_GB, and prints the peak. Defaults are per suite
+# (engine 32, app 8); an environment or command-line TEST_MEM_LIMIT_GB overrides them.
+GUARD := $(ROOT)/scripts/swift-test-guarded.sh
 
+test-engine: TEST_MEM_LIMIT_GB ?= 32
+test-engine:
+	cd "$(ENGINEDIR)" && MLX_CONV_WINOGRAD=0 TEST_MEM_LIMIT_GB=$(TEST_MEM_LIMIT_GB) "$(GUARD)"
+
+test-app: TEST_MEM_LIMIT_GB ?= 8
 test-app:
-	cd "$(APPDIR)" && swift test
+	cd "$(APPDIR)" && TEST_MEM_LIMIT_GB=$(TEST_MEM_LIMIT_GB) "$(GUARD)"
 
 lint:
 	"$(RUFF)" check --config "$(ROOT)/ruff.toml" "$(ROOT)/tools" "$(ROOT)/scripts"

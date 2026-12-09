@@ -149,6 +149,48 @@ private final class EngineProcess {
     }
 }
 
+// MARK: - Job `weights` builders (store shape: weights.models[] with logical-path file maps)
+
+/// A Real-ESRGAN job: one native model whose `model/model.safetensors` is `weightsFile`.
+private func upscalerJob(weightsFile: String) -> [String: Any] {
+    [
+        "models": [[
+            "modelId": "realesrgan-x4plus",
+            "variant": "native",
+            "bits": 0,
+            "groupSize": 0,
+            "files": ["model/model.safetensors": weightsFile],
+        ] as [String: Any]],
+    ]
+}
+
+/// A Gemma rewriter job: the files of a flat `mlx-community` snapshot named by their store logical paths
+/// (`model/…` for config and weights, `tokenizer/…` for the tokenizer).
+private func rewriterJob(snapshot: String, bits: Int = 4, groupSize: Int = 64) -> [String: Any] {
+    var files: [String: Any] = [
+        "model/config.json": snapshot + "/config.json",
+        "tokenizer/tokenizer.json": snapshot + "/tokenizer.json",
+        "tokenizer/tokenizer_config.json": snapshot + "/tokenizer_config.json",
+    ]
+    let names = (try? FileManager.default.contentsOfDirectory(atPath: snapshot)) ?? []
+    for name in names.sorted() where name.hasSuffix(".safetensors") || name == "model.safetensors.index.json" {
+        files["model/" + name] = snapshot + "/" + name
+    }
+    if names.isEmpty { files["model/model.safetensors"] = snapshot + "/model.safetensors" }
+    return ["models": [["modelId": "gemma-4-e4b-it", "variant": "q\(bits)", "bits": bits, "groupSize": groupSize, "files": files] as [String: Any]]]
+}
+
+/// A generate job for a directory the converter wrote (real-weight tests only): every file keyed by its path in the directory.
+private func convertedJob(directory: String, modelId: String = "model") throws -> [String: Any] {
+    let dir = URL(fileURLWithPath: directory, isDirectory: true)
+    let record = try JSONDecoder().decode(QISModelManifest.self, from: Data(contentsOf: dir.appendingPathComponent("qis-model.json")))
+    let files = try ModelFiles(directory: dir).map.mapValues { $0.path }
+    return ["models": [["modelId": modelId, "variant": "q\(record.bits)", "bits": record.bits, "groupSize": record.groupSize, "files": files] as [String: Any]]]
+}
+
+/// An on-device conversion input (`convert` `weights`): upstream repo paths -> files.
+private func convertInput(_ files: [String: String]) -> [String: Any] { ["files": files] }
+
 final class QISEngineServerTests: XCTestCase {
     private var tempDir: URL!
 
@@ -1112,7 +1154,60 @@ final class QISEngineServerTests: XCTestCase {
         XCTAssertEqual(engine.waitForExit(timeout: 5.0), 0)
     }
 
-    /// Protocol validation tests for `convert` and `weights.converted` on `generate`.
+    /// Every golden request fixture (one per family, plus upscale, rewrite and both conversions) is accepted by the server's
+    /// validation: it gets past the shape and reaches the file check, where the files (absent here) are refused with a `weights`
+    /// error that names a LOGICAL path. Nothing runs: no model is loaded and no MLX array is created.
+    func testGoldenRequestFixturesReachTheFileCheckAndNameLogicalPaths() throws {
+        let fixtures = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // QISEngineServerTests
+            .deletingLastPathComponent() // Tests
+            .appendingPathComponent("QISEngineTests/Fixtures", isDirectory: true)
+        let names = try FileManager.default.contentsOfDirectory(atPath: fixtures.path).filter { $0.hasSuffix(".json") }.sorted()
+        XCTAssertEqual(names.count, 13, "\(names)")
+
+        let exe = try engineExecutableURL()
+        let engine = try EngineProcess(executableURL: exe)
+        defer { engine.terminateAndWait() }
+        let ready = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ready["event"] as? String, "ready")
+
+        for name in names {
+            let text = try String(contentsOf: fixtures.appendingPathComponent(name), encoding: .utf8)
+                .replacingOccurrences(of: "$STORE", with: tempDir.appendingPathComponent("no-store").path)
+            let request = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+            try engine.sendJSON(request)
+            let ev = try XCTUnwrap(try engine.nextEvent(), name)
+            XCTAssertEqual(ev["event"] as? String, "error", "\(name): \(ev)")
+            XCTAssertEqual(ev["id"] as? String, request["id"] as? String, name)
+            XCTAssertEqual(ev["code"] as? String, "weights", "\(name): \(ev)")
+            let message = ev["message"] as? String ?? ""
+            XCTAssertTrue(message.contains("not on disk") || message.contains("missing"), "\(name): \(message)")
+            XCTAssertTrue(message.contains("/") && !message.hasPrefix("/"), "\(name): \(message)")
+        }
+
+        try engine.sendJSON(["cmd": "quit"])
+        XCTAssertEqual(engine.waitForExit(timeout: 5.0), 0)
+    }
+
+    /// Upstream files of an H3-Image conversion that exist on disk (empty files: validation only checks they are there).
+    private func touchH3Input(in dir: URL) throws -> [String: String] {
+        var files: [String: String] = [:]
+        for logical in [
+            "transformer_diffusers/diffusion_pytorch_model-00001-of-00001.safetensors",
+            "vae_diffusers/diffusion_pytorch_model.safetensors",
+            "tokenizer/tokenizer.json",
+            "tokenizer/tokenizer_config.json",
+        ] {
+            // The file names are NOT the logical names: the engine must find them by logical path only.
+            let url = dir.appendingPathComponent(UUID().uuidString)
+            try Data().write(to: url)
+            files[logical] = url.path
+        }
+        return files
+    }
+
+    /// Protocol validation for `convert` (on-device families only, file-map input) and the refusal of the old
+    /// `weights.converted` shape on `generate`.
     func testConvertProtocolValidation() throws {
         let exe = try engineExecutableURL()
         let engine = try EngineProcess(executableURL: exe)
@@ -1123,83 +1218,117 @@ final class QISEngineServerTests: XCTestCase {
 
         let missingRoot = tempDir.appendingPathComponent("no-such-root").path
         let outDir = tempDir.appendingPathComponent("converted-out").path
+        let h3Files = try touchH3Input(in: tempDir)
 
-        // 1. Invalid bits (5, 16, "8")
+        func expect(_ request: [String: Any], id: String, code: String, file: StaticString = #filePath, line: UInt = #line) throws {
+            try engine.sendJSON(request)
+            let ev = try XCTUnwrap(try engine.nextEvent(), file: file, line: line)
+            XCTAssertEqual(ev["event"] as? String, "error", "\(ev)", file: file, line: line)
+            XCTAssertEqual(ev["id"] as? String, id, file: file, line: line)
+            XCTAssertEqual(ev["code"] as? String, code, "\(ev)", file: file, line: line)
+        }
+
+        // 1. Invalid bits (5, 16, "8") -> invalid
         for (reqId, badBits) in [("c1a", 5 as Any), ("c1b", 16 as Any), ("c1c", "8" as Any)] {
-            try engine.sendJSON([
-                "cmd": "convert",
-                "id": reqId,
-                "family": "krea2",
-                "weights": ["root": missingRoot],
-                "bits": badBits,
-                "out": outDir,
-            ])
-            let ev = try XCTUnwrap(try engine.nextEvent())
-            XCTAssertEqual(ev["event"] as? String, "error")
-            XCTAssertEqual(ev["id"] as? String, reqId)
-            XCTAssertEqual(ev["code"] as? String, "invalid")
+            try expect(
+                ["cmd": "convert", "id": reqId, "family": "h3image", "weights": convertInput(h3Files), "bits": badBits, "out": outDir],
+                id: reqId, code: "invalid"
+            )
         }
 
         // 2. Relative out path -> invalid
-        try engine.sendJSON([
-            "cmd": "convert",
-            "id": "c2",
-            "family": "krea2",
-            "weights": ["root": missingRoot],
-            "bits": 8,
-            "out": "relative/path",
-        ])
-        let ev2 = try XCTUnwrap(try engine.nextEvent())
-        XCTAssertEqual(ev2["event"] as? String, "error")
-        XCTAssertEqual(ev2["id"] as? String, "c2")
-        XCTAssertEqual(ev2["code"] as? String, "invalid")
+        try expect(
+            ["cmd": "convert", "id": "c2", "family": "h3image", "weights": convertInput(h3Files), "bits": 8, "out": "relative/path"],
+            id: "c2", code: "invalid"
+        )
 
-        // 3. Valid convert fields with missing weights -> code: "weights"
-        try engine.sendJSON([
-            "cmd": "convert",
-            "id": "c3",
-            "family": "krea2",
-            "weights": ["root": missingRoot],
-            "bits": 6,
-            "out": outDir,
-        ])
-        let ev3 = try XCTUnwrap(try engine.nextEvent())
-        XCTAssertEqual(ev3["event"] as? String, "error")
-        XCTAssertEqual(ev3["id"] as? String, "c3")
-        XCTAssertEqual(ev3["code"] as? String, "weights")
+        // 3. Families that are published ready-made are not converted on the device -> invalid
+        for (n, family) in ["krea2", "ideogram4", "qwen21", "flux3", "fibo2", "moss"].enumerated() {
+            try expect(
+                ["cmd": "convert", "id": "c3-\(n)", "family": family, "weights": convertInput(h3Files), "bits": 8, "out": outDir],
+                id: "c3-\(n)", code: "invalid"
+            )
+        }
 
-        // 4. generate with both converted and root -> invalid
+        // 4. The directory shapes are gone: weights.root / textEncoder / companion -> invalid
+        try expect(
+            ["cmd": "convert", "id": "c4", "family": "h3image", "weights": ["root": missingRoot], "bits": 8, "out": outDir],
+            id: "c4", code: "invalid"
+        )
+        try expect(
+            ["cmd": "convert", "id": "c4b", "family": "h3image", "weights": ["files": h3Files, "root": missingRoot], "bits": 8, "out": outDir],
+            id: "c4b", code: "invalid"
+        )
+
+        // 5. `files` must name upstream paths -> absolute paths; empty / relative values -> invalid
+        try expect(
+            ["cmd": "convert", "id": "c5a", "family": "h3image", "weights": ["files": [String: String]()], "bits": 8, "out": outDir],
+            id: "c5a", code: "invalid"
+        )
+        try expect(
+            ["cmd": "convert", "id": "c5b", "family": "h3image", "weights": ["files": ["tokenizer/tokenizer.json": "relative.json"]], "bits": 8, "out": outDir],
+            id: "c5b", code: "invalid"
+        )
+        try expect(
+            ["cmd": "convert", "id": "c5c", "family": "h3image", "weights": ["files": ["../x": "/tmp/x"]], "bits": 8, "out": outDir],
+            id: "c5c", code: "invalid"
+        )
+
+        // 6. `variant` is gone (anima converts both transformers in one run) -> invalid
+        try expect(
+            ["cmd": "convert", "id": "c6", "family": "h3image", "variant": "x", "weights": convertInput(h3Files), "bits": 8, "out": outDir],
+            id: "c6", code: "invalid"
+        )
+
+        // 7. A required upstream file missing from the map / from disk -> weights
+        var incomplete = h3Files
+        incomplete.removeValue(forKey: "vae_diffusers/diffusion_pytorch_model.safetensors")
+        try expect(
+            ["cmd": "convert", "id": "c7a", "family": "h3image", "weights": convertInput(incomplete), "bits": 6, "out": outDir],
+            id: "c7a", code: "weights"
+        )
+        var gone = h3Files
+        gone["tokenizer/tokenizer.json"] = missingRoot + "/tokenizer.json"
+        try expect(
+            ["cmd": "convert", "id": "c7b", "family": "h3image", "weights": convertInput(gone), "bits": 6, "out": outDir],
+            id: "c7b", code: "weights"
+        )
+
+        // 8. generate with the old converted-directory shape -> invalid (alone, or next to root / models)
         let pngOut = tempDir.appendingPathComponent("img.png").path
-        try engine.sendJSON([
-            "cmd": "generate",
-            "id": "g1",
-            "family": "krea2",
-            "weights": ["converted": missingRoot, "root": missingRoot],
-            "prompt": "test",
-            "width": 512,
-            "height": 512,
-            "images": [["seed": 1, "out": pngOut]],
-        ])
-        let ev4 = try XCTUnwrap(try engine.nextEvent())
-        XCTAssertEqual(ev4["event"] as? String, "error")
-        XCTAssertEqual(ev4["id"] as? String, "g1")
-        XCTAssertEqual(ev4["code"] as? String, "invalid")
+        for (n, weights) in [
+            ["converted": missingRoot] as [String: Any],
+            ["converted": missingRoot, "root": missingRoot],
+            ["converted": missingRoot, "models": [[String: Any]]()],
+        ].enumerated() {
+            try expect(
+                ["cmd": "generate", "id": "g\(n)", "family": "krea2", "weights": weights, "prompt": "test", "width": 512, "height": 512,
+                 "images": [["seed": 1, "out": pngOut]]],
+                id: "g\(n)", code: "invalid"
+            )
+        }
 
-        // 5. generate with missing converted directory -> weights
-        try engine.sendJSON([
-            "cmd": "generate",
-            "id": "g2",
-            "family": "krea2",
-            "weights": ["converted": missingRoot],
-            "prompt": "test",
-            "width": 512,
-            "height": 512,
-            "images": [["seed": 1, "out": pngOut]],
-        ])
-        let ev5 = try XCTUnwrap(try engine.nextEvent())
-        XCTAssertEqual(ev5["event"] as? String, "error")
-        XCTAssertEqual(ev5["id"] as? String, "g2")
-        XCTAssertEqual(ev5["code"] as? String, "weights")
+        // 9. generate with a models entry whose files are not on disk -> weights; with a malformed entry -> invalid
+        let missingModel: [String: Any] = [
+            "models": [[
+                "modelId": "krea-2-turbo", "variant": "q8", "bits": 8, "groupSize": 64,
+                "files": [
+                    "text_encoder/model.safetensors": missingRoot + "/a", "transformer/model.safetensors": missingRoot + "/b",
+                    "vae/model.safetensors": missingRoot + "/c", "tokenizer/tokenizer.json": missingRoot + "/d",
+                    "tokenizer/tokenizer_config.json": missingRoot + "/e",
+                ],
+            ] as [String: Any]],
+        ]
+        try expect(
+            ["cmd": "generate", "id": "g9a", "family": "krea2", "weights": missingModel, "prompt": "test", "width": 512, "height": 512,
+             "images": [["seed": 1, "out": pngOut]]],
+            id: "g9a", code: "weights"
+        )
+        try expect(
+            ["cmd": "generate", "id": "g9b", "family": "krea2", "weights": ["models": [["modelId": "x", "variant": "q8", "bits": 7, "groupSize": 64, "files": ["a": "/b"]]]],
+             "prompt": "test", "width": 512, "height": 512, "images": [["seed": 1, "out": pngOut]]],
+            id: "g9b", code: "invalid"
+        )
 
         try engine.sendJSON(["cmd": "quit"])
         XCTAssertEqual(engine.waitForExit(timeout: 5.0), 0)
@@ -1232,29 +1361,27 @@ final class QISEngineServerTests: XCTestCase {
         try data.write(to: url)
     }
 
-    /// End-to-end `convert` over `qis-engine --serve` on a tiny synthetic krea2 snapshot:
-    /// verifies `convert_progress` ordering, `converted` terminal event, busy refusal during convert,
-    /// and manifest creation.
+    /// End-to-end `convert` over `qis-engine --serve` on a tiny synthetic H3-Image file map (NOT run while the GPU is busy: the
+    /// converter quantizes on Metal): verifies `convert_progress` ordering, the `converted` terminal event, busy refusal during
+    /// convert, and the `qis-model.json` record. The input files carry arbitrary names, as store blobs do.
     func testConvertProgressOrderAndBusyRefusal() throws {
-        let snap = tempDir.appendingPathComponent("synth-krea2", isDirectory: true)
-        // Make transformer have enough tensors so we can test busy refusal while convert is running.
-        var teTensors: [(String, [Int])] = [("embed_tokens.weight", [16, 64])]
-        for i in 0 ..< 4 {
-            teTensors.append(("layers.\(i).self_attn.q_proj.weight", [256, 256]))
-        }
+        let snap = tempDir.appendingPathComponent("synth-h3", isDirectory: true)
+        // Enough tensors that the busy probe lands while convert is running.
         var trTensors: [(String, [Int])] = []
         for i in 0 ..< 24 {
-            trTensors.append(("blocks.\(i).attn.wq.weight", [512, 512]))
+            trTensors.append(("transformer_blocks.\(i).attn.wq.weight", [512, 512]))
         }
-        try writeMinimalSafetensors(to: snap.appendingPathComponent("text_encoder/model.safetensors"), tensors: teTensors)
-        try writeMinimalSafetensors(to: snap.appendingPathComponent("turbo.safetensors"), tensors: trTensors)
-        try writeMinimalSafetensors(to: snap.appendingPathComponent("vae/diffusion_pytorch_model.safetensors"), tensors: [
-            ("conv.weight", [16, 16]),
-        ])
-        let tokDir = snap.appendingPathComponent("tokenizer", isDirectory: true)
-        try FileManager.default.createDirectory(at: tokDir, withIntermediateDirectories: true)
-        try "{}".write(to: tokDir.appendingPathComponent("tokenizer.json"), atomically: true, encoding: .utf8)
-        try "{}".write(to: tokDir.appendingPathComponent("tokenizer_config.json"), atomically: true, encoding: .utf8)
+        var inputs: [String: String] = [:]
+        func stage(_ logical: String, write: (URL) throws -> Void) throws {
+            let url = snap.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: snap, withIntermediateDirectories: true)
+            try write(url)
+            inputs[logical] = url.path
+        }
+        try stage("transformer_diffusers/diffusion_pytorch_model.safetensors") { try writeMinimalSafetensors(to: $0, tensors: trTensors) }
+        try stage("vae_diffusers/diffusion_pytorch_model.safetensors") { try writeMinimalSafetensors(to: $0, tensors: [("conv.weight", [16, 16])]) }
+        try stage("tokenizer/tokenizer.json") { try "{}".write(to: $0, atomically: true, encoding: .utf8) }
+        try stage("tokenizer/tokenizer_config.json") { try "{}".write(to: $0, atomically: true, encoding: .utf8) }
 
         let exe = try engineExecutableURL()
         let engine = try EngineProcess(executableURL: exe)
@@ -1267,8 +1394,8 @@ final class QISEngineServerTests: XCTestCase {
         try engine.sendJSON([
             "cmd": "convert",
             "id": "conv-1",
-            "family": "krea2",
-            "weights": ["root": snap.path],
+            "family": "h3image",
+            "weights": convertInput(inputs),
             "bits": 8,
             "out": outDir.path,
         ])
@@ -1324,6 +1451,9 @@ final class QISEngineServerTests: XCTestCase {
         XCTAssertEqual(conv["out"] as? String, outDir.path)
         XCTAssertGreaterThan((conv["bytes"] as? NSNumber)?.int64Value ?? 0, 0)
         XCTAssertTrue(FileManager.default.fileExists(atPath: outDir.appendingPathComponent("qis-model.json").path))
+        // H3 converts no text encoder (D13: the published Qwen3-VL component is used).
+        XCTAssertFalse(FileManager.default.fileExists(atPath: outDir.appendingPathComponent("text_encoder").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: outDir.appendingPathComponent("transformer").path))
         // If convert finished before busy probe arrived, the probe would have been processed after;
         // on 24x 512x512 tensors convert takes enough time that busy is hit.
         if !sawBusy {
@@ -1441,12 +1571,21 @@ final class QISEngineServerTests: XCTestCase {
             XCTAssertEqual(ev["code"] as? String, "weights")
         }
 
-        // 6. convert for anima without variant -> invalid
+        // 6. convert for anima: the input is a file map; `variant` is gone (both transformers are converted in one run)
+        let animaInputs = [
+            "split_files/diffusion_models/anima-aesthetic-v1.1.safetensors": missingRoot + "/a",
+            "split_files/diffusion_models/anima-turbo-v1.0.safetensors": missingRoot + "/b",
+            "split_files/text_encoders/qwen_3_06b_base.safetensors": missingRoot + "/c",
+            "vae/diffusion_pytorch_model.safetensors": missingRoot + "/d",
+            "tokenizer/tokenizer.json": missingRoot + "/e",
+            "t5_tokenizer/tokenizer.json": missingRoot + "/f",
+        ]
         try engine.sendJSON([
             "cmd": "convert",
             "id": "a6",
             "family": "anima",
-            "weights": ["root": missingRoot],
+            "variant": "aesthetic",
+            "weights": convertInput(animaInputs),
             "bits": 8,
             "out": convOut,
         ])
@@ -1460,8 +1599,7 @@ final class QISEngineServerTests: XCTestCase {
             "cmd": "convert",
             "id": "a7",
             "family": "anima",
-            "variant": "aesthetic",
-            "weights": ["root": missingRoot],
+            "weights": convertInput(animaInputs),
             "bits": 4,
             "out": convOut,
         ])
@@ -1470,14 +1608,13 @@ final class QISEngineServerTests: XCTestCase {
         XCTAssertEqual(ev7["id"] as? String, "a7")
         XCTAssertEqual(ev7["code"] as? String, "invalid")
 
-        // 8. convert for anima with bits=8 and bits=6 + missing weights -> weights
+        // 8. convert for anima with bits=8 and bits=6 + files missing on disk -> weights
         for (reqId, bits) in [("a8a", 8), ("a8b", 6)] {
             try engine.sendJSON([
                 "cmd": "convert",
                 "id": reqId,
                 "family": "anima",
-                "variant": "turbo",
-                "weights": ["root": missingRoot],
+                "weights": convertInput(animaInputs),
                 "bits": bits,
                 "out": convOut,
             ])
@@ -1586,38 +1723,24 @@ final class QISEngineServerTests: XCTestCase {
         let ev5 = try XCTUnwrap(try engine.nextEvent())
         XCTAssertEqual(ev5["code"] as? String, "weights")
 
-        // 6. convert for fibo2 missing variant -> invalid
+        // 6. convert for fibo2 -> invalid (published ready-made, not converted on the device)
         try engine.sendJSON([
             "cmd": "convert",
             "id": "f6",
             "family": "fibo2",
-            "weights": ["root": missingRoot],
+            "variant": "dev",
+            "weights": convertInput(["transformer/x.safetensors": missingRoot + "/x"]),
             "bits": 8,
             "out": convOut,
         ])
         let ev6 = try XCTUnwrap(try engine.nextEvent())
         XCTAssertEqual(ev6["code"] as? String, "invalid")
 
-        // 7. convert for fibo2 with bits=8, 6, 4 + missing weights -> weights
-        for (reqId, bits) in [("f7a", 8), ("f7b", 6), ("f7c", 4)] {
-            try engine.sendJSON([
-                "cmd": "convert",
-                "id": reqId,
-                "family": "fibo2",
-                "variant": "dev",
-                "weights": ["root": missingRoot],
-                "bits": bits,
-                "out": convOut,
-            ])
-            let ev = try XCTUnwrap(try engine.nextEvent())
-            XCTAssertEqual(ev["code"] as? String, "weights")
-        }
-
         // 8. rewrite target "fibo2" accepted (fails at missing weights, not invalid target)
         try engine.sendJSON([
             "cmd": "rewrite",
             "id": "f8",
-            "weights": missingRoot,
+            "weights": rewriterJob(snapshot: missingRoot),
             "target": "fibo2",
             "prompt": "a red bicycle",
         ])
@@ -1704,25 +1827,23 @@ final class QISEngineServerTests: XCTestCase {
             XCTAssertEqual(ev["code"] as? String, "weights")
         }
 
-        // 5. convert for moss with bits=8, 6, 4 + missing weights -> weights
-        for (reqId, bits) in [("m5a", 8), ("m5b", 6), ("m5c", 4)] {
-            try engine.sendJSON([
-                "cmd": "convert",
-                "id": reqId,
-                "family": "moss",
-                "weights": ["root": missingRoot],
-                "bits": bits,
-                "out": convOut,
-            ])
-            let ev = try XCTUnwrap(try engine.nextEvent())
-            XCTAssertEqual(ev["code"] as? String, "weights")
-        }
+        // 5. convert for moss -> invalid (published ready-made, not converted on the device)
+        try engine.sendJSON([
+            "cmd": "convert",
+            "id": "m5",
+            "family": "moss",
+            "weights": convertInput(["transformer/x.safetensors": missingRoot + "/x"]),
+            "bits": 8,
+            "out": convOut,
+        ])
+        let ev5m = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ev5m["code"] as? String, "invalid")
 
         // 6. rewrite target "moss" accepted (fails at missing weights, not invalid target)
         try engine.sendJSON([
             "cmd": "rewrite",
             "id": "m6",
-            "weights": missingRoot,
+            "weights": rewriterJob(snapshot: missingRoot),
             "target": "moss",
             "prompt": "a red lantern",
         ])
@@ -1776,7 +1897,7 @@ final class QISEngineServerTests: XCTestCase {
             "cmd": "generate",
             "id": "pv-on",
             "family": "krea2",
-            "weights": ["converted": kreaConverted],
+            "weights": try convertedJob(directory: kreaConverted, modelId: "krea-2-turbo"),
             "prompt": "a red fox in snow",
             "width": 512,
             "height": 512,
@@ -1823,7 +1944,7 @@ final class QISEngineServerTests: XCTestCase {
             "cmd": "generate",
             "id": "pv-off",
             "family": "krea2",
-            "weights": ["converted": kreaConverted],
+            "weights": try convertedJob(directory: kreaConverted, modelId: "krea-2-turbo"),
             "prompt": "a red fox in snow",
             "width": 512,
             "height": 512,
@@ -1874,7 +1995,7 @@ final class QISEngineServerTests: XCTestCase {
         try engine.sendJSON([
             "cmd": "upscale",
             "model": "photo",
-            "weights": missingDir,
+            "weights": upscalerJob(weightsFile: missingDir + "/model.safetensors"),
             "input": validInput.path,
             "scale": 4,
             "out": outPath,
@@ -1888,7 +2009,7 @@ final class QISEngineServerTests: XCTestCase {
             "cmd": "upscale",
             "id": "u2",
             "model": "cartoon",
-            "weights": missingDir,
+            "weights": upscalerJob(weightsFile: missingDir + "/model.safetensors"),
             "input": validInput.path,
             "scale": 4,
             "out": outPath,
@@ -1903,7 +2024,7 @@ final class QISEngineServerTests: XCTestCase {
             "cmd": "upscale",
             "id": "u3",
             "model": "photo",
-            "weights": missingDir,
+            "weights": upscalerJob(weightsFile: missingDir + "/model.safetensors"),
             "input": validInput.path,
             "scale": 3,
             "out": outPath,
@@ -1918,7 +2039,7 @@ final class QISEngineServerTests: XCTestCase {
             "cmd": "upscale",
             "id": "u4",
             "model": "illustration",
-            "weights": missingDir,
+            "weights": upscalerJob(weightsFile: missingDir + "/model.safetensors"),
             "input": validInput.path,
             "scale": 2,
             "out": tmpDir.appendingPathComponent("out.jpg").path,
@@ -1928,12 +2049,12 @@ final class QISEngineServerTests: XCTestCase {
         XCTAssertEqual(ev4["id"] as? String, "u4")
         XCTAssertEqual(ev4["code"] as? String, "invalid")
 
-        // 5. Missing weights dir -> weights
+        // 5. Weights file missing on disk -> weights
         try engine.sendJSON([
             "cmd": "upscale",
             "id": "u5",
             "model": "photo",
-            "weights": missingDir,
+            "weights": upscalerJob(weightsFile: missingDir + "/model.safetensors"),
             "input": validInput.path,
             "scale": 4,
             "out": outPath,
@@ -1943,14 +2064,14 @@ final class QISEngineServerTests: XCTestCase {
         XCTAssertEqual(ev5["id"] as? String, "u5")
         XCTAssertEqual(ev5["code"] as? String, "weights")
 
-        // 6. Existing weights dir without model.safetensors -> weights
+        // 6. Weights file named in the job but absent from an existing folder -> weights
         let emptyWeightsDir = tmpDir.appendingPathComponent("empty-weights", isDirectory: true)
         try FileManager.default.createDirectory(at: emptyWeightsDir, withIntermediateDirectories: true)
         try engine.sendJSON([
             "cmd": "upscale",
             "id": "u6",
             "model": "illustration",
-            "weights": emptyWeightsDir.path,
+            "weights": upscalerJob(weightsFile: emptyWeightsDir.path + "/model.safetensors"),
             "input": validInput.path,
             "scale": 2,
             "out": outPath,
@@ -1967,7 +2088,7 @@ final class QISEngineServerTests: XCTestCase {
             "cmd": "upscale",
             "id": "u7",
             "model": "illustration",
-            "weights": emptyWeightsDir.path,
+            "weights": upscalerJob(weightsFile: fakeWeightsFile.path),
             "input": tmpDir.appendingPathComponent("nope.png").path,
             "scale": 2,
             "out": outPath,
@@ -2010,7 +2131,7 @@ final class QISEngineServerTests: XCTestCase {
             "cmd": "upscale",
             "id": "up-1",
             "model": "illustration",
-            "weights": illDir,
+            "weights": upscalerJob(weightsFile: illDir + "/model.safetensors"),
             "input": sourcePNG,
             "scale": 2,
             "out": outX2,
@@ -2046,7 +2167,7 @@ final class QISEngineServerTests: XCTestCase {
             "cmd": "upscale",
             "id": "up-cancel",
             "model": "photo",
-            "weights": photoDir,
+            "weights": upscalerJob(weightsFile: photoDir + "/model.safetensors"),
             "input": sourcePNG,
             "scale": 4,
             "out": outCancel,
@@ -2074,7 +2195,7 @@ final class QISEngineServerTests: XCTestCase {
                         "cmd": "upscale",
                         "id": "up-busy",
                         "model": "illustration",
-                        "weights": illDir,
+                        "weights": upscalerJob(weightsFile: illDir + "/model.safetensors"),
                         "input": sourcePNG,
                         "scale": 2,
                         "out": tmpDir.appendingPathComponent("busy.png").path,

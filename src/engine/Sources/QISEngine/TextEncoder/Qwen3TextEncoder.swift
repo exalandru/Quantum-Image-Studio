@@ -185,7 +185,7 @@ public final class Qwen3TextEncoder {
             var filtered: [String: MLXArray] = [:]
             for shardName in neededShards.sorted() {
                 let shardURL = directory.appendingPathComponent(shardName)
-                let shardTensors = try loadArrays(url: shardURL)
+                let shardTensors = try loadSafetensors(shardURL)
                 for (key, tensor) in shardTensors {
                     if Self.isNeededKey(key, prefix: prefix, config: config) {
                         filtered[key] = tensor

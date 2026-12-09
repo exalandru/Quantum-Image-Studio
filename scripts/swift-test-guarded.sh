@@ -11,15 +11,22 @@
 # remembers every pid it has seen: once `swift test` dies the helper is re-parented to launchd and
 # can no longer be found by its parent.
 #
-# Usage: scripts/swift-test-guarded.sh [swift test args…]
-# Env:   TEST_TIMEOUT_S (default 600), TEST_MEM_LIMIT_GB (default 8, summed over the whole tree).
+# Memory is the PHYSICAL FOOTPRINT (`footprint -p <pid>`, the figure Activity Monitor shows), not RSS.
+# MLX/Metal buffers live outside RSS (measured: a Kandinsky test with 53 GB footprint had 46 MB RSS),
+# so RSS-based guards are blind to GPU tests. Footprint includes IOAccelerator (GPU) memory on Apple Silicon.
+#
+# Usage: scripts/swift-test-guarded.sh [swift test args…]   (run from the package directory)
+# Env:   TEST_TIMEOUT_S (default 600), TEST_MEM_LIMIT_GB (default 8, summed physical footprint of the tree).
+# Output: the peak summed footprint is printed at the end of every run, under the limit or not.
 set -u
 timeout_s="${TEST_TIMEOUT_S:-600}"
-limit_kb=$(( ${TEST_MEM_LIMIT_GB:-8} * 1024 * 1024 ))
+limit_gb="${TEST_MEM_LIMIT_GB:-8}"
+limit_mb=$(( limit_gb * 1024 ))
 
 swift test "$@" &
 root=$!
 seen=" $root "
+peak_mb=0
 
 # Adds every live descendant of $root (and of every pid already seen) to $seen.
 track() {
@@ -41,6 +48,29 @@ alive() {
     echo "$out"
 }
 
+# Physical footprint of one pid in MB (0 if it is gone). `footprint -p` prints e.g. "Footprint: 5296 KB".
+footprint_mb() {
+    footprint -p "$1" 2>/dev/null | awk '
+        /Footprint:/ {
+            for (i = 1; i <= NF; i++) if ($i == "Footprint:") { v = $(i+1); u = $(i+2) }
+            if (u == "KB") mb = v / 1024
+            else if (u == "GB") mb = v * 1024
+            else if (u == "MB") mb = v
+            else mb = v / 1048576
+            printf "%d\n", mb
+        }'
+}
+
+# Summed physical footprint (MB) of every live pid in the tree.
+tree_footprint_mb() {
+    local p total=0 mb
+    for p in $(alive); do
+        mb=$(footprint_mb "$p")
+        total=$(( total + ${mb:-0} ))
+    done
+    echo "$total"
+}
+
 kill_all() {
     local live
     track
@@ -57,18 +87,24 @@ trap 'kill_all "interrupted"; exit 130' INT TERM
 start=$SECONDS
 while kill -0 "$root" 2>/dev/null; do
     track
-    rss_kb=$(ps -o rss= -p "$(alive | tr ' ' ',' | sed 's/,$//')" 2>/dev/null | awk '{ s += $1 } END { print s + 0 }')
-    if (( rss_kb > limit_kb )); then
-        kill_all "memory $(( rss_kb / 1024 )) MB over the ${TEST_MEM_LIMIT_GB:-8} GB ceiling"
-        wait "$root" 2>/dev/null; exit 137
+    mb=$(tree_footprint_mb)
+    (( mb > peak_mb )) && peak_mb=$mb
+    if (( mb > limit_mb )); then
+        kill_all "physical footprint ${mb} MB over the ${limit_gb} GB ceiling (peak ${peak_mb} MB)"
+        wait "$root" 2>/dev/null
+        echo "swift-test-guarded: peak physical footprint ${peak_mb} MB (limit ${limit_gb} GB)" >&2
+        exit 137
     fi
     if (( SECONDS - start > timeout_s )); then
         kill_all "timeout after ${timeout_s}s"
-        wait "$root" 2>/dev/null; exit 124
+        wait "$root" 2>/dev/null
+        echo "swift-test-guarded: peak physical footprint ${peak_mb} MB (limit ${limit_gb} GB)" >&2
+        exit 124
     fi
-    sleep 1
+    sleep 2
 done
 wait "$root"; status=$?
 # A helper that outlived a normal exit (crash of swift test, hang after the report) is an orphan too.
 kill_all "survivors after exit"
+echo "swift-test-guarded: peak physical footprint ${peak_mb} MB (limit ${limit_gb} GB)" >&2
 exit $status

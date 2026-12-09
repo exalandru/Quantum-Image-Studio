@@ -1,11 +1,31 @@
 import Foundation
 import MLX
 
-/// Source paths for converting an official (unquantized/FP8) HuggingFace snapshot.
+/// A file the converter reads and copies verbatim (config, tokenizer): where it is and the name it gets in the output.
+/// The name matters because a job names files by logical path and the file itself may be called anything.
+public struct QISConvertFile: Sendable, Equatable {
+    public let url: URL
+    public let name: String
+
+    public init(url: URL, name: String) {
+        self.url = url
+        self.name = name
+    }
+
+    /// A file that keeps its own name.
+    public init(_ url: URL) {
+        self.url = url
+        self.name = url.lastPathComponent
+    }
+}
+
+/// Source for converting an official (unquantized/FP8) HuggingFace snapshot: either snapshot directories (`qis-bench convert`,
+/// parity tests) or, for the on-device conversion, a file map keyed by upstream repo path (`files`; `h3image`, `anima`).
 public struct QISConvertSource: Sendable {
     public let root: URL
     public let textEncoder: URL?
     public let companion: URL?
+    public let files: ModelFiles?
     public let modelId: String?
     public let sourceRepo: String?
     public let sourceRevision: String?
@@ -21,6 +41,24 @@ public struct QISConvertSource: Sendable {
         self.root = root
         self.textEncoder = textEncoder
         self.companion = companion
+        self.files = nil
+        self.modelId = modelId
+        self.sourceRepo = sourceRepo
+        self.sourceRevision = sourceRevision
+    }
+
+    /// The upstream files as a file map: logical path = path in the upstream repo (`transformer_diffusers/…`, `split_files/…`,
+    /// `vae/…`, `tokenizer/…`, `t5_tokenizer/…`); no directory is listed.
+    public init(
+        files: ModelFiles,
+        modelId: String? = nil,
+        sourceRepo: String? = nil,
+        sourceRevision: String? = nil
+    ) {
+        self.root = URL(fileURLWithPath: "/", isDirectory: true)
+        self.textEncoder = nil
+        self.companion = nil
+        self.files = files
         self.modelId = modelId
         self.sourceRepo = sourceRepo
         self.sourceRevision = sourceRevision
@@ -133,7 +171,7 @@ public enum QISModelConverter {
             if shouldCancel?() == true { throw QISCancelled() }
 
             var componentManifests: [String: QISComponentManifest] = [:]
-            let (inferredRepo, inferredRev) = inferSourceMetadata(from: source.root)
+            let (inferredRepo, inferredRev) = source.files == nil ? inferSourceMetadata(from: source.root) : (family.rawValue, "local")
             let sourceRepo = source.sourceRepo ?? inferredRepo
             let sourceRevision = source.sourceRevision ?? inferredRev
             let modelId = source.modelId ?? sourceRepo
@@ -141,49 +179,52 @@ public enum QISModelConverter {
             // 1. Resolve per-family component sources.
             let plan = try resolveFamilySourcePlan(family: family, source: source)
 
-            // 2. Convert text_encoder (quantized, filtered to needed Qwen3 / Qwen3.5 keys).
-            let teConfig = textEncoderConfig(for: family)
-            let tePrefix = try detectTextEncoderPrefix(shardURLs: plan.textEncoderShards)
-            let teIsKeyNeeded: (String) -> Bool = { key in
-                if family == .moss {
-                    return !key.hasPrefix("visual.") && !key.hasPrefix("model.visual.") && !key.hasPrefix("lm_head.")
+            // 2. Convert text_encoder (quantized, filtered to needed Qwen3 / Qwen3.5 keys). A file-map H3 run converts none:
+            //    its text encoder is the published `qwen3-vl-32b-text-encoder` component (D13).
+            if !plan.textEncoderShards.isEmpty {
+                let teConfig = textEncoderConfig(for: family)
+                let tePrefix = try detectTextEncoderPrefix(shardURLs: plan.textEncoderShards)
+                let teIsKeyNeeded: (String) -> Bool = { key in
+                    if family == .moss {
+                        return !key.hasPrefix("visual.") && !key.hasPrefix("model.visual.") && !key.hasPrefix("lm_head.")
+                    }
+                    return Qwen3TextEncoder.isNeededKey(key, prefix: tePrefix, config: teConfig)
                 }
-                return Qwen3TextEncoder.isNeededKey(key, prefix: tePrefix, config: teConfig)
+                let teManifest = try convertSafetensorsComponent(
+                    componentName: QISComponentName.textEncoder.rawValue,
+                    inputShardURLs: plan.textEncoderShards,
+                    outputDirectory: partialURL.appendingPathComponent("text_encoder", isDirectory: true),
+                    relativeDirectoryPrefix: "text_encoder",
+                    baseFilename: "model",
+                    bits: bits,
+                    groupSize: groupSize,
+                    maxShardBytes: maxShardBytes,
+                    isFP8Source: family == .ideogram4,
+                    isKeyNeeded: teIsKeyNeeded,
+                    shouldQuantize: { key, shape in
+                        QISQuantizationPredicate.shouldQuantize(
+                            family: family,
+                            component: .textEncoder,
+                            key: key,
+                            shape: shape,
+                            groupSize: groupSize
+                        )
+                    },
+                    denseTargetDType: { key, orig in
+                        QISQuantizationPredicate.denseTargetDType(
+                            family: family,
+                            component: .textEncoder,
+                            key: key,
+                            originalDType: orig
+                        )
+                    },
+                    configFilesToCopy: plan.textEncoderConfigFiles,
+                    bytesWrittenSoFar: &totalBytesWritten,
+                    shouldCancel: shouldCancel,
+                    onProgress: onProgress
+                )
+                componentManifests[QISComponentName.textEncoder.rawValue] = teManifest
             }
-            let teManifest = try convertSafetensorsComponent(
-                componentName: QISComponentName.textEncoder.rawValue,
-                inputShardURLs: plan.textEncoderShards,
-                outputDirectory: partialURL.appendingPathComponent("text_encoder", isDirectory: true),
-                relativeDirectoryPrefix: "text_encoder",
-                baseFilename: "model",
-                bits: bits,
-                groupSize: groupSize,
-                maxShardBytes: maxShardBytes,
-                isFP8Source: family == .ideogram4,
-                isKeyNeeded: teIsKeyNeeded,
-                shouldQuantize: { key, shape in
-                    QISQuantizationPredicate.shouldQuantize(
-                        family: family,
-                        component: .textEncoder,
-                        key: key,
-                        shape: shape,
-                        groupSize: groupSize
-                    )
-                },
-                denseTargetDType: { key, orig in
-                    QISQuantizationPredicate.denseTargetDType(
-                        family: family,
-                        component: .textEncoder,
-                        key: key,
-                        originalDType: orig
-                    )
-                },
-                configFilesToCopy: plan.textEncoderConfigFiles,
-                bytesWrittenSoFar: &totalBytesWritten,
-                shouldCancel: shouldCancel,
-                onProgress: onProgress
-            )
-            componentManifests[QISComponentName.textEncoder.rawValue] = teManifest
 
             // 3. Convert transformer(s).
             if family == .anima {
@@ -444,9 +485,9 @@ public enum QISModelConverter {
             totalBytesWritten += vaeBytes
             for cfg in plan.vaeConfigFiles {
                 if shouldCancel?() == true { throw QISCancelled() }
-                let dst = vaeOutDir.appendingPathComponent(cfg.lastPathComponent)
-                let (b, sha) = try copyFileWithSHA256(from: cfg, to: dst, shouldCancel: shouldCancel)
-                vaeFiles.append(QISManifestFile(path: "vae/\(cfg.lastPathComponent)", bytes: b, sha256: sha))
+                let dst = vaeOutDir.appendingPathComponent(cfg.name)
+                let (b, sha) = try copyFileWithSHA256(from: cfg.url, to: dst, shouldCancel: shouldCancel)
+                vaeFiles.append(QISManifestFile(path: "vae/\(cfg.name)", bytes: b, sha256: sha))
                 vaeTotalBytes += b
                 totalBytesWritten += b
             }
@@ -465,9 +506,9 @@ public enum QISModelConverter {
             let tokCount = max(1, plan.tokenizerFiles.count)
             for (idx, srcFile) in plan.tokenizerFiles.enumerated() {
                 if shouldCancel?() == true { throw QISCancelled() }
-                let dst = tokOutDir.appendingPathComponent(srcFile.lastPathComponent)
-                let (b, sha) = try copyFileWithSHA256(from: srcFile, to: dst, shouldCancel: shouldCancel)
-                tokFiles.append(QISManifestFile(path: "tokenizer/\(srcFile.lastPathComponent)", bytes: b, sha256: sha))
+                let dst = tokOutDir.appendingPathComponent(srcFile.name)
+                let (b, sha) = try copyFileWithSHA256(from: srcFile.url, to: dst, shouldCancel: shouldCancel)
+                tokFiles.append(QISManifestFile(path: "tokenizer/\(srcFile.name)", bytes: b, sha256: sha))
                 tokTotalBytes += b
                 totalBytesWritten += b
                 onProgress?(QISConvertProgress(component: "tokenizer", tensor: idx + 1, tensors: tokCount, bytesWritten: totalBytesWritten))
@@ -487,9 +528,9 @@ public enum QISModelConverter {
                 let t5Count = max(1, t5TokFiles.count)
                 for (idx, srcFile) in t5TokFiles.enumerated() {
                     if shouldCancel?() == true { throw QISCancelled() }
-                    let dst = t5OutDir.appendingPathComponent(srcFile.lastPathComponent)
-                    let (b, sha) = try copyFileWithSHA256(from: srcFile, to: dst, shouldCancel: shouldCancel)
-                    t5ManifestFiles.append(QISManifestFile(path: "t5_tokenizer/\(srcFile.lastPathComponent)", bytes: b, sha256: sha))
+                    let dst = t5OutDir.appendingPathComponent(srcFile.name)
+                    let (b, sha) = try copyFileWithSHA256(from: srcFile.url, to: dst, shouldCancel: shouldCancel)
+                    t5ManifestFiles.append(QISManifestFile(path: "t5_tokenizer/\(srcFile.name)", bytes: b, sha256: sha))
                     t5TotalBytes += b
                     totalBytesWritten += b
                     onProgress?(QISConvertProgress(component: "t5_tokenizer", tensor: idx + 1, tensors: t5Count, bytesWritten: totalBytesWritten))
@@ -561,7 +602,7 @@ public enum QISModelConverter {
         quantizeComponent: Bool = true,
         shouldQuantize: (String, [Int]) -> Bool,
         denseTargetDType: (String, SafetensorsDType) -> SafetensorsDType = { _, orig in orig.isFP8 ? .bf16 : orig },
-        configFilesToCopy: [URL] = [],
+        configFilesToCopy: [QISConvertFile] = [],
         bytesWrittenSoFar: inout Int64,
         shouldCancel: (() -> Bool)? = nil,
         onProgress: ((QISConvertProgress) -> Void)? = nil
@@ -793,13 +834,13 @@ public enum QISModelConverter {
         // Copy component config files if any.
         for cfg in configFilesToCopy {
             if shouldCancel?() == true { throw QISCancelled() }
-            let dst = outputDirectory.appendingPathComponent(cfg.lastPathComponent)
-            let (b, sha) = try copyFileWithSHA256(from: cfg, to: dst, shouldCancel: shouldCancel)
+            let dst = outputDirectory.appendingPathComponent(cfg.name)
+            let (b, sha) = try copyFileWithSHA256(from: cfg.url, to: dst, shouldCancel: shouldCancel)
             bytesWrittenSoFar += b
             componentBytes += b
             manifestFiles.append(
                 QISManifestFile(
-                    path: "\(relativeDirectoryPrefix)/\(cfg.lastPathComponent)",
+                    path: "\(relativeDirectoryPrefix)/\(cfg.name)",
                     bytes: b,
                     sha256: sha
                 )
@@ -818,16 +859,17 @@ public enum QISModelConverter {
     // MARK: - Family Source Resolution
 
     private struct FamilySourcePlan {
+        /// Empty when the family converts no text encoder in this run (H3 from a file map: the published Qwen3-VL component is used).
         let textEncoderShards: [URL]
-        let textEncoderConfigFiles: [URL]
+        let textEncoderConfigFiles: [QISConvertFile]
         let transformerShards: [URL]
-        let transformerConfigFiles: [URL]
+        let transformerConfigFiles: [QISConvertFile]
         let unconditionalTransformerShards: [URL]?
-        let unconditionalTransformerConfigFiles: [URL]
+        let unconditionalTransformerConfigFiles: [QISConvertFile]
         let vaeURL: URL
-        let vaeConfigFiles: [URL]
-        let tokenizerFiles: [URL]
-        let t5TokenizerFiles: [URL]?
+        let vaeConfigFiles: [QISConvertFile]
+        let tokenizerFiles: [QISConvertFile]
+        let t5TokenizerFiles: [QISConvertFile]?
     }
 
     private static func textEncoderConfig(for family: QISModelFamily) -> Qwen3TextConfig {
@@ -864,14 +906,17 @@ public enum QISModelConverter {
         source: QISConvertSource
     ) throws -> FamilySourcePlan {
         let fm = FileManager.default
+        if let files = source.files {
+            return try resolveFileMapPlan(family: family, files: files)
+        }
         let root = source.root
 
-        func existingConfigJSONs(in dir: URL) -> [URL] {
+        func existingConfigJSONs(in dir: URL) -> [QISConvertFile] {
             let candidate = dir.appendingPathComponent("config.json")
-            return fm.fileExists(atPath: candidate.path) ? [candidate] : []
+            return fm.fileExists(atPath: candidate.path) ? [QISConvertFile(candidate)] : []
         }
 
-        func tokenizerFiles(in dir: URL) throws -> [URL] {
+        func tokenizerFiles(in dir: URL) throws -> [QISConvertFile] {
             guard fm.fileExists(atPath: dir.path) else {
                 throw QISConvertError.missingSource("tokenizer directory not found: \(dir.path)")
             }
@@ -892,7 +937,7 @@ public enum QISModelConverter {
             guard entries.contains(where: { $0.lastPathComponent == "tokenizer.json" }) else {
                 throw QISConvertError.missingSource("tokenizer.json not found in \(dir.path)")
             }
-            return entries
+            return entries.map { QISConvertFile($0) }
         }
 
         switch family {
@@ -1069,7 +1114,7 @@ public enum QISModelConverter {
                 throw QISConvertError.missingSource("fibo2 vae: \(paths.vaeFile.path)")
             }
             var turboShards: [URL]? = nil
-            var turboConfigs: [URL] = []
+            var turboConfigs: [QISConvertFile] = []
             if let turboDir = paths.turboTransformerDir {
                 turboShards = try QuantizedWeightStore.resolveShardURLs(directory: turboDir)
                 turboConfigs = existingConfigJSONs(in: turboDir)
@@ -1110,6 +1155,96 @@ public enum QISModelConverter {
                 tokenizerFiles: try tokenizerFiles(in: paths.tokenizerDirectory),
                 t5TokenizerFiles: nil
             )
+        }
+    }
+
+    // MARK: - File-map sources (on-device conversion, H3 and Anima)
+
+    /// The upstream logical paths a file-map conversion needs, per family. Only `h3image` and `anima` convert on the device;
+    /// every other family is published ready-made.
+    public static func fileMapRequirements(for family: QISModelFamily) -> (required: [String], prefixes: [String])? {
+        switch family {
+        case .h3image:
+            return (
+                ["vae_diffusers/diffusion_pytorch_model.safetensors", "tokenizer/tokenizer.json", "tokenizer/tokenizer_config.json"],
+                ["transformer_diffusers/"]
+            )
+        case .anima:
+            return (
+                [
+                    "split_files/diffusion_models/\(AnimaVariant.aesthetic.weightFilename)",
+                    "split_files/diffusion_models/\(AnimaVariant.turbo.weightFilename)",
+                    "split_files/text_encoders/qwen_3_06b_base.safetensors",
+                    "vae/diffusion_pytorch_model.safetensors",
+                    "tokenizer/tokenizer.json",
+                    "t5_tokenizer/tokenizer.json",
+                ],
+                []
+            )
+        case .krea2, .ideogram4, .qwen21, .flux3, .fibo2, .moss:
+            return nil
+        }
+    }
+
+    /// Checks a file-map source before anything is read: every required logical path is in the map and on disk.
+    public static func validateFileMap(family: QISModelFamily, files: ModelFiles) throws {
+        guard let req = fileMapRequirements(for: family) else {
+            throw QISConvertError.missingSource("family '\(family.rawValue)' is not converted on the device (it is published ready-made)")
+        }
+        do {
+            for path in req.required { _ = try files.url(path) }
+            for prefix in req.prefixes { _ = try files.requiredURLs(under: prefix, suffix: ".safetensors") }
+        } catch let error as QISWeightsError {
+            throw QISConvertError.missingSource(error.message)
+        }
+    }
+
+    private static func resolveFileMapPlan(family: QISModelFamily, files: ModelFiles) throws -> FamilySourcePlan {
+        try validateFileMap(family: family, files: files)
+        let tokenizerNames: Set<String> = [
+            "tokenizer.json", "tokenizer_config.json", "vocab.json", "merges.txt", "added_tokens.json",
+            "special_tokens_map.json", "chat_template.json", "chat_template.jinja", "preprocessor_config.json",
+        ]
+        /// The tokenizer files of one logical folder, keyed by their name inside it.
+        func tokenizerFiles(_ prefix: String) throws -> [QISConvertFile] {
+            try files.files(under: prefix)
+                .filter { !$0.logical.dropFirst(prefix.count).contains("/") && tokenizerNames.contains(String($0.logical.dropFirst(prefix.count))) }
+                .map { QISConvertFile(url: try files.url($0.logical), name: String($0.logical.dropFirst(prefix.count))) }
+        }
+        func config(_ logical: String) -> [QISConvertFile] {
+            guard files.has(logical), let u = try? files.url(logical) else { return [] }
+            return [QISConvertFile(url: u, name: "config.json")]
+        }
+
+        switch family {
+        case .h3image:
+            return FamilySourcePlan(
+                textEncoderShards: [],
+                textEncoderConfigFiles: [],
+                transformerShards: try files.requiredURLs(under: "transformer_diffusers/", suffix: ".safetensors"),
+                transformerConfigFiles: config("transformer_diffusers/config.json"),
+                unconditionalTransformerShards: nil,
+                unconditionalTransformerConfigFiles: [],
+                vaeURL: try files.url("vae_diffusers/diffusion_pytorch_model.safetensors"),
+                vaeConfigFiles: config("vae_diffusers/config.json"),
+                tokenizerFiles: try tokenizerFiles("tokenizer/"),
+                t5TokenizerFiles: nil
+            )
+        case .anima:
+            return FamilySourcePlan(
+                textEncoderShards: [try files.url("split_files/text_encoders/qwen_3_06b_base.safetensors")],
+                textEncoderConfigFiles: [],
+                transformerShards: [try files.url("split_files/diffusion_models/\(AnimaVariant.aesthetic.weightFilename)")],
+                transformerConfigFiles: [],
+                unconditionalTransformerShards: [try files.url("split_files/diffusion_models/\(AnimaVariant.turbo.weightFilename)")],
+                unconditionalTransformerConfigFiles: [],
+                vaeURL: try files.url("vae/diffusion_pytorch_model.safetensors"),
+                vaeConfigFiles: config("vae/config.json"),
+                tokenizerFiles: try tokenizerFiles("tokenizer/"),
+                t5TokenizerFiles: try tokenizerFiles("t5_tokenizer/")
+            )
+        case .krea2, .ideogram4, .qwen21, .flux3, .fibo2, .moss:
+            throw QISConvertError.missingSource("family '\(family.rawValue)' is not converted on the device (it is published ready-made)")
         }
     }
 

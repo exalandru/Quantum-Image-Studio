@@ -1,0 +1,25 @@
+{
+  "cmd": "rewrite",
+  "id": "golden-rw",
+  "prompt": "a red ceramic mug",
+  "target": "krea2",
+  "weights": {
+    "models": [
+      {
+        "bits": 8,
+        "files": {
+          "model/config.json": "$STORE/blobs/f399b5c67982c091488d405913dd3955f797358cf05d9ea37adee80e32a48851",
+          "model/model-00001-of-00002.safetensors": "$STORE/blobs/eb908821c5fc461a0d9403f169c589a5693b02f2fe138655ba20db81271d71f3",
+          "model/model-00002-of-00002.safetensors": "$STORE/blobs/4fc2d99ce98232ade2734eaac36a6265b63899b5e6cff9f56c13442f6f5fcb30",
+          "model/model.safetensors.index.json": "$STORE/blobs/0577fb80365e83c26077dfd8280bbe1fe21c728a0eba5c003b3f80c884618b10",
+          "tokenizer/chat_template.jinja": "$STORE/blobs/875b211b57b90234aa52627712bade933cc3a2a677c79ea5fe73484161cf40e9",
+          "tokenizer/tokenizer.json": "$STORE/blobs/b87c178459f0ae819d647691287f9c812817e2156df5a74f7a547a23021570f1",
+          "tokenizer/tokenizer_config.json": "$STORE/blobs/47a6faaf45c44a835738a0ee380db277b2a4db36d56b190b20a369c3f5ad72b0"
+        },
+        "groupSize": 64,
+        "modelId": "gemma-4-e4b-it",
+        "variant": "q8"
+      }
+    ]
+  }
+}

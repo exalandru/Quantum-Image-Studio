@@ -1,0 +1,49 @@
+{
+  "cmd": "generate",
+  "family": "h3image",
+  "height": 1024,
+  "id": "golden-h3image",
+  "images": [
+    {
+      "out": "/tmp/qis-golden.png",
+      "seed": 42
+    }
+  ],
+  "minArea": 1048576,
+  "prompt": "a red ceramic mug",
+  "weights": {
+    "models": [
+      {
+        "bits": 8,
+        "files": {
+          "tokenizer/merges.txt": "$STORE/blobs/65cf34ea3618b2cf9e2642656a05295d7ace342ef948e31d61b357ba55880b75",
+          "tokenizer/tokenizer.json": "$STORE/blobs/f4256d5c5822dc5f1192bd7421e015caa670b5bb7556e2c14085b82d184e7af6",
+          "tokenizer/tokenizer_config.json": "$STORE/blobs/c264f53f3bf39125bb2dac1ff3a967bb1512345841a7336c28b417af7becafe3",
+          "tokenizer/vocab.json": "$STORE/blobs/4633654591231aa58457497c8552d270010ae97a0f284fbae661afe1d06a4a96",
+          "transformer/diffusion_pytorch_model-00001-of-00012.safetensors": "$STORE/blobs/91c1e8a5253ecbcdb7d5552380bf836ef1bee871854d513faa4e32b07fff15bd",
+          "transformer/diffusion_pytorch_model-00002-of-00012.safetensors": "$STORE/blobs/93ab1272347fa60ad07cabdccc0947d24059b0e8ef2915b61d8bea4c3e8a205c",
+          "vae/diffusion_pytorch_model.safetensors": "$STORE/blobs/86e9ee3b4fe6bbf73c0ed3704eccf609ccb87259c38eac389bc0b87296d2586c"
+        },
+        "groupSize": 64,
+        "modelId": "minimax-h3-image",
+        "variant": "q8"
+      },
+      {
+        "bits": 6,
+        "files": {
+          "text_encoder/model-00001-of-00006.safetensors": "$STORE/blobs/087aef97500b9959f587b508863bc05ba2b600705e509683b24bbc8f5dbc9b4d",
+          "text_encoder/model-00002-of-00006.safetensors": "$STORE/blobs/3be498d80c5c604b04b410b6fc1c3692f2728cb07ee4cbad0ac2480cee13be57",
+          "text_encoder/model.safetensors.index.json": "$STORE/blobs/5fc12c01f9a5651be8a47a38bafd17729de55a73a5e6a79f2925c3d822fa5fc2",
+          "tokenizer/merges.txt": "$STORE/blobs/65cf34ea3618b2cf9e2642656a05295d7ace342ef948e31d61b357ba55880b75",
+          "tokenizer/tokenizer.json": "$STORE/blobs/f4256d5c5822dc5f1192bd7421e015caa670b5bb7556e2c14085b82d184e7af6",
+          "tokenizer/tokenizer_config.json": "$STORE/blobs/c264f53f3bf39125bb2dac1ff3a967bb1512345841a7336c28b417af7becafe3",
+          "tokenizer/vocab.json": "$STORE/blobs/4633654591231aa58457497c8552d270010ae97a0f284fbae661afe1d06a4a96"
+        },
+        "groupSize": 64,
+        "modelId": "qwen3-vl-32b-text-encoder",
+        "variant": "q6"
+      }
+    ]
+  },
+  "width": 1024
+}

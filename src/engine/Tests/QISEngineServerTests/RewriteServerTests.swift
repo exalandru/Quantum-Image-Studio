@@ -129,6 +129,22 @@ private final class RewriteTestProcess {
     }
 }
 
+/// A Gemma rewriter job: the files of a flat `mlx-community` snapshot named by their store logical paths
+/// (`model/…` for config and weights, `tokenizer/…` for the tokenizer).
+private func rewriterJob(snapshot: String, bits: Int = 4, groupSize: Int = 64) -> [String: Any] {
+    var files: [String: Any] = [
+        "model/config.json": snapshot + "/config.json",
+        "tokenizer/tokenizer.json": snapshot + "/tokenizer.json",
+        "tokenizer/tokenizer_config.json": snapshot + "/tokenizer_config.json",
+    ]
+    let names = (try? FileManager.default.contentsOfDirectory(atPath: snapshot)) ?? []
+    for name in names.sorted() where name.hasSuffix(".safetensors") || name == "model.safetensors.index.json" {
+        files["model/" + name] = snapshot + "/" + name
+    }
+    if names.isEmpty { files["model/model.safetensors"] = snapshot + "/model.safetensors" }
+    return ["models": [["modelId": "gemma-4-e4b-it", "variant": "q\(bits)", "bits": bits, "groupSize": groupSize, "files": files] as [String: Any]]]
+}
+
 final class RewriteServerTests: XCTestCase {
     private let gemmaWeightsPath = "$QUANTUM_DEV_DATA/QIS/models/rewriter/gemma-4-e4b-it-4bit"
 
@@ -158,27 +174,27 @@ final class RewriteServerTests: XCTestCase {
         XCTAssertEqual(ready["event"] as? String, "ready")
 
         // 1. Missing id
-        try proc.sendJSON(["cmd": "rewrite", "weights": "/tmp", "target": "krea2", "prompt": "a mug"])
+        try proc.sendJSON(["cmd": "rewrite", "weights": rewriterJob(snapshot: "/tmp"), "target": "krea2", "prompt": "a mug"])
         let e1 = try XCTUnwrap(proc.nextEvent())
         XCTAssertEqual(e1["event"] as? String, "error")
         XCTAssertEqual(e1["code"] as? String, "invalid")
 
         // 2. Unknown target
-        try proc.sendJSON(["cmd": "rewrite", "id": "v2", "weights": "/tmp", "target": "bogus", "prompt": "a mug"])
+        try proc.sendJSON(["cmd": "rewrite", "id": "v2", "weights": rewriterJob(snapshot: "/tmp"), "target": "bogus", "prompt": "a mug"])
         let e2 = try XCTUnwrap(proc.nextEvent())
         XCTAssertEqual(e2["event"] as? String, "error")
         XCTAssertEqual(e2["id"] as? String, "v2")
         XCTAssertEqual(e2["code"] as? String, "invalid")
 
         // 3. Empty prompt
-        try proc.sendJSON(["cmd": "rewrite", "id": "v3", "weights": "/tmp", "target": "krea2", "prompt": "   "])
+        try proc.sendJSON(["cmd": "rewrite", "id": "v3", "weights": rewriterJob(snapshot: "/tmp"), "target": "krea2", "prompt": "   "])
         let e3 = try XCTUnwrap(proc.nextEvent())
         XCTAssertEqual(e3["event"] as? String, "error")
         XCTAssertEqual(e3["id"] as? String, "v3")
         XCTAssertEqual(e3["code"] as? String, "invalid")
 
-        // 4. Missing weights directory
-        try proc.sendJSON(["cmd": "rewrite", "id": "v4", "weights": "/nonexistent/rewriter", "target": "krea2", "prompt": "a mug"])
+        // 4. Files of the job missing on disk -> weights
+        try proc.sendJSON(["cmd": "rewrite", "id": "v4", "weights": rewriterJob(snapshot: "/nonexistent/rewriter"), "target": "krea2", "prompt": "a mug"])
         let e4 = try XCTUnwrap(proc.nextEvent())
         XCTAssertEqual(e4["event"] as? String, "error")
         XCTAssertEqual(e4["id"] as? String, "v4")
@@ -201,7 +217,7 @@ final class RewriteServerTests: XCTestCase {
         try proc.sendJSON([
             "cmd": "rewrite",
             "id": "rw-cancel-1",
-            "weights": gemmaWeightsPath,
+            "weights": rewriterJob(snapshot: gemmaWeightsPath),
             "target": "qwen21",
             "prompt": "a sprawling steampunk harbour at dusk with airships, brass cranes, and glowing lanterns",
         ])
@@ -215,7 +231,7 @@ final class RewriteServerTests: XCTestCase {
         try proc.sendJSON([
             "cmd": "rewrite",
             "id": "rw-busy-2",
-            "weights": gemmaWeightsPath,
+            "weights": rewriterJob(snapshot: gemmaWeightsPath),
             "target": "krea2",
             "prompt": "a mug",
         ])
@@ -285,7 +301,7 @@ final class RewriteServerTests: XCTestCase {
             try proc.sendJSON([
                 "cmd": "rewrite",
                 "id": reqID,
-                "weights": gemmaWeightsPath,
+                "weights": rewriterJob(snapshot: gemmaWeightsPath),
                 "target": tc.target,
                 "prompt": tc.prompt,
             ])

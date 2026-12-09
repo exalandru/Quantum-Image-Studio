@@ -4,6 +4,16 @@ import XCTest
 @testable import QISEngine
 
 enum TestSupport {
+    /// `QIS_TEST_DEVICE=cpu` keeps a test off the GPU (the synthetic, weight-free tests are meant to run while the GPU is busy):
+    /// a test class calls this from `invokeTest()` and its whole test runs on the CPU device.
+    static func runOnConfiguredDevice(_ body: () -> Void) {
+        if ProcessInfo.processInfo.environment["QIS_TEST_DEVICE"] == "cpu" {
+            Device.withDefaultDevice(.cpu, body)
+        } else {
+            body()
+        }
+    }
+
     static let repoRoot: URL = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent() // QISEngineTests
         .deletingLastPathComponent() // Tests
@@ -279,4 +289,65 @@ enum TestPaths {
             throw XCTSkip("golden missing: \(url.path)")
         }
     }
+}
+
+/// Test helper: a directory the converter wrote (`qis-model.json` + component folders), seen as a job-shaped model. The engine itself
+/// takes `weights.models[]` file maps; the directory form exists for tests that feed converter output to a pipeline.
+///
+/// D11: the store holds one `transformer/` per Fibo 2 model, while the converter writes `transformer_dev/` and `transformer_turbo/`;
+/// `model(_:fibo2Variant:)` maps the chosen one to `transformer/` and drops the other.
+struct ConvertedOutput {
+    let directory: URL
+    let record: QISModelManifest
+    let files: ModelFiles
+
+    init(directory: URL) throws {
+        self.directory = directory
+        record = try JSONDecoder().decode(
+            QISModelManifest.self,
+            from: Data(contentsOf: directory.appendingPathComponent(QISModelManifest.filename))
+        )
+        files = try ModelFiles(directory: directory)
+    }
+
+    func model(_ family: QISModelFamily, fibo2Variant: Fibo2Variant? = nil) throws -> QISStoreModel {
+        guard record.family == family.rawValue else {
+            throw QISWeightsError("converted model family mismatch: expected '\(family.rawValue)', got '\(record.family)'")
+        }
+        var map = files.map
+        if family == .fibo2 {
+            let chosen = (fibo2Variant ?? .dev) == .dev ? "transformer_dev/" : "transformer_turbo/"
+            map = Dictionary(uniqueKeysWithValues: map.compactMap { key, url -> (String, URL)? in
+                if key.hasPrefix(chosen) { return ("transformer/" + key.dropFirst(chosen.count), url) }
+                if key.hasPrefix("transformer_") { return nil }
+                return (key, url)
+            })
+        }
+        return QISStoreModel(family: family, files: ModelFiles(map), bits: record.bits, groupSize: record.groupSize)
+    }
+}
+
+/// Writes a safetensors file with explicit dtypes (header built by hand, so the file name and the writer do not matter).
+func writeSyntheticSafetensors(to url: URL, entries: [(name: String, dtype: SafetensorsDType, array: MLXArray)]) throws {
+    var headerDict: [String: Any] = [:]
+    var offset: Int64 = 0
+    for e in entries {
+        let planned = PlannedOutputTensor(name: e.name, dtype: e.dtype, shape: e.array.shape)
+        let end = offset + planned.byteCount
+        headerDict[e.name] = ["dtype": e.dtype.rawValue, "shape": e.array.shape, "data_offsets": [offset, end]] as [String: Any]
+        offset = end
+    }
+    var headerJSON = try JSONSerialization.data(withJSONObject: headerDict, options: [.sortedKeys])
+    let rem = headerJSON.count % 8
+    if rem != 0 { headerJSON.append(contentsOf: repeatElement(UInt8(0x20), count: 8 - rem)) }
+    var fileData = Data()
+    var lenLE = UInt64(headerJSON.count).littleEndian
+    fileData.append(Data(bytes: &lenLE, count: 8))
+    fileData.append(headerJSON)
+    for e in entries {
+        eval(e.array)
+        fileData.append(e.array.asData(access: .copy).data)
+    }
+    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try fileData.write(to: url)
 }

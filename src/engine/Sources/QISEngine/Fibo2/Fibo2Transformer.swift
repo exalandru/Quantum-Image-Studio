@@ -187,7 +187,7 @@ public final class Fibo2Transformer {
             .filter { $0.pathExtension == "safetensors" }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
         guard !items.isEmpty else {
-            throw QISModelFormatError.missingFile(directory)
+            throw QISWeightsError("no .safetensors file in \(directory.path)")
         }
         return items
     }

@@ -1,0 +1,24 @@
+{
+  "bits": 8,
+  "cmd": "convert",
+  "family": "h3image",
+  "id": "golden-conv-h3",
+  "modelId": "minimax-h3-image",
+  "out": "$STORE/tmp/h3-out",
+  "sourceRepo": "MiniMaxAI/MiniMax-H3-Image",
+  "sourceRevision": "8ced60068623def5b74b4d10558117cb61d6482d",
+  "weights": {
+    "files": {
+      "tokenizer/merges.txt": "$STORE/blobs/ebbb0f71ea9aae2ff81413c822c3af2cd9f722d06af664b65c3f7ace27c67126",
+      "tokenizer/tokenizer.json": "$STORE/blobs/b87c178459f0ae819d647691287f9c812817e2156df5a74f7a547a23021570f1",
+      "tokenizer/tokenizer_config.json": "$STORE/blobs/47a6faaf45c44a835738a0ee380db277b2a4db36d56b190b20a369c3f5ad72b0",
+      "tokenizer/vocab.json": "$STORE/blobs/8c35116cc348b481efa4315e1dd4992cc40fbbe8c5015b42e568e9ce3b1d12ef",
+      "transformer_diffusers/config.json": "$STORE/blobs/acc33dd0654cf8e4b460bc59ee5af536662c0d18f59d75822e912d4fa71072f4",
+      "transformer_diffusers/diffusion_pytorch_model-00001-of-00012.safetensors": "$STORE/blobs/4f7082fce193237e3d3f85b7f97a45f6a7ef90c0f2fee7eadb6b40bbd6315bb4",
+      "transformer_diffusers/diffusion_pytorch_model-00002-of-00012.safetensors": "$STORE/blobs/064f3276426f247a72969ab0cfbde1703f0042ee50b2dcf227fe102175756106",
+      "transformer_diffusers/diffusion_pytorch_model.safetensors.index.json": "$STORE/blobs/3849628dd64e03ae1c33964cdc07d9ae5689e3031a35ad86861e446309effa5a",
+      "vae_diffusers/config.json": "$STORE/blobs/362f127e7c4473ff2c544caa23c8c841746bd3271fa2ec9ae884c1137663b705",
+      "vae_diffusers/diffusion_pytorch_model.safetensors": "$STORE/blobs/445d36330dfc8692f8bd8b6eec1ae83cc281a6f9ba6e57a6d3238058b9b926e9"
+    }
+  }
+}

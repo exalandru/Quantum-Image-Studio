@@ -140,7 +140,7 @@ public func writeH3ImageUInt8PNG(
 public final class H3ImagePipeline {
     private enum Source {
         case original(H3ImageModelPaths, quantize8Bit: Bool)
-        case converted(QISConvertedModel)
+        case converted(QISStoreModel)
     }
 
     private let source: Source
@@ -151,7 +151,7 @@ public final class H3ImagePipeline {
         self.vae = vae
     }
 
-    public init(converted: QISConvertedModel, vae: H3ImageVAE? = nil) {
+    public init(converted: QISStoreModel, vae: H3ImageVAE? = nil) {
         self.source = .converted(converted)
         self.vae = vae
     }
@@ -215,10 +215,10 @@ public final class H3ImagePipeline {
                     )
                 case .converted(let model):
                     conditioner = try H3ImageConditioner(
-                        tokenizerDirectory: model.tokenizerDirectory,
+                        tokenizer: try model.tokenizer(),
                         prequantizedShards: try model.safetensorsURLs(for: .textEncoder),
-                        bits: model.bits,
-                        groupSize: model.groupSize
+                        bits: try model.bits(for: .textEncoder),
+                        groupSize: try model.groupSize(for: .textEncoder)
                     )
                 }
                 textLoadSeconds = CFAbsoluteTimeGetCurrent() - t0
@@ -267,8 +267,8 @@ public final class H3ImagePipeline {
                 case .converted(let model):
                     transformer = try H3ImageTransformer(
                         prequantizedShards: try model.safetensorsURLs(for: .transformer),
-                        bits: model.bits,
-                        groupSize: model.groupSize
+                        bits: try model.bits(for: .transformer),
+                        groupSize: try model.groupSize(for: .transformer)
                     )
                 }
                 ditLoadSeconds = CFAbsoluteTimeGetCurrent() - t0

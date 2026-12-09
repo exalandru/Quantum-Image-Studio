@@ -3,7 +3,7 @@ import MLX
 import QISEngine
 
 private func printUsage() {
-    fputs("Usage: qis-engine --serve [--idle-exit SEC]\n", stderr)
+    fputs("Usage: qis-engine --serve [--idle-exit SEC] | qis-engine --self-check\n", stderr)
 }
 
 private struct ServerConfig {
@@ -49,6 +49,17 @@ signal(SIGPIPE, SIG_IGN)
 setvbuf(stderr, nil, _IOLBF, 0)
 
 let args = Array(CommandLine.arguments.dropFirst())
+
+// `--self-check`: resources a packaged engine needs at run time, no weights, no GPU. Exit 0 = healthy.
+if args == ["--self-check"] {
+    let problems = QISSelfCheck.run()
+    for problem in problems { fputs("self-check FAILED: \(problem)\n", stderr) }
+    if problems.isEmpty { print("self-check ok") }
+    exit(problems.isEmpty ? 0 : 1)
+}
+
+// The per-run view directories (D9) live under the engine's temp directory; remove them on every exit path.
+atexit { ViewDirectory.removeAll() }
 private let config: ServerConfig
 if let parsed = parseArgs(args) {
     config = parsed

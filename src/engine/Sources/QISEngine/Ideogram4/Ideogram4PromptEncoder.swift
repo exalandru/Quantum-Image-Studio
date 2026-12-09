@@ -51,6 +51,12 @@ public final class Ideogram4PromptEncoder {
     private let tokenizer: any Tokenizer
     public let encoder: Qwen3TextEncoder?
 
+    /// Store form: the tokenizer was built from the job's files (`TokenizerLoading`).
+    public init(tokenizer: any Tokenizer, encoder: Qwen3TextEncoder? = nil) {
+        self.tokenizer = tokenizer
+        self.encoder = encoder
+    }
+
     /// Loads the tokenizer strictly offline from a local snapshot `tokenizer/` directory.
     /// `encoder` may be nil when only input building / tokenization is needed.
     public init(tokenizerDirectory: URL, encoder: Qwen3TextEncoder? = nil) throws {
@@ -77,7 +83,7 @@ public final class Ideogram4PromptEncoder {
     }
 
     public convenience init(
-        tokenizerDirectory: URL,
+        tokenizer: any Tokenizer,
         prequantizedShards: [URL],
         bits: Int,
         groupSize: Int = QuantizedWeightStore.defaultGroupSize,
@@ -89,7 +95,7 @@ public final class Ideogram4PromptEncoder {
             groupSize: groupSize,
             config: config
         )
-        try self.init(tokenizerDirectory: tokenizerDirectory, encoder: encoder)
+        self.init(tokenizer: tokenizer, encoder: encoder)
     }
 
     /// Applies Ideogram 4's chat template and encodes a single prompt without extra special tokens.

@@ -1,0 +1,40 @@
+{
+  "cmd": "generate",
+  "family": "qwen21",
+  "guidance": 4.0,
+  "height": 1024,
+  "id": "golden-qwen21",
+  "images": [
+    {
+      "out": "/tmp/qis-golden.png",
+      "seed": 42
+    }
+  ],
+  "negativePrompt": "blurry",
+  "prompt": "a red ceramic mug",
+  "steps": 30,
+  "weights": {
+    "models": [
+      {
+        "bits": 8,
+        "files": {
+          "text_encoder/model-00001-of-00002.safetensors": "$STORE/blobs/87efbc9b489d0945da10acbf23e615ad0ee719b22d0f5c87cb15c2d5169bd99a",
+          "text_encoder/model-00002-of-00002.safetensors": "$STORE/blobs/5aa97bb14ca9b216ac5ac4d89967f316952e8f96ebfd65b09cda13123b4e6014",
+          "text_encoder/model.safetensors.index.json": "$STORE/blobs/5fc12c01f9a5651be8a47a38bafd17729de55a73a5e6a79f2925c3d822fa5fc2",
+          "tokenizer/merges.txt": "$STORE/blobs/ebbb0f71ea9aae2ff81413c822c3af2cd9f722d06af664b65c3f7ace27c67126",
+          "tokenizer/preprocessor_config.json": "$STORE/blobs/78e788baa6e3a917a76f5347cc055d9051abfc28e5383c23d0dcd362d9fbc03b",
+          "tokenizer/tokenizer.json": "$STORE/blobs/b87c178459f0ae819d647691287f9c812817e2156df5a74f7a547a23021570f1",
+          "tokenizer/tokenizer_config.json": "$STORE/blobs/47a6faaf45c44a835738a0ee380db277b2a4db36d56b190b20a369c3f5ad72b0",
+          "tokenizer/vocab.json": "$STORE/blobs/8c35116cc348b481efa4315e1dd4992cc40fbbe8c5015b42e568e9ce3b1d12ef",
+          "transformer/diffusion_pytorch_model-00001-of-00002.safetensors": "$STORE/blobs/f94009964319ed94da5f16a355316aa81b6c25d83d058467b96299b42f28b8ea",
+          "transformer/diffusion_pytorch_model-00002-of-00002.safetensors": "$STORE/blobs/48c20e2a08ef2df6ccd5f9c3fa63d791057055100f6e2505899677eb4cf435fe",
+          "vae/diffusion_pytorch_model.safetensors": "$STORE/blobs/86e9ee3b4fe6bbf73c0ed3704eccf609ccb87259c38eac389bc0b87296d2586c"
+        },
+        "groupSize": 64,
+        "modelId": "qwen-image-2.1",
+        "variant": "q8"
+      }
+    ]
+  },
+  "width": 1024
+}

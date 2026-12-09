@@ -56,9 +56,20 @@ private func saveLatentIfRequested(_ latent: MLXArray?, path: String?) throws {
     try save(arrays: ["latent": f32], url: url)
 }
 
+/// Dev-CLI helper: opens the directory the converter wrote (`qis-bench convert --out`) as a job-shaped model. The directory form is
+/// for this bench only; the engine itself takes `weights.models[]` file maps.
+private func benchStoreModel(_ path: String, _ family: QISModelFamily) throws -> QISStoreModel {
+    let dir = URL(fileURLWithPath: path, isDirectory: true)
+    let record = try JSONDecoder().decode(QISModelManifest.self, from: Data(contentsOf: dir.appendingPathComponent(QISModelManifest.filename)))
+    guard record.family == family.rawValue else {
+        throw QISWeightsError("converted model family mismatch: expected '\(family.rawValue)', got '\(record.family)'")
+    }
+    return QISStoreModel(family: family, files: try ModelFiles(directory: dir), bits: record.bits, groupSize: record.groupSize)
+}
+
 private func runConvert(_ args: [String]) throws {
     guard args.count >= 2, let family = QISModelFamily(rawValue: args[1]) else {
-        fputs("Usage: qis-bench convert <krea2|ideogram4|h3image|qwen21|flux3> --bits 8|6|4 --out /path/dir\n", stderr)
+        fputs("Usage: qis-bench convert <krea2|ideogram4|h3image|qwen21|flux3|anima|fibo2|moss> --bits 8|6|4 --out /path/dir [--snapshot DIR] [--text-encoder DIR] [--companion DIR]\n", stderr)
         exit(2)
     }
 
@@ -223,9 +234,9 @@ private func runKrea2(_ args: [String]) throws {
     let pipeline: Krea2Pipeline
     let mode: String
     if let convertedPath {
-        let model = try QISConvertedModel(directory: URL(fileURLWithPath: convertedPath, isDirectory: true), expectedFamily: .krea2)
+        let model = try benchStoreModel(convertedPath, .krea2)
         pipeline = Krea2Pipeline(converted: model)
-        mode = "q\(model.bits)"
+        mode = "q\(try model.bits(for: .transformer))"
     } else {
         let paths = Krea2ModelPaths(snapshotRoot: URL(fileURLWithPath: snapshotPath, isDirectory: true))
         pipeline = Krea2Pipeline(paths: paths)
@@ -343,9 +354,9 @@ private func runIdeogram4(_ args: [String]) throws {
     let pipeline: Ideogram4Pipeline
     let mode: String
     if let convertedPath {
-        let model = try QISConvertedModel(directory: URL(fileURLWithPath: convertedPath, isDirectory: true), expectedFamily: .ideogram4)
+        let model = try benchStoreModel(convertedPath, .ideogram4)
         pipeline = Ideogram4Pipeline(converted: model)
-        mode = "q\(model.bits)"
+        mode = "q\(try model.bits(for: .transformer))"
     } else {
         let paths = Ideogram4ModelPaths(snapshotRoot: URL(fileURLWithPath: snapshotPath, isDirectory: true))
         pipeline = Ideogram4Pipeline(paths: paths)
@@ -451,9 +462,9 @@ private func runH3Image(_ args: [String]) throws {
     let pipeline: H3ImagePipeline
     let mode: String
     if let convertedPath {
-        let model = try QISConvertedModel(directory: URL(fileURLWithPath: convertedPath, isDirectory: true), expectedFamily: .h3image)
+        let model = try benchStoreModel(convertedPath, .h3image)
         pipeline = H3ImagePipeline(converted: model)
-        mode = "q\(model.bits)"
+        mode = "q\(try model.bits(for: .transformer))"
     } else {
         let teURL = textEncoderPath.map { URL(fileURLWithPath: $0, isDirectory: true) }
         let paths = H3ImageModelPaths(
@@ -571,9 +582,9 @@ private func runQwen21(_ args: [String]) throws {
     let pipeline: Qwen21Pipeline
     let mode: String
     if let convertedPath {
-        let model = try QISConvertedModel(directory: URL(fileURLWithPath: convertedPath, isDirectory: true), expectedFamily: .qwen21)
+        let model = try benchStoreModel(convertedPath, .qwen21)
         pipeline = Qwen21Pipeline(converted: model)
-        mode = "q\(model.bits)"
+        mode = "q\(try model.bits(for: .transformer))"
     } else {
         let paths = Qwen21ModelPaths(snapshotRoot: URL(fileURLWithPath: snapshotPath, isDirectory: true))
         pipeline = Qwen21Pipeline(paths: paths, quantize8Bit: false)
@@ -680,9 +691,9 @@ private func runFlux3(_ args: [String]) throws {
     let pipeline: Flux3Pipeline
     let mode: String
     if let convertedPath {
-        let model = try QISConvertedModel(directory: URL(fileURLWithPath: convertedPath, isDirectory: true), expectedFamily: .flux3)
+        let model = try benchStoreModel(convertedPath, .flux3)
         pipeline = Flux3Pipeline(converted: model)
-        mode = "q\(model.bits)"
+        mode = "q\(try model.bits(for: .transformer))"
     } else {
         let paths = Flux3ModelPaths(snapshotRoot: URL(fileURLWithPath: snapshotPath, isDirectory: true))
         pipeline = Flux3Pipeline(paths: paths, quantize8Bit: false)
@@ -812,9 +823,9 @@ private func runAnima(_ args: [String]) throws {
     let pipeline: AnimaPipeline
     let mode: String
     if let convertedPath {
-        let model = try QISConvertedModel(directory: URL(fileURLWithPath: convertedPath, isDirectory: true), expectedFamily: .anima)
+        let model = try benchStoreModel(convertedPath, .anima)
         pipeline = AnimaPipeline(converted: model)
-        mode = "q\(model.bits)"
+        mode = "q\(try model.bits(for: .transformer))"
     } else {
         let compURL = companionPath.map { URL(fileURLWithPath: $0, isDirectory: true) }
         let paths = AnimaModelPaths(snapshotRoot: URL(fileURLWithPath: snapshotPath, isDirectory: true), companionRoot: compURL)
@@ -996,10 +1007,7 @@ private func runMoss(_ args: [String]) throws {
 
     let pipeline: MossPipeline
     if let convertedPath {
-        let model = try QISConvertedModel(
-            directory: URL(fileURLWithPath: convertedPath, isDirectory: true),
-            expectedFamily: .moss
-        )
+        let model = try benchStoreModel(convertedPath, .moss)
         pipeline = MossPipeline(converted: model)
     } else {
         let paths = MossModelPaths(root: URL(fileURLWithPath: snapshotPath, isDirectory: true))

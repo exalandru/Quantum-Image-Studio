@@ -18,7 +18,7 @@ line goes to stderr (the host redirects it to `logs/engine.log`).
 | `cmd` | Fields | Meaning |
 |---|---|---|
 | `generate` | see below | Run one prompt for one or more seeds. Rejected with `error` (`code: "busy"`) while another `generate`, `convert`, `upscale`, or `rewrite` runs. |
-| `convert` | see below | Stream-convert an official snapshot to an MLX affine prequantized directory (`MODEL-FORMAT.md`). Rejected with `error` (`code: "busy"`) while a `generate`, `convert`, `upscale`, or `rewrite` runs (one GPU job). Unloads any resident model (including any resident upscaler and rewriter) first. |
+| `convert` | see below | On-device conversion (`h3image`, `anima` only): stream-convert the upstream files, given as a file map, to MLX affine prequantized components plus the converter's `qis-model.json` record in `out` (`MODEL-FORMAT.md`). Rejected with `error` (`code: "busy"`) while a `generate`, `convert`, `upscale`, or `rewrite` runs (one GPU job). Unloads any resident model (including any resident upscaler and rewriter) first. |
 | `upscale` | see below | Upscale a PNG with Real-ESRGAN (`photo` or `illustration`, scale `2` or `4`). May run while a diffusion model stays resident. Rejected with `error` (`code: "busy"`) while a `generate`, `convert`, `upscale`, or `rewrite` runs. |
 | `rewrite` | see below | Expand a user prompt for a target image model using the local rewriter LLM (Gemma 4 E4B). Rejected with `error` (`code: "busy"`) while a `generate`, `convert`, `upscale`, or `rewrite` runs. |
 | `cancel` | `id` | Cooperative: honoured between load phases, between denoising steps, between tensors during `convert`, between tiles during `upscale`, and between tokens during `rewrite`. A stale id is ignored. |
@@ -31,14 +31,14 @@ line goes to stderr (the host redirects it to `logs/engine.log`).
 |---|---|---|---|
 | `id` | string | yes | Echoed on every event of this request. |
 | `family` | `"krea2"` \| `"ideogram4"` \| `"h3image"` \| `"qwen21"` \| `"flux3"` \| `"anima"` \| `"fibo2"` \| `"moss"` | yes | |
-| `weights` | object | yes | Production: `{"converted": <dir>}` pointing to a directory with `qis-model.json` (`MODEL-FORMAT.md`). Original unquantized snapshots (`{"root": <snapshot dir>}`, H3 also `"textEncoder": <dir>`, Anima/Fibo 2.0 also optional `"companion": <dir>`) remain supported only for parity tests. Paths are absolute; the engine never downloads. |
+| `weights` | object | yes | Production: `{"models": [{modelId, variant, bits, groupSize, files}, ...]}`, files by logical path (see **`weights`: the job contract** below). The old `{"converted": <dir>}` form is refused with `code: "invalid"`. Original unquantized snapshots (`{"root": <snapshot dir>}`, H3 also `"textEncoder": <dir>`, Anima/Fibo 2.0 also optional `"companion": <dir>`) remain supported only for parity tests. Paths are absolute; the engine never downloads. |
 | `prompt` | string | yes | Ideogram 4 and Fibo 2.0: a JSON caption or plain text, as each pipeline accepts. MOSS-Image accepts natural language, tag sequences, and JSON layouts (English & Chinese text). |
 | `width`, `height` | int | yes | Validated per family (multiples, bounds; `qwen21` requires >= 32 and multiples of 32; `flux3` requires >= 16 and multiples of 16; `anima` requires 512..1536 and multiples of 16; `fibo2` and `moss` require 16..8192 and multiples of 16); invalid → `error` `code: "invalid"`. |
 | `images` | array of `{"seed": uint64, "out": string}` | yes | 1..16 entries. Seeds are always concrete (the app draws them). `out` is an absolute `.png` path, written atomically (`<out>.part` then rename). The prompt is encoded **once** for all entries. |
 | `steps` | int | no | Krea 2 (default 8), Qwen-Image 2.1 (default 40), FLUX 3 Image Klein (default 16), Anima (default 30 for `aesthetic`, 10 for `turbo`), Fibo 2.0 (default 50 for `dev`, 4 for `turbo`), or MOSS-Image (default 50; validated in `1...218` on its trained 1000-step snapped schedule). |
 | `sampler` | `"er_sde"` \| `"euler"` | no | Krea 2 only (default `er_sde`). |
 | `preset` | string | no | Ideogram 4 only (`V4_TURBO_12`, `V4_DEFAULT_20`, `V4_QUALITY_48`; default `V4_DEFAULT_20`). |
-| `variant` | `"aesthetic"` \| `"turbo"` (Anima), `"dev"` \| `"turbo"` (Fibo 2.0) | Anima & Fibo 2.0 (required) | Required for `anima` (`aesthetic` \| `turbo`) and `fibo2` (`dev` \| `turbo`), rejected for other families. Selects which transformer (`transformer_aesthetic`/`transformer_dev`/`transformer_turbo`) and default steps/guidance. |
+| `variant` | `"aesthetic"` \| `"turbo"` (Anima), `"dev"` \| `"turbo"` (Fibo 2.0) | Anima & Fibo 2.0 (required) | Required for `anima` (`aesthetic` \| `turbo`) and `fibo2` (`dev` \| `turbo`), rejected for other families. Selects the default steps/guidance and, for Anima, which transformer of the one Anima model runs (`transformer_aesthetic/` or `transformer_turbo/`). Fibo 2.0 models carry a single `transformer/` (`fibo-2-dev`, `fibo-2-edit-turbo`); `variant` does not choose a component there. |
 | `minArea` | int | no | H3-Image only (default as the pipeline). |
 | `negativePrompt` | string | no | Qwen-Image 2.1, Anima, Fibo 2.0, and MOSS-Image only (rejected for other families). For `fibo2` `dev`, defaults to Bria's T2I/edit negative caption when omitted; ignored for `fibo2` `turbo`. For `moss`, defaults to `""` (empty negative prompt with chat template; negative CFG branch skips transformer layer 22). |
 | `guidance` | float | no | Qwen-Image 2.1, Anima, Fibo 2.0, and MOSS-Image only (rejected for other families; finite float >= 0; defaults: `1.0` for `qwen21`, `anima` `turbo`, and `fibo2` `turbo`; `3.0` for `moss`; `4.5` for `anima` `aesthetic`; `5.0` for `fibo2` `dev`). |
@@ -46,16 +46,18 @@ line goes to stderr (the host redirects it to `logs/engine.log`).
 | `references` | array of string | no | Reference-image editing, supported for `qwen21` (1..10 PNGs), `flux3` (1..10 PNGs), and `fibo2` (1..5 PNGs) only (refused with `code: "invalid"` for `krea2`, `anima`, `ideogram4`, `h3image`, if empty or exceeding the per-family limit, if any path is missing/non-absolute, or if combined with `init`). Combinable with batched `images` (seeds) and `preview: true`. Reference images are preprocessed and encoded once across all seeds in the batch. |
 | `preview` | bool | no | Optional (default `false`). When `true`, after each denoising step the engine projects the predicted clean latent to latent-resolution RGB via a per-family linear map (no VAE decode), writes a small JPEG to a request-scoped temporary directory, and emits a `preview` event. The temporary directory is removed before the terminal event (`done` \| `cancelled` \| `error`). |
 
-`convert` fields:
+`convert` fields (on-device conversion; `h3image` and `anima` only, every other family is published ready-made and is refused with `code: "invalid"`):
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
 | `id` | string | yes | Echoed on every event of this request. |
-| `family` | `"krea2"` \| `"ideogram4"` \| `"h3image"` \| `"qwen21"` \| `"flux3"` \| `"anima"` \| `"fibo2"` \| `"moss"` | yes | |
-| `variant` | `"aesthetic"` \| `"turbo"` | Anima only (required) | Anima only (required for `anima`, rejected for other families). Both DiTs are converted into the single output directory when present in `weights.root`. |
-| `weights` | object | yes | Official source snapshot: `{"root": <snapshot dir>}` (H3 also optional `"textEncoder": <dir>`, Anima also optional `"companion": <dir>`). |
+| `family` | `"h3image"` \| `"anima"` | yes | |
+| `weights` | `{"files": {upstreamPath: absolutePath}}` | yes | The upstream files as a file map; the key is the path in the upstream repo, the value any absolute file (a store blob has no extension). No directory is listed and `root` / `textEncoder` / `companion` are refused. `h3image`: `transformer_diffusers/*.safetensors` (shards in logical order; optional `config.json`), `vae_diffusers/diffusion_pytorch_model.safetensors` (optional `config.json`), `tokenizer/tokenizer.json`, `tokenizer/tokenizer_config.json` (+ `vocab.json`, `merges.txt`, ...). `anima`: `split_files/diffusion_models/anima-aesthetic-v1.1.safetensors`, `split_files/diffusion_models/anima-turbo-v1.0.safetensors`, `split_files/text_encoders/qwen_3_06b_base.safetensors`, companion `vae/diffusion_pytorch_model.safetensors` (optional `vae/config.json`), `tokenizer/tokenizer.json` (+ siblings), `t5_tokenizer/tokenizer.json` (+ siblings). A missing key or a file not on disk → `code: "weights"` naming the logical path. |
 | `bits` | `8` \| `6` \| `4` | yes | Target MLX affine bit width (group size 64). `anima` allows **8 and 6 only** (4 is refused with `code: "invalid"`). |
-| `out` | string | yes | Absolute output directory path. Written to `<out>.partial/` and renamed atomically on completion; removed on cancel or error. |
+| `out` | string | yes | Absolute output directory (inside the store's tmp). Written to `<out>.partial/` and renamed atomically on completion; removed on cancel or error. |
+| `modelId`, `sourceRepo`, `sourceRevision` | string | no | Recorded in `qis-model.json`. |
+
+There is no `variant`: Anima converts **both** transformers (`transformer_aesthetic/`, `transformer_turbo/`) plus the shared text encoder, `text_conditioner/`, tokenizers and VAE in one run (one model with a toggle); `h3image` converts transformer + VAE + tokenizer and **no text encoder** (the published `qwen3-vl-32b-text-encoder` is used, ADR 0006). `out` then holds the component folders and `qis-model.json` (paths, bytes, sha256, bits, groupSize, per component), which the app turns into a store manifest. Progress: `convert_progress` events; cancel honoured between tensors; terminal `converted`.
 
 `upscale` fields:
 
@@ -63,7 +65,7 @@ line goes to stderr (the host redirects it to `logs/engine.log`).
 |---|---|---|---|
 | `id` | string | yes | Echoed on every event of this request. |
 | `model` | `"photo"` \| `"illustration"` | yes | `photo` = `realesrgan-x4plus` (23 RRDB blocks, 33.5 MB); `illustration` = `realesrgan-x4plus-anime` (6 RRDB blocks, 9.0 MB). |
-| `weights` | string | yes | Absolute directory path containing the shipped `model.safetensors` (NHWC, unquantized, no conversion). |
+| `weights` | object | yes | `{"models": [one entry]}`; its `files` map holds `model/model.safetensors` (NHWC, unquantized, no conversion; `bits` and `groupSize` are `0`). The engine asks for exactly that logical path and does not look at the file name. |
 | `input` | string | yes | Absolute path to the input `.png` file. Refused with `code: "invalid"` if the native ×4 render exceeds `8192 × 8192` pixels (`67,108,864`, checked on rendered pixels regardless of `scale`). |
 | `scale` | `2` \| `4` | yes | Output scale factor. The network always renders at native ×4 (`tile = 192`, `tile_pad = 10`); `scale: 2` resamples the ×4 result down with separable Lanczos-3. |
 | `out` | string | yes | Absolute `.png` output path, written atomically (`<out>.part` then rename); `<out>.part` is removed on cancel or error. |
@@ -73,7 +75,7 @@ line goes to stderr (the host redirects it to `logs/engine.log`).
 | Field | Type | Required | Notes |
 |---|---|---|---|
 | `id` | string | yes | Echoed on every event of this request. |
-| `weights` | string | yes | Absolute directory path containing the local MLX LLM weights (`config.json`, `tokenizer.json`, `*.safetensors`, e.g. `gemma-4-e4b-it-4bit`). |
+| `weights` | object | yes | `{"models": [one entry]}` for the Gemma rewriter (`gemma-4-e4b-it`): `files` holds `model/config.json`, `model/*.safetensors` (+ index), `tokenizer/tokenizer.json`, `tokenizer/tokenizer_config.json`. `bits` / `groupSize` are checked against one quantized Linear of the shards before loading. The engine links the files, flattened, into a per-engine view directory because mlx-swift-lm only loads from a folder; the view is removed on unload and on engine exit. |
 | `target` | `"krea2"` \| `"qwen21"` \| `"flux3"` \| `"h3image"` \| `"anima"` \| `"ideogram4"` \| `"fibo2"` \| `"moss"` | yes | Selects the canonical system prompt under `Resources/rewrite/` (`general.txt` + QDS register rule for `krea2`/`flux3`/`h3image`/`moss`, `qwen21.txt`, `anima.txt`, `ideogram4.txt`, `fibo2.txt`) and output guarantees. |
 | `prompt` | string | yes | Non-empty user prompt to expand. |
 
@@ -83,6 +85,114 @@ Guarantees enforced in Swift before returning `done` (each failure triggers at m
 - `qwen21`: unwraps `{"rewritten_prompt": "..."}` into `prompt`.
 - Verbatim text: every quoted string (`"…"`, `“…”`, `«…»`) in the user prompt appears verbatim in the output.
 - Language: output is in English (stop-word ratio check matching `tools/bench/enhance_eval.py`).
+
+## `weights`: the job contract
+
+Every request that loads model files (`generate` for every family including img2img, edit and references,
+`upscale`, `rewrite`) carries `weights` as a list of **store models**, each with a map from **logical path** to an
+absolute file. The engine knows nothing about how the store lays bytes out: a file may have no extension, a
+hash for a name, and nothing next to it. Code asks for `"transformer/diffusion_pytorch_model-00001-of-00002.safetensors"`
+and gets the path the job gave for exactly that logical path.
+
+```json
+"weights": { "models": [
+  { "modelId": "krea-2-turbo",          // store model id
+    "variant": "q8",                    // store variant (q8 | q6 | q4 | native); informational
+    "bits": 8, "groupSize": 64,         // the manifest's quantization; 0 / 0 for native models (Real-ESRGAN)
+    "files": { "<logical path>": "/abs/path/of/the/file", ... } }
+] }
+```
+
+Rules:
+
+- `models` is a non-empty array; `modelId` is unique per job; `bits` ∈ {0, 4, 6, 8}, `groupSize` ∈ {32, 64, 128} (0 allowed
+  only with `bits: 0`); `files` is a non-empty object, keys are relative logical paths (no leading `/`, no `.` / `..`),
+  values are absolute paths. `models` cannot be combined with other keys of `weights`. Anything else is `code: "invalid"`.
+  The old `{"converted": <dir>}` form is refused (`invalid`); so is any `weights` that is not this shape, except the parity-only
+  `{"root": …}` form on `generate`.
+- **Several models for one family** (H3: the local conversion `minimax-h3-image` plus the published `qwen3-vl-32b-text-encoder`): the
+  engine merges the file maps into one lookup. The same logical path in two models with different absolute paths is refused
+  (`code: "weights"`); the same path with the same file (one content-addressed blob) is fine. Each component uses the
+  `bits` / `groupSize` of the model its files came from, and one component cannot be spread over two models.
+- **Files are found by logical path only.** A logical path the job lacks, or whose file is not on disk, is `code: "weights"`
+  and the message names the logical path. The store verified sha256 and sizes; the engine does not re-check them.
+- **`bits` / `groupSize` are facts about the tensors.** After a quantized component loads, one quantized Linear's
+  `.scales` shape must agree (`scales.cols × groupSize == packed.cols × 32 / bits`); a mismatch, or a "quantized" job with no
+  quantized Linear, is `code: "weights"`.
+- Weights are read with one loader on `mlx_load_safetensors`, whatever the file is called. The only folder-shaped API is
+  mlx-swift-lm's `loadContainer(from:)` for the rewriter, served by a view directory `<engine temp dir>/views/<key>/`
+  of symlinks; tokenizers are built from the file contents, with no folder.
+
+Logical paths each family reads (a model may hold more files, e.g. `config.json`, `LICENSE`, which the engine ignores):
+
+| Family | Store model(s) | Logical paths read |
+|---|---|---|
+| `krea2` | `krea-2-turbo` | `text_encoder/*.safetensors`, `tokenizer/{tokenizer,tokenizer_config}.json`, `transformer/*.safetensors`, `vae/*.safetensors` |
+| `ideogram4` | `ideogram-4` | as `krea2`, plus `unconditional_transformer/*.safetensors` |
+| `qwen21` | `qwen-image-2.1` | as `krea2` (the text encoder includes the Qwen3-VL vision tower used for `references`) |
+| `flux3` | `flux-3-image-klein` | as `krea2` |
+| `fibo2` | `fibo-2-dev` or `fibo-2-edit-turbo` | as `krea2`; one `transformer/` per model, `dev` vs `turbo` comes from the request's `variant` |
+| `moss` | `moss-image-sft` | as `krea2` |
+| `h3image` | `minimax-h3-image` (local conversion) + `qwen3-vl-32b-text-encoder` (published) | `transformer/`, `vae/`, `tokenizer/` from the first, `text_encoder/` from the second (the tokenizer files are the same blobs in both) |
+| `anima` | `anima` (local conversion, both DiTs) | `text_encoder/`, `text_conditioner/`, `transformer_aesthetic/` and `transformer_turbo/` (the request's `variant` picks one), `vae/`, `tokenizer/`, `t5_tokenizer/` |
+| upscale | `realesrgan-x4plus`, `realesrgan-x4plus-anime-6b`, `realesr-general-x4v3`, `realesr-general-wdn-x4v3` | `model/model.safetensors` |
+| rewrite | `gemma-4-e4b-it` | `model/config.json`, `model/*.safetensors`, `tokenizer/{tokenizer,tokenizer_config}.json` |
+
+One example per family (abridged: a real job lists every shard; `…` stands for the rest of one component's files):
+
+```json
+// krea2 — one model
+{"cmd":"generate","id":"g1","family":"krea2","prompt":"…","width":1024,"height":1024,"images":[{"seed":1,"out":"/abs/1.png"}],
+ "weights":{"models":[{"modelId":"krea-2-turbo","variant":"q8","bits":8,"groupSize":64,"files":{
+   "text_encoder/model.safetensors":"/store/blobs/9f86…","tokenizer/tokenizer.json":"/store/blobs/a1b2…","tokenizer/tokenizer_config.json":"/store/blobs/c3d4…",
+   "transformer/diffusion_pytorch_model-00001-of-00003.safetensors":"/store/blobs/e5f6…","…":"…","vae/diffusion_pytorch_model.safetensors":"/store/blobs/0718…"}}]}}
+
+// ideogram4 — adds unconditional_transformer/
+{"cmd":"generate","id":"g2","family":"ideogram4", …,"weights":{"models":[{"modelId":"ideogram-4","variant":"q8","bits":8,"groupSize":64,"files":{
+   "text_encoder/…":"…","tokenizer/…":"…","transformer/…":"…","unconditional_transformer/…":"…","vae/…":"…"}}]}}
+
+// qwen21 (also img2img-free edit with "references") — flux3 is the same shape with modelId "flux-3-image-klein"
+{"cmd":"generate","id":"g3","family":"qwen21", …,"weights":{"models":[{"modelId":"qwen-image-2.1","variant":"q8","bits":8,"groupSize":64,"files":{"text_encoder/…":"…","tokenizer/…":"…","transformer/…":"…","vae/…":"…"}}]}}
+
+// fibo2 — one transformer/ per model; the request's variant says dev | turbo
+{"cmd":"generate","id":"g4","family":"fibo2","variant":"turbo", …,"weights":{"models":[{"modelId":"fibo-2-edit-turbo","variant":"q8","bits":8,"groupSize":64,"files":{"text_encoder/model.safetensors":"…","tokenizer/…":"…","transformer/…":"…","vae/…":"…"}}]}}
+
+// moss
+{"cmd":"generate","id":"g5","family":"moss", …,"weights":{"models":[{"modelId":"moss-image-sft","variant":"q8","bits":8,"groupSize":64,"files":{"text_encoder/…":"…","tokenizer/…":"…","transformer/…":"…","vae/…":"…"}}]}}
+
+// h3image — local conversion + published text encoder (two models, merged; different bits are fine)
+{"cmd":"generate","id":"g6","family":"h3image", …,"weights":{"models":[
+  {"modelId":"minimax-h3-image","variant":"q8","bits":8,"groupSize":64,"files":{"transformer/…":"…","vae/diffusion_pytorch_model.safetensors":"…","tokenizer/tokenizer.json":"/store/blobs/aaaa…","tokenizer/tokenizer_config.json":"…"}},
+  {"modelId":"qwen3-vl-32b-text-encoder","variant":"q6","bits":6,"groupSize":64,"files":{"text_encoder/model-00001-of-00006.safetensors":"…","text_encoder/model.safetensors.index.json":"…","tokenizer/tokenizer.json":"/store/blobs/aaaa…"}}]}}
+
+// anima — one model, both DiTs; the request's variant picks transformer_aesthetic/ or transformer_turbo/
+{"cmd":"generate","id":"g7","family":"anima","variant":"turbo", …,"weights":{"models":[{"modelId":"anima","variant":"q8","bits":8,"groupSize":64,"files":{
+   "text_encoder/…":"…","text_conditioner/…":"…","transformer_aesthetic/…":"…","transformer_turbo/…":"…","vae/…":"…","tokenizer/…":"…","t5_tokenizer/…":"…"}}]}}
+
+// upscale — one native model
+{"cmd":"upscale","id":"u1","model":"photo","input":"/abs/in.png","scale":4,"out":"/abs/out.png",
+ "weights":{"models":[{"modelId":"realesrgan-x4plus","variant":"native","bits":0,"groupSize":0,"files":{"model/model.safetensors":"/store/blobs/77ab…"}}]}}
+
+// rewrite — the Gemma rewriter
+{"cmd":"rewrite","id":"r1","target":"krea2","prompt":"a red mug","weights":{"models":[{"modelId":"gemma-4-e4b-it","variant":"q8","bits":8,"groupSize":64,"files":{
+   "model/config.json":"…","model/model-00001-of-00002.safetensors":"…","model/model-00002-of-00002.safetensors":"…","model/model.safetensors.index.json":"…",
+   "tokenizer/tokenizer.json":"…","tokenizer/tokenizer_config.json":"…"}}]}}
+
+// convert — upstream files by upstream repo path (h3image shown; anima uses split_files/…, vae/…, tokenizer/…, t5_tokenizer/…)
+{"cmd":"convert","id":"c1","family":"h3image","bits":8,"out":"/store/tmp/h3-out","modelId":"minimax-h3-image",
+ "weights":{"files":{"transformer_diffusers/diffusion_pytorch_model-00001-of-00012.safetensors":"/store/tmp/dl/1","…":"…",
+   "vae_diffusers/diffusion_pytorch_model.safetensors":"/store/tmp/dl/v","tokenizer/tokenizer.json":"/store/tmp/dl/t1","tokenizer/tokenizer_config.json":"/store/tmp/dl/t2"}}}
+```
+
+Golden request fixtures (one per family, plus upscale, rewrite and both conversions) live in
+`Tests/QISEngineTests/Fixtures/` and are decoded by `JobContractTests` and the server tests.
+
+`qis-engine --self-check` (no weights, no GPU) checks that the packaged engine finds its run-time resources: the SwiftPM
+resource bundles (`swift-transformers_Hub.bundle`, `swift-crypto_Crypto.bundle`) where the generated `Bundle.module`
+accessors look (`Contents/Resources` of the app), the Hub tokenizer fallback configs, the rewrite prompt templates under
+`Resources/rewrite`, and the Metal library. It prints `self-check ok` and exits 0, or names what is missing and exits 1; the
+app build runs it on the packaged binary and fails on a non-zero exit.
+
 
 ## Events (stdout)
 
@@ -130,8 +240,8 @@ What stays resident between requests of the same family (emits no `loading` on t
 | `ideogram4` | `transformer` (cond + uncond) + `vae` |
 | `qwen21` | `transformer` + `vae` |
 | `flux3` | `transformer` + `vae` |
-| `anima` | active variant's `transformer` + `vae` (switching `variant` swaps the DiT while keeping `vae` resident) |
-| `fibo2` | active variant's `transformer` + `vae` |
+| `anima` | active variant's `transformer_aesthetic`/`transformer_turbo` + `vae` (switching `variant` swaps the DiT while keeping `vae` resident) |
+| `fibo2` | `transformer` + `vae` (one model per `dev`/`turbo`; a job for the other model builds a new pipeline) |
 | `moss` | `transformer` + `vae` (small-decoder FLUX.2 VAE) |
 | `h3image` | `vae` only (`transformer` is released after each request so it never coexists with the conditioner on the next request) |
 
@@ -145,7 +255,7 @@ What stays resident between requests of the same family (emits no `loading` on t
 
 ### Rewriter Resident Slot & Memory Policy
 
-The local prompt rewriter LLM (`gemma-4-e4b-it-4bit`, ~4.9 GB weights) occupies its own resident slot (`residentRewriter`), separate from the diffusion model and upscaler:
+The local prompt rewriter LLM (Gemma 4 E4B, ~4.9 GB weights at 4-bit) occupies its own resident slot (`residentRewriter`), separate from the diffusion model and upscaler:
 - **Co-residency**: on Macs with ≥ 48 GB physical RAM, the rewriter stays resident across `rewrite` and `generate` calls for `krea2`, `qwen21`, `flux3`, `anima`, and `ideogram4` so consecutive enhanced generations pay zero LLM load time.
 - **Release under memory demand**: the engine releases `residentRewriter` (`Memory.clearCache()`) before any `h3image` generation (which peaks near 70+ GB), before any diffusion `generate` on Macs with < 48 GB RAM, before `convert`, on `unload`, and when the engine exits on idle.
 - **Measured peaks (M3 Max 96 GB, `gemma-4-e4b-it-4bit`)**: standalone `rewrite` peak 4.93–5.16 GB MLX memory across all 6 targets (`krea2` 5.04 GB, `qwen21` 5.06 GB, `flux3` 5.16 GB, `h3image` 5.16 GB, `anima` 5.05 GB, `ideogram4` 4.93 GB).

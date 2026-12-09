@@ -303,7 +303,7 @@ final class MossParityTests: XCTestCase {
         )
         print(String(format: "[convert] moss q4: %.2f GB in %.2fs", Double(result.bytes) / 1e9, result.seconds))
 
-        let converted = try QISConvertedModel(directory: outDir, expectedFamily: .moss)
+        let converted = try ConvertedOutput(directory: outDir).model(.moss)
         let teShards = try converted.safetensorsURLs(for: .textEncoder)
         let trShards = try converted.safetensorsURLs(for: .transformer)
 
@@ -328,9 +328,9 @@ final class MossParityTests: XCTestCase {
         XCTAssertFalse(allTeKeys.contains { $0.hasPrefix("visual.") })
 
         // Compare converted q4 text encoder vs at-load q4 text encoder
-        let convTE = try Qwen35TextEncoder(prequantizedShards: teShards, bits: 4, groupSize: converted.groupSize)
+        let convTE = try Qwen35TextEncoder(prequantizedShards: teShards, bits: 4, groupSize: try converted.groupSize(for: .textEncoder))
         let refTE = try Qwen35TextEncoder(directory: p.textEncoderDirectory, quantizeBits: 4)
-        let condConv = try MossConditioner(tokenizerDirectory: converted.tokenizerDirectory, encoder: convTE)
+        let condConv = MossConditioner(tokenizer: try converted.tokenizer(), encoder: convTE)
         let condRef = try MossConditioner(tokenizerDirectory: p.tokenizerDirectory, encoder: refTE)
         let embConv = condConv.encode(prompt: Self.prompts[0].text)
         let embRef = condRef.encode(prompt: Self.prompts[0].text)
@@ -339,7 +339,7 @@ final class MossParityTests: XCTestCase {
         XCTAssertLessThan(teErr.relL2, 1e-6)
 
         // Compare converted q4 transformer vs at-load q4 transformer
-        let convTR = try MossTransformer(prequantizedShards: trShards, bits: 4, groupSize: converted.groupSize)
+        let convTR = try MossTransformer(prequantizedShards: trShards, bits: 4, groupSize: try converted.groupSize(for: .transformer))
         let refTR = try MossTransformer(directory: p.transformerDirectory, quantizeBits: 4)
         let noise = try MossLatentCreator.createNoise(seed: 42, width: 512, height: 512)
         let outConv = convTR(hiddenStates: noise, timestep: 1000.0, encoderHiddenStates: embConv)

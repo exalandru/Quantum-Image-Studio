@@ -180,11 +180,11 @@ public final class RRDBNet {
         guard FileManager.default.fileExists(atPath: fileURL.path) else {
             throw UpscaleError.weightsFileMissing(fileURL.path)
         }
-        let tensors = try loadArrays(url: fileURL)
+        let tensors = try loadSafetensors(fileURL)
         return try RRDBNet(spec: spec, tensors: tensors)
     }
 
-    /// Load from a directory containing `model.safetensors` (or a direct `.safetensors` path).
+    /// Parity / bench form: a directory containing `model.safetensors` (or a direct `.safetensors` path). Jobs use `load(spec:fileURL:)`.
     public static func load(spec: UpscalerSpec, directoryOrFile: URL) throws -> RRDBNet {
         let fileURL = spec.weightsFileURL(in: directoryOrFile)
         return try load(spec: spec, fileURL: fileURL)

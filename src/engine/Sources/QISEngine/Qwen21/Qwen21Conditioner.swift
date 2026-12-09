@@ -22,6 +22,12 @@ public final class Qwen21Conditioner {
     public let encoder: Qwen3TextEncoder
     private let tokenizer: any Tokenizer
 
+    /// Store form: the tokenizer was built from the job's files (`TokenizerLoading`).
+    public init(tokenizer: any Tokenizer, encoder: Qwen3TextEncoder) {
+        self.tokenizer = tokenizer
+        self.encoder = encoder
+    }
+
     public init(processorDirectory: URL, encoder: Qwen3TextEncoder) throws {
         self.tokenizer = try Self.loadTokenizer(from: processorDirectory)
         self.encoder = encoder
@@ -37,7 +43,7 @@ public final class Qwen21Conditioner {
     }
 
     public convenience init(
-        tokenizerDirectory: URL,
+        tokenizer: any Tokenizer,
         prequantizedShards: [URL],
         bits: Int,
         groupSize: Int = QuantizedWeightStore.defaultGroupSize,
@@ -49,7 +55,7 @@ public final class Qwen21Conditioner {
             groupSize: groupSize,
             config: config
         )
-        try self.init(processorDirectory: tokenizerDirectory, encoder: encoder)
+        self.init(tokenizer: tokenizer, encoder: encoder)
     }
 
     public static func loadTokenizer(from processorDirectory: URL) throws -> any Tokenizer {

@@ -151,7 +151,12 @@ public struct UpscalerSpec: Sendable, Equatable {
         }
     }
 
-    /// Resolves `model.safetensors` inside a weights directory (or accepts a direct `.safetensors` file).
+    /// The logical path of the weights in a store job (`weights.models[].files`); the product path asks the job's file map for it and
+    /// never looks at a directory or a file name.
+    public static let storeLogicalPath = "model/model.safetensors"
+
+    /// Parity / bench forms only: resolves `model.safetensors` inside a weights directory (or accepts a direct `.safetensors` file).
+    /// The engine's product path does not use it.
     public func weightsFileURL(in directoryOrFile: URL) -> URL {
         if directoryOrFile.pathExtension == "safetensors" {
             return directoryOrFile

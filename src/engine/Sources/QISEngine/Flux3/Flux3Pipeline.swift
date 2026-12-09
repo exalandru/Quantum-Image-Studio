@@ -87,7 +87,7 @@ public func writeFlux3PNG(_ decoded: MLXArray, to url: URL) throws {
 public final class Flux3Pipeline {
     private enum Source {
         case original(Flux3ModelPaths, quantize8Bit: Bool)
-        case converted(QISConvertedModel)
+        case converted(QISStoreModel)
     }
 
     private let source: Source
@@ -111,7 +111,7 @@ public final class Flux3Pipeline {
     }
 
     public init(
-        converted: QISConvertedModel,
+        converted: QISStoreModel,
         conditioner: Flux3Conditioner? = nil,
         transformer: Flux3Transformer? = nil,
         vae: Flux2VAE? = nil
@@ -181,10 +181,10 @@ public final class Flux3Pipeline {
                     cond = try Flux3Conditioner(textEncoderDirectory: paths.textEncoderDirectory)
                 case .converted(let model):
                     cond = try Flux3Conditioner(
-                        tokenizerDirectory: model.tokenizerDirectory,
+                        tokenizer: try model.tokenizer(),
                         prequantizedShards: try model.safetensorsURLs(for: .textEncoder),
-                        bits: model.bits,
-                        groupSize: model.groupSize
+                        bits: try model.bits(for: .textEncoder),
+                        groupSize: try model.groupSize(for: .textEncoder)
                     )
                 }
                 let dt = CFAbsoluteTimeGetCurrent() - t0
@@ -217,8 +217,8 @@ public final class Flux3Pipeline {
             case .converted(let model):
                 tr = try Flux3Transformer(
                     prequantizedShards: try model.safetensorsURLs(for: .transformer),
-                    bits: model.bits,
-                    groupSize: model.groupSize
+                    bits: try model.bits(for: .transformer),
+                    groupSize: try model.groupSize(for: .transformer)
                 )
             }
             let dt = CFAbsoluteTimeGetCurrent() - t0

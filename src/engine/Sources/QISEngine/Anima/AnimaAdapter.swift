@@ -232,7 +232,7 @@ public final class AnimaTextAdapter {
     /// Loads from a combined ComfyUI Anima DiT checkpoint (`model.diffusion_model.llm_adapter.*`),
     /// extracting only the 118 adapter tensors.
     public convenience init(checkpointSafetensors url: URL, config: AnimaAdapterConfig = .default) throws {
-        let allTensors = try loadArrays(url: url)
+        let allTensors = try loadSafetensors(url)
         var filtered: [String: MLXArray] = [:]
         for (key, value) in allTensors {
             if let mapped = Self.conditionerKey(key) {

@@ -1,21 +1,28 @@
-# QIS Converted Model Format (v2)
+# QIS Converter Output Format (v2)
 
-QIS converts official HuggingFace model snapshots on-device into prequantized MLX affine directories
-(8, 6, or 4 bits, group size 64) and deletes the downloaded originals afterwards. Nothing is
-published.
+The QIS converter turns official HuggingFace model snapshots into prequantized MLX affine components
+(8, 6, or 4 bits, group size 64). Two callers use it: `qis-bench convert` (the publishing CLI, every
+family, directory input) and the `convert` request of `qis-engine --serve` (on-device conversion of
+`h3image` and `anima` only, file-map input; see `PROTOCOL.md`).
+
+**The engine never reads this layout back.** The directory below and its `qis-model.json` are the
+converter's *output record*: the app (or QuantumPublish) turns the record into a store manifest (paths,
+bytes, sha256, bits, group size) and the store holds the files. A `generate` job names files by their
+logical path in `weights.models[].files` (`PROTOCOL.md`, "weights"); the engine does not open a
+directory and does not look at `qis-model.json`. The logical paths of a store model are the paths
+below, with one exception: a published Fibo 2.0 model has one `transformer/` component (the converter
+writes `transformer_dev/` and `transformer_turbo/`; publishing renames the one it ships).
 
 - **Format v2** (current): adds the Qwen3-VL vision tower (`model.visual.*`, 351 tensors) to
-  `qwen21`'s `text_encoder/` component so reference-image editing works offline. `qwen21` requires
-  `formatVersion >= 2` (v1 directories are treated as "needs update"); all other families
-  (`krea2`, `flux3`, `anima`, `ideogram4`, `h3image`) remain compatible with `formatVersion >= 1`.
+  `qwen21`'s `text_encoder/` component so reference-image editing works offline.
 
 ## Directory Layout
 
-One directory per model and precision, e.g. `<modelsDir>/krea-2-turbo/q8/`:
+One output directory per conversion (`out`):
 
 ```text
 <out>/
-├── qis-model.json                          # Authoritative manifest (version, metadata, SHA-256)
+├── qis-model.json                          # Output record (version, metadata, bytes, SHA-256)
 ├── text_encoder/
 │   ├── model-00001-of-NNNNN.safetensors    # Quantized shards (<= 5 GB each), or model.safetensors
 │   ├── model.safetensors.index.json        # Present when > 1 shard

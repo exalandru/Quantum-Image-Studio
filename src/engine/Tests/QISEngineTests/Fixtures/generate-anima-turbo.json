@@ -1,0 +1,38 @@
+{
+  "cmd": "generate",
+  "family": "anima",
+  "guidance": 1.0,
+  "height": 1024,
+  "id": "golden-anima",
+  "images": [
+    {
+      "out": "/tmp/qis-golden.png",
+      "seed": 42
+    }
+  ],
+  "prompt": "a red ceramic mug",
+  "steps": 8,
+  "variant": "turbo",
+  "weights": {
+    "models": [
+      {
+        "bits": 8,
+        "files": {
+          "t5_tokenizer/tokenizer.json": "$STORE/blobs/bdf56113a5984b217a3391a3959587c6dbd7813d1336f6970c6c12159d022967",
+          "t5_tokenizer/tokenizer_config.json": "$STORE/blobs/033c99f213a9870100c97a340ded6d8ea7caee139271134ce5fa790b1093381a",
+          "text_conditioner/diffusion_pytorch_model.safetensors": "$STORE/blobs/02afd3171afb8382f4b9ee41dec663e4e3b93da13a2cc3e639d9faaac756fc2e",
+          "text_encoder/model.safetensors": "$STORE/blobs/c8edafe2dbd0c4daed15b0644222497d224e906ebb3dc6d1f410228c00be2865",
+          "tokenizer/tokenizer.json": "$STORE/blobs/74b1526297006993adf1e8ed5b3f127939e2bf9d0ab2c20b51ac1c188384383e",
+          "tokenizer/tokenizer_config.json": "$STORE/blobs/32038cc9dc26c5a6c3b9df7ad56ae35654a6211e57c95f59de6cb5c9bd1dd83a",
+          "transformer_aesthetic/diffusion_pytorch_model.safetensors": "$STORE/blobs/8851591b5aee73bfd427217afeeedda643bf8c29de62c18620465b9bcb2e758f",
+          "transformer_turbo/diffusion_pytorch_model.safetensors": "$STORE/blobs/e0c972219f0c73a0918a0219726f84c8b227477076da1d7c7e864f6f57182150",
+          "vae/diffusion_pytorch_model.safetensors": "$STORE/blobs/86e9ee3b4fe6bbf73c0ed3704eccf609ccb87259c38eac389bc0b87296d2586c"
+        },
+        "groupSize": 64,
+        "modelId": "anima",
+        "variant": "q8"
+      }
+    ]
+  },
+  "width": 1024
+}

@@ -14,6 +14,12 @@ public final class H3ImageConditioner {
     public let encoder: Qwen3TextEncoder
     private let tokenizer: any Tokenizer
 
+    /// Store form: the tokenizer was built from the job's files (`TokenizerLoading`).
+    public init(tokenizer: any Tokenizer, encoder: Qwen3TextEncoder) {
+        self.tokenizer = tokenizer
+        self.encoder = encoder
+    }
+
     public init(tokenizerDirectory: URL, encoder: Qwen3TextEncoder) throws {
         self.tokenizer = try Self.loadTokenizer(from: tokenizerDirectory)
         self.encoder = encoder
@@ -29,7 +35,7 @@ public final class H3ImageConditioner {
     }
 
     public convenience init(
-        tokenizerDirectory: URL,
+        tokenizer: any Tokenizer,
         prequantizedShards: [URL],
         bits: Int,
         groupSize: Int = QuantizedWeightStore.defaultGroupSize,
@@ -41,7 +47,7 @@ public final class H3ImageConditioner {
             groupSize: groupSize,
             config: config
         )
-        try self.init(tokenizerDirectory: tokenizerDirectory, encoder: encoder)
+        self.init(tokenizer: tokenizer, encoder: encoder)
     }
 
     /// Loads only the offline tokenizer (useful for layout/tokenization tests without loading 48 GB of weights).

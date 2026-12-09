@@ -101,7 +101,7 @@ public func writeQwen21PNG(_ decoded: MLXArray, to url: URL) throws {
 public final class Qwen21Pipeline {
     private enum Source {
         case original(Qwen21ModelPaths, quantize8Bit: Bool)
-        case converted(QISConvertedModel)
+        case converted(QISStoreModel)
     }
 
     private let source: Source
@@ -125,7 +125,7 @@ public final class Qwen21Pipeline {
     }
 
     public init(
-        converted: QISConvertedModel,
+        converted: QISStoreModel,
         conditioner: Qwen21Conditioner? = nil,
         transformer: Qwen21Transformer? = nil,
         vae: QwenImage21VAE? = nil
@@ -221,10 +221,10 @@ public final class Qwen21Pipeline {
                     )
                 case .converted(let model):
                     loaded = try Qwen21Conditioner(
-                        tokenizerDirectory: model.tokenizerDirectory,
+                        tokenizer: try model.tokenizer(),
                         prequantizedShards: try model.safetensorsURLs(for: .textEncoder),
-                        bits: model.bits,
-                        groupSize: model.groupSize
+                        bits: try model.bits(for: .textEncoder),
+                        groupSize: try model.groupSize(for: .textEncoder)
                     )
                 }
                 let dt = CFAbsoluteTimeGetCurrent() - teLoadStart
@@ -292,8 +292,8 @@ public final class Qwen21Pipeline {
             case .converted(let model):
                 loaded = try Qwen21Transformer(
                     prequantizedShards: try model.safetensorsURLs(for: .transformer),
-                    bits: model.bits,
-                    groupSize: model.groupSize
+                    bits: try model.bits(for: .transformer),
+                    groupSize: try model.groupSize(for: .transformer)
                 )
             }
             let dt = CFAbsoluteTimeGetCurrent() - trLoadStart

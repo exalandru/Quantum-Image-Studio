@@ -6,6 +6,10 @@ import XCTest
 final class ConverterTests: XCTestCase {
     private var tempDir: URL!
 
+    override func invokeTest() {
+        TestSupport.runOnConfiguredDevice { super.invokeTest() }
+    }
+
     override func setUpWithError() throws {
         TestSupport.configureMetalLib()
         tempDir = FileManager.default.temporaryDirectory
@@ -342,7 +346,7 @@ final class ConverterTests: XCTestCase {
         let steps = 4
 
         // 1. Run converted q8 pipeline.
-        let model = try QISConvertedModel(directory: convertedDir, expectedFamily: .krea2)
+        let model = try ConvertedOutput(directory: convertedDir).model(.krea2)
         let convPipeline = Krea2Pipeline(converted: model)
         var convDecoded: MLXArray?
         try convPipeline.generate(prompt: prompt, width: 512, height: 512, steps: steps, seeds: [seed]) { _, _, decoded, _ in
@@ -412,7 +416,7 @@ final class ConverterTests: XCTestCase {
         let steps = 4
 
         // 1. Run converted q8 pipeline.
-        let model = try QISConvertedModel(directory: convertedDir, expectedFamily: .qwen21)
+        let model = try ConvertedOutput(directory: convertedDir).model(.qwen21)
         let convPipeline = Qwen21Pipeline(converted: model)
         var convDecoded: MLXArray?
         try convPipeline.generate(prompt: prompt, width: 512, height: 512, steps: steps, guidance: 1.0, seeds: [seed]) { _, _, decoded, _ in

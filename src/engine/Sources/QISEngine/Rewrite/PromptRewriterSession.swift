@@ -44,20 +44,102 @@ public final class PromptRewriterSession: @unchecked Sendable {
     public let container: ModelContainer
     public let loadSeconds: Double
     public let loadPeakMemoryGB: Double
+    private let view: ViewDirectory?
 
     private init(
         modelDirectory: URL,
         container: ModelContainer,
         loadSeconds: Double,
-        loadPeakMemoryGB: Double
+        loadPeakMemoryGB: Double,
+        view: ViewDirectory? = nil
     ) {
+        self.view = view
         self.modelDirectory = modelDirectory
         self.container = container
         self.loadSeconds = loadSeconds
         self.loadPeakMemoryGB = loadPeakMemoryGB
     }
 
-    /// Loads a local MLX-Swift-LM text-only model directory (e.g. `gemma-4-e4b-it-4bit`).
+    /// Removes the view directory of a store job (unload / engine exit). The model stays usable until released.
+    public func close() { view?.remove() }
+
+    /// The logical paths of the store model the rewriter needs (`gemma-4-e4b-it`: `model/…` config + weights, `tokenizer/…`).
+    public static let storeModelId = "gemma-4-e4b-it"
+
+    /// What the files of a store job must hold.
+    public static func validate(_ files: ModelFiles) throws {
+        for f in ["model/config.json", "tokenizer/tokenizer.json", "tokenizer/tokenizer_config.json"] { _ = try files.url(f) }
+        _ = try files.requiredURLs(under: "model/", suffix: ".safetensors")
+    }
+
+    /// What the view directory holds: `model/*` and `tokenizer/*` flattened into one folder, each name linked to the job's file.
+    public static func viewLinks(_ files: ModelFiles) throws -> [String: URL] {
+        var links: [String: URL] = [:]
+        for prefix in ["model/", "tokenizer/"] {
+            for (logical, url) in files.files(under: prefix) {
+                let name = String(logical.dropFirst(prefix.count))
+                guard links[name] == nil else {
+                    throw QISWeightsError("\(logical) collides with another file of the rewriter view (\(name))")
+                }
+                links[name] = url
+            }
+        }
+        return links
+    }
+
+    /// One `.scales` tensor and its `.weight` sibling, read from the safetensors headers only (no tensor is loaded).
+    public static func verifyQuantizationHeaders(_ files: [URL], bits: Int, groupSize: Int) throws {
+        guard bits > 0 else { return }
+        for f in files {
+            let tensors = try SafetensorsReader(url: f).tensors
+            // a projection of a transformer layer (the embedding table may be quantized differently)
+            let candidates = tensors.keys
+                .filter { $0.hasSuffix(".scales") && $0.contains(".layers.") && tensors[String($0.dropLast(7)) + ".weight"] != nil }
+                .sorted()
+            guard let sc = candidates.first else { continue }
+            let scales = tensors[sc]!, packed = tensors[String(sc.dropLast(7)) + ".weight"]!
+            guard let sl = scales.shape.last, let pl = packed.shape.last, (pl * 32) % bits == 0, sl * groupSize == pl * 32 / bits else {
+                throw QISWeightsError(
+                    "rewriter: the job says \(bits)-bit, group \(groupSize), but \(sc.dropLast(7)) has packed \(packed.shape) and scales \(scales.shape)"
+                )
+            }
+            return
+        }
+        throw QISWeightsError("rewriter: the job says \(bits)-bit, group \(groupSize), but the weights hold no quantized Linear")
+    }
+
+    /// Store form. mlx-swift-lm's `loadContainer(from:)` only takes a folder and reads config, tokenizer and every `*.safetensors` from
+    /// it, so the job's `model/*` and `tokenizer/*` files are linked, flattened, into one view directory (D9) that lives until `close()`.
+    /// The job's `bits` / `groupSize` are checked against the shard headers before anything loads.
+    public static func load(
+        files: ModelFiles,
+        bits: Int,
+        groupSize: Int,
+        viewName: String,
+        viewRoot: URL = ViewDirectory.defaultRoot
+    ) async throws -> PromptRewriterSession {
+        try validate(files)
+        let weights = try files.requiredURLs(under: "model/", suffix: ".safetensors")
+        try verifyQuantizationHeaders(weights, bits: bits, groupSize: groupSize)
+        let view = try ViewDirectory(key: viewName, links: try viewLinks(files), root: viewRoot)
+        do {
+            let t0 = CFAbsoluteTimeGetCurrent()
+            let container = try await LLMModelFactory.shared.loadContainer(from: view.url, using: #huggingFaceTokenizerLoader())
+            let elapsed = CFAbsoluteTimeGetCurrent() - t0
+            return PromptRewriterSession(
+                modelDirectory: view.url,
+                container: container,
+                loadSeconds: elapsed,
+                loadPeakMemoryGB: Double(Memory.peakMemory) / 1e9,
+                view: view
+            )
+        } catch {
+            view.remove()
+            throw error
+        }
+    }
+
+    /// Parity / CLI form: loads a local MLX-Swift-LM text-only model directory (e.g. `gemma-4-e4b-it-4bit`).
     public static func load(from modelDirectory: URL) async throws -> PromptRewriterSession {
         let t0 = CFAbsoluteTimeGetCurrent()
         let container = try await LLMModelFactory.shared.loadContainer(

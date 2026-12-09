@@ -27,24 +27,29 @@ public final class Fibo2Conditioner {
         self.encoder = encoder
     }
 
+    public init(tokenizer: any Tokenizer, encoder: Qwen3TextEncoder) {
+        self.tokenizer = tokenizer
+        self.encoder = encoder
+    }
+
     public convenience init(paths: Fibo2ModelPaths, config: Qwen3TextConfig = .fibo2) throws {
         let encoder = try Qwen3TextEncoder(directory: paths.textEncoderDir, config: config)
         try self.init(processorDirectory: paths.processorDir, encoder: encoder)
     }
 
     public convenience init(
-        converted: QISConvertedModel,
+        converted: QISStoreModel,
         config: Qwen3TextConfig = .fibo2
     ) throws {
         let shards = try converted.safetensorsURLs(for: .textEncoder)
-        let tokDir = converted.tokenizerDirectory
+        let tokenizer = try converted.tokenizer()
         let encoder = try Qwen3TextEncoder(
             prequantizedShards: shards,
-            bits: converted.manifest.bits,
-            groupSize: converted.manifest.groupSize,
+            bits: try converted.bits(for: .textEncoder),
+            groupSize: try converted.groupSize(for: .textEncoder),
             config: config
         )
-        try self.init(processorDirectory: tokDir, encoder: encoder)
+        self.init(tokenizer: tokenizer, encoder: encoder)
     }
 
     /// Tokenizes a formatted (or edit-wrapped) prompt, expanding `<|image_pad|>` slots when `imageGridTHW` is provided,

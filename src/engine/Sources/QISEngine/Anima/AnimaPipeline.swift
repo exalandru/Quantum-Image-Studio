@@ -20,7 +20,7 @@ public struct AnimaGenerationMetrics: Sendable {
 public final class AnimaPipeline {
     private enum Source {
         case original(AnimaModelPaths, quantizeBits: Int?)
-        case converted(QISConvertedModel)
+        case converted(QISStoreModel)
     }
 
     private let source: Source
@@ -45,7 +45,7 @@ public final class AnimaPipeline {
     }
 
     public init(
-        converted: QISConvertedModel,
+        converted: QISStoreModel,
         conditioner: AnimaConditioner? = nil,
         transformer: AnimaTransformer? = nil,
         loadedVariant: AnimaVariant? = nil,
@@ -166,8 +166,8 @@ public final class AnimaPipeline {
             case .converted(let model):
                 loaded = try AnimaTransformer(
                     prequantizedShards: try model.safetensorsURLs(for: variant.convertedComponent),
-                    bits: model.bits,
-                    groupSize: model.groupSize
+                    bits: try model.bits(for: variant.convertedComponent),
+                    groupSize: try model.groupSize(for: variant.convertedComponent)
                 )
             }
             let dt = CFAbsoluteTimeGetCurrent() - trStart

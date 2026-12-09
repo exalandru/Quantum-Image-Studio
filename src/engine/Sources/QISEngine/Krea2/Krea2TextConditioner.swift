@@ -25,6 +25,12 @@ public final class Krea2TextConditioner {
     public let encoder: Qwen3TextEncoder
     private let tokenizer: any Tokenizer
 
+    /// Store form: the tokenizer was built from the job's files (`TokenizerLoading`).
+    public init(tokenizer: any Tokenizer, encoder: Qwen3TextEncoder) {
+        self.tokenizer = tokenizer
+        self.encoder = encoder
+    }
+
     /// Loads the tokenizer strictly offline from a local snapshot `tokenizer/` directory.
     public init(tokenizerDirectory: URL, encoder: Qwen3TextEncoder) throws {
         let hub = HubApi(useOfflineMode: true)
@@ -50,7 +56,7 @@ public final class Krea2TextConditioner {
     }
 
     public convenience init(
-        tokenizerDirectory: URL,
+        tokenizer: any Tokenizer,
         prequantizedShards: [URL],
         bits: Int,
         groupSize: Int = QuantizedWeightStore.defaultGroupSize,
@@ -62,7 +68,7 @@ public final class Krea2TextConditioner {
             groupSize: groupSize,
             config: config
         )
-        try self.init(tokenizerDirectory: tokenizerDirectory, encoder: encoder)
+        self.init(tokenizer: tokenizer, encoder: encoder)
     }
 
     /// Applies `KREA2_TEMPLATE` and tokenizes a single prompt with `max_length=1024` truncation

@@ -27,6 +27,18 @@ public final class AnimaConditioner {
         self.adapter = adapter
     }
 
+    public init(
+        qwenTokenizer: any Tokenizer,
+        t5Tokenizer: any Tokenizer,
+        encoder: Qwen3TextEncoder,
+        adapter: AnimaTextAdapter
+    ) {
+        self.qwenTokenizer = qwenTokenizer
+        self.t5Tokenizer = t5Tokenizer
+        self.encoder = encoder
+        self.adapter = adapter
+    }
+
     /// Loads unquantized bf16 Qwen3-0.6B + `llm_adapter` from official Anima snapshots.
     public convenience init(
         paths: AnimaModelPaths,
@@ -44,23 +56,23 @@ public final class AnimaConditioner {
         )
     }
 
-    /// Loads prequantized Qwen3-0.6B + bf16 `llm_adapter` from a converted QIS Anima directory.
+    /// Loads prequantized Qwen3-0.6B + bf16 `llm_adapter` from the job's Anima files.
     public convenience init(
-        converted model: QISConvertedModel,
+        converted model: QISStoreModel,
         encoderConfig: Qwen3TextConfig = .anima,
         adapterConfig: AnimaAdapterConfig = .default
     ) throws {
         let encoder = try Qwen3TextEncoder(
             prequantizedShards: try model.safetensorsURLs(for: .textEncoder),
-            bits: model.bits,
-            groupSize: model.groupSize,
+            bits: try model.bits(for: .textEncoder),
+            groupSize: try model.groupSize(for: .textEncoder),
             config: encoderConfig
         )
         let adapterURL = try model.safetensorsURLs(for: .textConditioner)[0]
         let adapter = try AnimaTextAdapter(safetensors: adapterURL, config: adapterConfig)
-        try self.init(
-            qwenTokenizerDirectory: model.tokenizerDirectory,
-            t5TokenizerDirectory: model.t5TokenizerDirectory,
+        self.init(
+            qwenTokenizer: try model.tokenizer(.tokenizer),
+            t5Tokenizer: try model.tokenizer(.t5Tokenizer),
             encoder: encoder,
             adapter: adapter
         )

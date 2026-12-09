@@ -17,12 +17,13 @@ final class EngineRunner {
 
     private struct ResidentUpscaler {
         let model: UpscalerModel
-        let weightsDir: String
+        let weightsFile: URL
         let net: RRDBNet
     }
 
     private struct ResidentRewriter {
-        let weightsDir: String
+        /// Identity of the job's files and facts (the same job loads once).
+        let key: String
         let session: PromptRewriterSession
     }
 
@@ -48,14 +49,20 @@ final class EngineRunner {
     func unload() {
         resident = nil
         residentUpscaler = nil
-        residentRewriter = nil
+        dropRewriter()
         Memory.clearCache()
+    }
+
+    /// Releases the rewriter and removes its view directory (D9).
+    private func dropRewriter() {
+        residentRewriter?.session.close()
+        residentRewriter = nil
     }
 
     private func releaseRewriterIfNeeded(for family: EngineFamily) {
         guard residentRewriter != nil else { return }
         if family == .h3image || ProcessInfo.processInfo.physicalMemory < Self.coResidentRewriterMinRAMBytes {
-            residentRewriter = nil
+            dropRewriter()
             Memory.clearCache()
         }
     }
@@ -70,7 +77,7 @@ final class EngineRunner {
         Task.detached { [self] in
             do {
                 if shouldCancel() { throw QISCancelled() }
-                let session = try await self.acquireRewriter(id: req.id, weightsDir: req.weightsDir)
+                let session = try await self.acquireRewriter(id: req.id, model: req.model)
                 if shouldCancel() { throw QISCancelled() }
 
                 let result = try await session.rewrite(
@@ -105,6 +112,8 @@ final class EngineRunner {
             Memory.clearCache()
             if err is QISCancelled {
                 writer.emitCancelled(id: req.id, completed: nil)
+            } else if let weightsErr = err as? QISWeightsError {
+                writer.emitError(id: req.id, code: .weights, message: weightsErr.message)
             } else if let rwErr = err as? PromptRewriterError {
                 writer.emitError(id: req.id, code: .internal, message: rwErr.localizedDescription)
             } else if let promptErr = err as? RewritePromptsError {
@@ -119,16 +128,22 @@ final class EngineRunner {
         }
     }
 
-    private func acquireRewriter(id: String, weightsDir: String) async throws -> PromptRewriterSession {
-        if let existing = residentRewriter, existing.weightsDir == weightsDir {
+    private func acquireRewriter(id: String, model: JobModel) async throws -> PromptRewriterSession {
+        let key = "\(model.bits)/\(model.groupSize)/\(model.files.signature)"
+        if let existing = residentRewriter, existing.key == key {
             return existing.session
         }
-        residentRewriter = nil
+        dropRewriter()
         Memory.clearCache()
         writer.emitComponentLoading(id: id, component: "rewriter")
-        let session = try await PromptRewriterSession.load(from: URL(fileURLWithPath: weightsDir, isDirectory: true))
+        let session = try await PromptRewriterSession.load(
+            files: model.files,
+            bits: model.bits,
+            groupSize: model.groupSize,
+            viewName: "rewriter"
+        )
         writer.emitComponentLoaded(id: id, component: "rewriter", seconds: session.loadSeconds)
-        residentRewriter = ResidentRewriter(weightsDir: weightsDir, session: session)
+        residentRewriter = ResidentRewriter(key: key, session: session)
         return session
     }
 
@@ -143,7 +158,7 @@ final class EngineRunner {
         do {
             if shouldCancel() { throw QISCancelled() }
 
-            let net = try acquireUpscaler(model: req.model, weightsDir: req.weightsDir)
+            let net = try acquireUpscaler(model: req.model, weightsFile: req.weightsFile)
             if shouldCancel() { throw QISCancelled() }
 
             let metrics = try UpscalePipeline.upscalePNG(
@@ -189,6 +204,10 @@ final class EngineRunner {
             case .nonFiniteOutput, .imageWriteFailed:
                 writer.emitError(id: req.id, code: .internal, message: err.description)
             }
+        } catch let err as QISWeightsError {
+            try? FileManager.default.removeItem(at: partURL)
+            Memory.clearCache()
+            writer.emitError(id: req.id, code: .weights, message: err.message)
         } catch {
             try? FileManager.default.removeItem(at: partURL)
             Memory.clearCache()
@@ -197,19 +216,16 @@ final class EngineRunner {
         }
     }
 
-    private func acquireUpscaler(model: UpscalerModel, weightsDir: String) throws -> RRDBNet {
+    private func acquireUpscaler(model: UpscalerModel, weightsFile: URL) throws -> RRDBNet {
         if let existing = residentUpscaler,
            existing.model == model,
-           existing.weightsDir == weightsDir
+           existing.weightsFile == weightsFile
         {
             return existing.net
         }
         residentUpscaler = nil
-        let net = try RRDBNet.load(
-            spec: model.spec,
-            directoryOrFile: URL(fileURLWithPath: weightsDir, isDirectory: true)
-        )
-        residentUpscaler = ResidentUpscaler(model: model, weightsDir: weightsDir, net: net)
+        let net = try RRDBNet.load(spec: model.spec, fileURL: weightsFile)
+        residentUpscaler = ResidentUpscaler(model: model, weightsFile: weightsFile, net: net)
         return net
     }
 
@@ -223,9 +239,10 @@ final class EngineRunner {
         }
 
         let source = QISConvertSource(
-            root: URL(fileURLWithPath: req.weightsRoot, isDirectory: true),
-            textEncoder: req.textEncoderPath.map { URL(fileURLWithPath: $0, isDirectory: true) },
-            companion: req.companionPath.map { URL(fileURLWithPath: $0, isDirectory: true) }
+            files: req.files,
+            modelId: req.modelId,
+            sourceRepo: req.sourceRepo,
+            sourceRevision: req.sourceRevision
         )
         let outURL = URL(fileURLWithPath: req.outPath, isDirectory: true)
 
@@ -531,6 +548,12 @@ final class EngineRunner {
                 try? FileManager.default.removeItem(at: partURL)
             }
             writer.emitError(id: req.id, code: err.code, message: err.message, completed: completed)
+        } catch let err as QISWeightsError {
+            cleanupPreviewDir()
+            if let partURL = activePartURL {
+                try? FileManager.default.removeItem(at: partURL)
+            }
+            writer.emitError(id: req.id, code: .weights, message: err.message, completed: completed)
         } catch {
             cleanupPreviewDir()
             if let partURL = activePartURL {
@@ -551,8 +574,8 @@ final class EngineRunner {
         }
         let pipeline: Krea2Pipeline
         switch weights {
-        case .converted(let dir):
-            let model = try QISConvertedModel(directory: URL(fileURLWithPath: dir, isDirectory: true), expectedFamily: .krea2)
+        case .models(let jobWeights):
+            let model = try QISStoreModel(family: .krea2, weights: jobWeights)
             pipeline = Krea2Pipeline(converted: model)
         case .original(let root, _, _):
             let paths = Krea2ModelPaths(snapshotRoot: URL(fileURLWithPath: root, isDirectory: true))
@@ -572,8 +595,8 @@ final class EngineRunner {
         }
         let pipeline: Ideogram4Pipeline
         switch weights {
-        case .converted(let dir):
-            let model = try QISConvertedModel(directory: URL(fileURLWithPath: dir, isDirectory: true), expectedFamily: .ideogram4)
+        case .models(let jobWeights):
+            let model = try QISStoreModel(family: .ideogram4, weights: jobWeights)
             pipeline = Ideogram4Pipeline(converted: model)
         case .original(let root, _, _):
             let paths = Ideogram4ModelPaths(snapshotRoot: URL(fileURLWithPath: root, isDirectory: true))
@@ -593,8 +616,8 @@ final class EngineRunner {
         }
         let pipeline: H3ImagePipeline
         switch weights {
-        case .converted(let dir):
-            let model = try QISConvertedModel(directory: URL(fileURLWithPath: dir, isDirectory: true), expectedFamily: .h3image)
+        case .models(let jobWeights):
+            let model = try QISStoreModel(family: .h3image, weights: jobWeights)
             pipeline = H3ImagePipeline(converted: model)
         case .original(let root, let textEncoder, _):
             let teURL = textEncoder.map { URL(fileURLWithPath: $0, isDirectory: true) }
@@ -618,8 +641,8 @@ final class EngineRunner {
         }
         let pipeline: Qwen21Pipeline
         switch weights {
-        case .converted(let dir):
-            let model = try QISConvertedModel(directory: URL(fileURLWithPath: dir, isDirectory: true), expectedFamily: .qwen21)
+        case .models(let jobWeights):
+            let model = try QISStoreModel(family: .qwen21, weights: jobWeights)
             pipeline = Qwen21Pipeline(converted: model)
         case .original(let root, _, _):
             let paths = Qwen21ModelPaths(snapshotRoot: URL(fileURLWithPath: root, isDirectory: true))
@@ -639,8 +662,8 @@ final class EngineRunner {
         }
         let pipeline: Flux3Pipeline
         switch weights {
-        case .converted(let dir):
-            let model = try QISConvertedModel(directory: URL(fileURLWithPath: dir, isDirectory: true), expectedFamily: .flux3)
+        case .models(let jobWeights):
+            let model = try QISStoreModel(family: .flux3, weights: jobWeights)
             pipeline = Flux3Pipeline(converted: model)
         case .original(let root, _, _):
             let paths = Flux3ModelPaths(snapshotRoot: URL(fileURLWithPath: root, isDirectory: true))
@@ -660,8 +683,8 @@ final class EngineRunner {
         }
         let pipeline: AnimaPipeline
         switch weights {
-        case .converted(let dir):
-            let model = try QISConvertedModel(directory: URL(fileURLWithPath: dir, isDirectory: true), expectedFamily: .anima)
+        case .models(let jobWeights):
+            let model = try QISStoreModel(family: .anima, weights: jobWeights)
             pipeline = AnimaPipeline(converted: model)
         case .original(let root, _, let companion):
             let compURL = companion.map { URL(fileURLWithPath: $0, isDirectory: true) }
@@ -682,8 +705,8 @@ final class EngineRunner {
         }
         let pipeline: Fibo2Pipeline
         switch weights {
-        case .converted(let dir):
-            let model = try QISConvertedModel(directory: URL(fileURLWithPath: dir, isDirectory: true), expectedFamily: .fibo2)
+        case .models(let jobWeights):
+            let model = try QISStoreModel(family: .fibo2, weights: jobWeights)
             pipeline = Fibo2Pipeline(converted: model)
         case .original(let root, _, let companion):
             let compURL = companion.map { URL(fileURLWithPath: $0, isDirectory: true) }
@@ -704,8 +727,8 @@ final class EngineRunner {
         }
         let pipeline: MossPipeline
         switch weights {
-        case .converted(let dir):
-            let model = try QISConvertedModel(directory: URL(fileURLWithPath: dir, isDirectory: true), expectedFamily: .moss)
+        case .models(let jobWeights):
+            let model = try QISStoreModel(family: .moss, weights: jobWeights)
             pipeline = MossPipeline(converted: model)
         case .original(let root, _, _):
             let paths = MossModelPaths(root: URL(fileURLWithPath: root, isDirectory: true))

@@ -1,0 +1,21 @@
+{
+  "bits": 8,
+  "cmd": "convert",
+  "family": "anima",
+  "id": "golden-conv-anima",
+  "modelId": "anima",
+  "out": "$STORE/tmp/anima-out",
+  "weights": {
+    "files": {
+      "split_files/diffusion_models/anima-aesthetic-v1.1.safetensors": "$STORE/blobs/a5d10e56dfbee35ddaf88bdf0e80394704eb7f668ccc9f420bc09a58f54b1154",
+      "split_files/diffusion_models/anima-turbo-v1.0.safetensors": "$STORE/blobs/d1307eb7d45aeb6dd6088aef32d0b1d14f38a0ae60c41a3fa710c85b26086773",
+      "split_files/text_encoders/qwen_3_06b_base.safetensors": "$STORE/blobs/11c902b24baaf405ae5927cfd8900ee8b3323b06e5fd1a9f7d344e82b287c508",
+      "t5_tokenizer/tokenizer.json": "$STORE/blobs/bdf56113a5984b217a3391a3959587c6dbd7813d1336f6970c6c12159d022967",
+      "t5_tokenizer/tokenizer_config.json": "$STORE/blobs/033c99f213a9870100c97a340ded6d8ea7caee139271134ce5fa790b1093381a",
+      "tokenizer/tokenizer.json": "$STORE/blobs/b87c178459f0ae819d647691287f9c812817e2156df5a74f7a547a23021570f1",
+      "tokenizer/tokenizer_config.json": "$STORE/blobs/47a6faaf45c44a835738a0ee380db277b2a4db36d56b190b20a369c3f5ad72b0",
+      "vae/config.json": "$STORE/blobs/101abd63dac65ebdccadd0501ee16e4c89212fa1980747c06f7749c8ebbd946b",
+      "vae/diffusion_pytorch_model.safetensors": "$STORE/blobs/86e9ee3b4fe6bbf73c0ed3704eccf609ccb87259c38eac389bc0b87296d2586c"
+    }
+  }
+}

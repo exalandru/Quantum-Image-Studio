@@ -114,7 +114,7 @@ public func writeKrea2PNG(_ decoded: MLXArray, to url: URL) throws {
 public final class Krea2Pipeline {
     private enum Source {
         case original(Krea2ModelPaths)
-        case converted(QISConvertedModel)
+        case converted(QISStoreModel)
     }
 
     private let source: Source
@@ -135,7 +135,7 @@ public final class Krea2Pipeline {
     }
 
     public init(
-        converted: QISConvertedModel,
+        converted: QISStoreModel,
         conditioner: Krea2TextConditioner? = nil,
         transformer: Krea2Transformer? = nil,
         vae: QwenImageVAE? = nil
@@ -204,10 +204,10 @@ public final class Krea2Pipeline {
                     )
                 case .converted(let model):
                     loaded = try Krea2TextConditioner(
-                        tokenizerDirectory: model.tokenizerDirectory,
+                        tokenizer: try model.tokenizer(),
                         prequantizedShards: try model.safetensorsURLs(for: .textEncoder),
-                        bits: model.bits,
-                        groupSize: model.groupSize
+                        bits: try model.bits(for: .textEncoder),
+                        groupSize: try model.groupSize(for: .textEncoder)
                     )
                 }
                 let dt = CFAbsoluteTimeGetCurrent() - teLoadStart
@@ -240,8 +240,8 @@ public final class Krea2Pipeline {
             case .converted(let model):
                 loaded = try Krea2Transformer(
                     prequantizedShards: try model.safetensorsURLs(for: .transformer),
-                    bits: model.bits,
-                    groupSize: model.groupSize
+                    bits: try model.bits(for: .transformer),
+                    groupSize: try model.groupSize(for: .transformer)
                 )
             }
             let dt = CFAbsoluteTimeGetCurrent() - trLoadStart

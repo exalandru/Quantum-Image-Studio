@@ -1,0 +1,21 @@
+{
+  "cmd": "upscale",
+  "id": "golden-up",
+  "input": "/tmp/in.png",
+  "model": "photo",
+  "out": "/tmp/up.png",
+  "scale": 4,
+  "weights": {
+    "models": [
+      {
+        "bits": 0,
+        "files": {
+          "model/model.safetensors": "$STORE/blobs/1b51f43b431fb1732bb64db4e830795ccb5171e9de39b452d09d37c5a5e74422"
+        },
+        "groupSize": 0,
+        "modelId": "realesrgan-x4plus",
+        "variant": "native"
+      }
+    ]
+  }
+}

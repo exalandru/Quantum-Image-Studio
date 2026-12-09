@@ -4,6 +4,10 @@ import XCTest
 @testable import QISEngine
 
 final class WeightStoreTests: XCTestCase {
+    override func invokeTest() {
+        TestSupport.runOnConfiguredDevice { super.invokeTest() }
+    }
+
     func testFinishPassesWhenAllKeysConsumed() throws {
         let store = WeightStore(tensors: [
             "a.weight": MLXArray.zeros([2, 3]),

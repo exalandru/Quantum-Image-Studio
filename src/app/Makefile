@@ -31,12 +31,19 @@ app: engine
 	  else \
 	    echo "ERROR: mlx metallib not found under $$ENGBIN" >&2; exit 1; \
 	  fi
+	@# Every SwiftPM resource bundle the engine links (swift-transformers_Hub, swift-crypto_Crypto, ...): the generated Bundle.module
+	@# accessors look for them in the app's Resources, and trap at first use when one is missing.
+	ENGBIN=$$(cd $(ENGINEDIR) && swift build -c release --show-bin-path); \
+	  for b in "$$ENGBIN"/*.bundle; do cp -R "$$b" "$(APP)/Contents/Resources/"; done; \
+	  ls "$(APP)/Contents/Resources" | grep -q 'swift-transformers_Hub.bundle' || { echo "ERROR: engine resource bundles not copied" >&2; exit 1; }
 	cp Info.plist "$(APP)/Contents/Info.plist"
 	cp "$(ROOT)/assets/icons/icon.icns" "$(APP)/Contents/Resources/AppIcon.icns"
 	cp Sources/QISCore/Resources/footprints.json "$(APP)/Contents/Resources/footprints.json"
 	rm -rf "$(APP)/Contents/Resources/rewrite"
 	cp -R "$(ENGINEDIR)/Resources/rewrite" "$(APP)/Contents/Resources/rewrite"
 	codesign --force --deep -s - "$(APP)"
+	@# The packaged engine must find its own resources (no weights, no GPU); a failure here fails the build.
+	"$(APP)/Contents/MacOS/qis-engine" --self-check
 	@echo "built $(APP)"
 
 install:

@@ -139,9 +139,10 @@ public final class QuantizedWeightStore {
     ) throws -> QuantizedWeightStore {
         var dense: [String: MLXArray] = [:]
         var quant: [String: QuantizedWeight] = [:]
+        var checkedFacts = false
 
         for shardURL in shardURLs {
-            let shardTensors = try loadArrays(url: shardURL)
+            let shardTensors = try loadSafetensors(shardURL)
 
             // Identify quantized prefixes in this shard (triplets are never split across shards).
             var quantPrefixes = Set<String>()
@@ -160,6 +161,12 @@ public final class QuantizedWeightStore {
                     throw WeightError.missing(wKey)
                 }
                 let qBiases = shardTensors[bKey]
+                if !checkedFacts {
+                    // The job's bits / groupSize are facts about these tensors; one quantized Linear is enough to check them
+                    // (every Linear of a model is quantized with the same facts).
+                    try Self.verifyQuantization(prefix: prefix, packed: wq, scales: scales, bits: bits, groupSize: groupSize)
+                    checkedFacts = true
+                }
                 eval(wq, scales)
                 if let qBiases { eval(qBiases) }
                 let origShape = [wq.dim(0), scales.dim(1) * groupSize]
@@ -200,12 +207,35 @@ public final class QuantizedWeightStore {
             Memory.clearCache()
         }
 
+        if !checkedFacts {
+            throw QISWeightsError("the job says \(bits)-bit, group \(groupSize), but the weights hold no quantized Linear")
+        }
+
         return QuantizedWeightStore(
             dense: dense,
             quant: quant,
             groupSize: groupSize,
             bits: bits
         )
+    }
+
+    /// Refuses `bits` / `groupSize` that do not describe one quantized Linear: `packed` is `[out, in * bits / 32]`,
+    /// `scales` is `[out, in / groupSize]`.
+    public static func verifyQuantization(
+        prefix: String,
+        packed: MLXArray,
+        scales: MLXArray,
+        bits: Int,
+        groupSize: Int
+    ) throws {
+        guard bits > 0, groupSize > 0, packed.ndim == 2, scales.ndim == 2,
+              (packed.dim(-1) * 32) % bits == 0,
+              scales.dim(-1) * groupSize == packed.dim(-1) * 32 / bits
+        else {
+            throw QISWeightsError(
+                "the job says \(bits)-bit, group \(groupSize), but \(prefix) has packed \(packed.shape) and scales \(scales.shape)"
+            )
+        }
     }
 
     /// Loads one or more safetensors shards sequentially, quantizing any weight selected by
@@ -227,7 +257,7 @@ public final class QuantizedWeightStore {
         var quant: [String: QuantizedWeight] = [:]
 
         for shardURL in shardURLs {
-            let shardTensors = try loadArrays(url: shardURL)
+            let shardTensors = try loadSafetensors(shardURL)
             for (key, tensor) in shardTensors {
                 if let isKeyNeeded, !isKeyNeeded(key) {
                     continue

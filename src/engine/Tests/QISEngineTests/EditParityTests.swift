@@ -52,62 +52,6 @@ final class EditParityTests: XCTestCase {
         return selected
     }
 
-    // MARK: - Format version policy (CPU-only)
-
-    func testFormatVersionPolicy() throws {
-        let tmp = FileManager.default.temporaryDirectory
-            .appendingPathComponent("qis-fmt-ver-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tmp) }
-
-        // Qwen 2.1 v1 must be rejected (missing vision tower)
-        let qwenV1 = QISModelManifest(
-            formatVersion: 1,
-            family: .qwen21,
-            modelId: "Qwen/Qwen-Image-2.1",
-            sourceRepo: "Qwen/Qwen-Image-2.1",
-            sourceRevision: "rev",
-            bits: 8,
-            components: [:]
-        )
-        let qwenV1Dir = tmp.appendingPathComponent("qwen-v1", isDirectory: true)
-        try FileManager.default.createDirectory(at: qwenV1Dir, withIntermediateDirectories: true)
-        try qwenV1.write(to: qwenV1Dir)
-        XCTAssertThrowsError(try QISModelManifest.load(from: qwenV1Dir))
-
-        // Qwen 2.1 v2 is accepted
-        let qwenV2 = QISModelManifest(
-            formatVersion: 2,
-            family: .qwen21,
-            modelId: "Qwen/Qwen-Image-2.1",
-            sourceRepo: "Qwen/Qwen-Image-2.1",
-            sourceRevision: "rev",
-            bits: 8,
-            components: [:]
-        )
-        let qwenV2Dir = tmp.appendingPathComponent("qwen-v2", isDirectory: true)
-        try FileManager.default.createDirectory(at: qwenV2Dir, withIntermediateDirectories: true)
-        try qwenV2.write(to: qwenV2Dir)
-        XCTAssertEqual(try QISModelManifest.load(from: qwenV2Dir).formatVersion, 2)
-
-        // Other families remain valid at v1
-        for fam: QISModelFamily in [.krea2, .flux3, .anima, .ideogram4, .h3image] {
-            let m = QISModelManifest(
-                formatVersion: 1,
-                family: fam,
-                modelId: fam.rawValue,
-                sourceRepo: fam.rawValue,
-                sourceRevision: "rev",
-                bits: 8,
-                components: [:]
-            )
-            let d = tmp.appendingPathComponent("\(fam.rawValue)-v1", isDirectory: true)
-            try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
-            try m.write(to: d)
-            XCTAssertEqual(try QISModelManifest.load(from: d).formatVersion, 1)
-        }
-    }
-
     // MARK: - Qwen-Image 2.1 Edit Parity
 
     private func loadQwen21Conditioner() throws -> Qwen21Conditioner {

@@ -363,19 +363,21 @@ final class Fibo2ParityTests: XCTestCase {
         )
         print(String(format: "[convert] fibo2 q4: %.2f GB in %.2fs", Double(result.bytes) / 1e9, result.seconds))
 
-        let converted = try QISConvertedModel(directory: outDir, expectedFamily: .fibo2)
-        XCTAssertNotNil(converted.manifest.components[QISComponentName.textEncoder.rawValue])
-        XCTAssertNotNil(converted.manifest.components[QISComponentName.vae.rawValue])
-        XCTAssertNotNil(converted.manifest.components[QISComponentName.tokenizer.rawValue])
-        XCTAssertNotNil(converted.manifest.components[QISComponentName.transformerDev.rawValue])
-        XCTAssertNotNil(converted.manifest.components[QISComponentName.transformerTurbo.rawValue])
+        let output = try ConvertedOutput(directory: outDir)
+        let convertedDev = try output.model(.fibo2, fibo2Variant: .dev)
+        let convertedTurbo = try output.model(.fibo2, fibo2Variant: .turbo)
+        XCTAssertNotNil(output.record.components[QISComponentName.textEncoder.rawValue])
+        XCTAssertNotNil(output.record.components[QISComponentName.vae.rawValue])
+        XCTAssertNotNil(output.record.components[QISComponentName.tokenizer.rawValue])
+        XCTAssertNotNil(output.record.components[QISComponentName.transformerDev.rawValue])
+        XCTAssertNotNil(output.record.components[QISComponentName.transformerTurbo.rawValue])
 
         // Compare converted prequantized transformer against direct at-load 4-bit quantization (both variants)
         do {
             let golden = try loadGoldenTensors(Self.goldensDir.appendingPathComponent("transformer_dev_512_s0.safetensors"))
             let direct = try Fibo2Transformer(directory: Self.paths.devTransformerDir, quantizeBits: 4)
             let preq = try Fibo2Transformer(
-                prequantizedShards: try converted.safetensorsURLs(for: .transformerDev),
+                prequantizedShards: try convertedDev.safetensorsURLs(for: .transformer),
                 bits: 4
             )
             let a = direct(latents: golden["latents"]!, sigma: golden["sigma"]!, encoderHiddenStates: golden["encoder_hidden_states"]!.asType(.bfloat16))
@@ -391,7 +393,7 @@ final class Fibo2ParityTests: XCTestCase {
             let golden = try loadGoldenTensors(Self.goldensDir.appendingPathComponent("transformer_turbo_edit_512_s0.safetensors"))
             let direct = try Fibo2Transformer(directory: Self.paths.turboTransformerDir!, quantizeBits: 4)
             let preq = try Fibo2Transformer(
-                prequantizedShards: try converted.safetensorsURLs(for: .transformerTurbo),
+                prequantizedShards: try convertedTurbo.safetensorsURLs(for: .transformer),
                 bits: 4
             )
             let ctx = [golden["context_latent_0"]!.asType(.bfloat16)]

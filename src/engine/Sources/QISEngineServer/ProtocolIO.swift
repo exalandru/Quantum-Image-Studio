@@ -29,9 +29,9 @@ struct ImageTarget {
     let outPath: String
 }
 
-/// Weights specification for `generate`: production converted directory or original snapshot (parity tests).
+/// Weights specification for `generate`: the store job (`weights.models[]`, production) or an original snapshot (parity tests).
 enum WeightsSpec: Equatable {
-    case converted(String)
+    case models(JobWeights)
     case original(root: String, textEncoder: String?, companion: String?)
 }
 
@@ -58,14 +58,16 @@ struct GenerateRequest {
 }
 
 /// Validated `convert` request parameters.
+///
+/// On-device conversion (ADR 0006) reads the upstream files as a file map (logical path = path in the upstream repo) and writes
+/// the converted components plus the converter's `qis-model.json` record into `out`.
 struct ConvertRequest {
     let id: String
     let family: EngineFamily
-    let variant: AnimaVariant?
-    let fibo2Variant: Fibo2Variant?
-    let weightsRoot: String
-    let textEncoderPath: String?
-    let companionPath: String?
+    let files: ModelFiles
+    let modelId: String?
+    let sourceRepo: String?
+    let sourceRevision: String?
     let bits: Int
     let outPath: String
 }
@@ -74,7 +76,8 @@ struct ConvertRequest {
 struct UpscaleRequest {
     let id: String
     let model: UpscalerModel
-    let weightsDir: String
+    /// The file the job gave for `model/model.safetensors`.
+    let weightsFile: URL
     let inputPath: String
     let scale: Int
     let outPath: String
@@ -83,7 +86,8 @@ struct UpscaleRequest {
 /// Validated `rewrite` request parameters.
 struct RewriteRequest {
     let id: String
-    let weightsDir: String
+    /// The single store model of the job (`gemma-4-e4b-it`).
+    let model: JobModel
     let target: RewriteTarget
     let prompt: String
 }
@@ -406,18 +410,12 @@ enum RequestValidator {
             throw RequestValidationError(id: id, code: .invalid, message: "missing required object field 'weights'")
         }
         let weightsSpec: WeightsSpec
-        if let rawConverted = weights["converted"] {
-            if weights["root"] != nil || weights["textEncoder"] != nil || weights["companion"] != nil {
-                throw RequestValidationError(
-                    id: id,
-                    code: .invalid,
-                    message: "weights cannot specify both 'converted' and 'root'/'textEncoder'/'companion'"
-                )
+        if weights["models"] != nil || weights["converted"] != nil {
+            do {
+                weightsSpec = .models(try JobWeights.parse(weights))
+            } catch let error as JobWeightsError {
+                throw RequestValidationError(id: id, code: .invalid, message: error.message)
             }
-            guard let convertedPath = rawConverted as? String, !convertedPath.isEmpty, convertedPath.hasPrefix("/") else {
-                throw RequestValidationError(id: id, code: .invalid, message: "weights.converted must be an absolute path string")
-            }
-            weightsSpec = .converted(convertedPath)
         } else if let root = weights["root"] as? String, !root.isEmpty {
             guard root.hasPrefix("/") else {
                 throw RequestValidationError(id: id, code: .invalid, message: "weights.root must be an absolute path")
@@ -441,7 +439,7 @@ enum RequestValidator {
             throw RequestValidationError(
                 id: id,
                 code: .invalid,
-                message: "weights requires either 'converted' or 'root' absolute path"
+                message: "weights requires 'models': [{modelId, variant, bits, groupSize, files}] (or 'root' for the parity form)"
             )
         }
 
@@ -852,8 +850,8 @@ enum RequestValidator {
 
         // Validate weights directory and required files before loading anything.
         switch weightsSpec {
-        case .converted(let convertedDir):
-            try validateConvertedWeights(id: id, family: family, directory: convertedDir)
+        case .models(let jobWeights):
+            try validateModelWeights(id: id, family: family, weights: jobWeights, animaVariant: variant)
         case .original(let root, let textEncoderPath, let companionPath):
             try validateWeights(id: id, family: family, root: root, textEncoderPath: textEncoderPath, companionPath: companionPath)
         }
@@ -900,67 +898,59 @@ enum RequestValidator {
             )
         }
 
-        var variant: AnimaVariant? = nil
-        var fibo2Variant: Fibo2Variant? = nil
-        if family == .anima {
-            guard let rawVariant = obj["variant"] as? String,
-                  let parsedVariant = AnimaVariant(rawValue: rawVariant)
-            else {
-                throw RequestValidationError(
-                    id: id,
-                    code: .invalid,
-                    message: "convert for 'anima' requires 'variant' ('aesthetic' or 'turbo')"
-                )
-            }
-            variant = parsedVariant
-        } else if family == .fibo2 {
-            guard let rawVariant = obj["variant"] as? String,
-                  let parsedVariant = Fibo2Variant(rawValue: rawVariant)
-            else {
-                throw RequestValidationError(
-                    id: id,
-                    code: .invalid,
-                    message: "convert for 'fibo2' requires 'variant' ('dev' or 'turbo')"
-                )
-            }
-            fibo2Variant = parsedVariant
-        } else if obj["variant"] != nil {
+        guard let qisFamily = QISModelFamily(rawValue: family.rawValue) else {
+            throw RequestValidationError(id: id, code: .invalid, message: "unknown family '\(family.rawValue)'")
+        }
+        guard QISModelConverter.fileMapRequirements(for: qisFamily) != nil else {
             throw RequestValidationError(
                 id: id,
                 code: .invalid,
-                message: "'variant' is only supported for families 'anima' and 'fibo2'"
+                message: "convert only supports the on-device families 'h3image' and 'anima'; '\(family.rawValue)' is published ready-made"
+            )
+        }
+        if obj["variant"] != nil {
+            throw RequestValidationError(
+                id: id,
+                code: .invalid,
+                message: "convert takes no 'variant' (anima converts both transformers in one run, h3image has one)"
             )
         }
 
         guard let weights = obj["weights"] as? [String: Any],
-              let root = weights["root"] as? String,
-              !root.isEmpty
+              let rawFiles = weights["files"] as? [String: Any], !rawFiles.isEmpty
         else {
-            throw RequestValidationError(id: id, code: .invalid, message: "convert requires 'weights.root'")
+            throw RequestValidationError(id: id, code: .invalid, message: "convert requires 'weights.files': {upstreamPath: absolutePath}")
         }
-        guard root.hasPrefix("/") else {
-            throw RequestValidationError(id: id, code: .invalid, message: "weights.root must be an absolute path")
+        guard weights.count == 1 else {
+            throw RequestValidationError(
+                id: id,
+                code: .invalid,
+                message: "convert takes only 'weights.files' (the directory forms 'root'/'textEncoder'/'companion' are gone)"
+            )
         }
-
-        var textEncoderPath: String?
-        if let rawTE = weights["textEncoder"] {
-            guard let te = rawTE as? String, !te.isEmpty, te.hasPrefix("/") else {
-                throw RequestValidationError(id: id, code: .invalid, message: "weights.textEncoder must be an absolute path string")
+        var fileMap: [String: URL] = [:]
+        for (k, v) in rawFiles {
+            guard !k.isEmpty, !k.hasPrefix("/"), !k.split(separator: "/").contains(where: { $0 == ".." || $0 == "." }) else {
+                throw RequestValidationError(id: id, code: .invalid, message: "weights.files key \(k) is not an upstream path")
             }
-            textEncoderPath = te
-        }
-
-        var companionPath: String?
-        if let rawComp = weights["companion"] {
-            guard let comp = rawComp as? String, !comp.isEmpty, comp.hasPrefix("/") else {
-                throw RequestValidationError(id: id, code: .invalid, message: "weights.companion must be an absolute path string")
+            guard let path = v as? String, path.hasPrefix("/") else {
+                throw RequestValidationError(id: id, code: .invalid, message: "weights.files[\(k)] must be an absolute path")
             }
-            companionPath = comp
+            fileMap[k] = URL(fileURLWithPath: path)
         }
+        let files = ModelFiles(fileMap)
 
-        guard let qisFamily = QISModelFamily(rawValue: family.rawValue) else {
-            throw RequestValidationError(id: id, code: .invalid, message: "unknown family '\(family.rawValue)'")
+        func optionalString(_ key: String) throws -> String? {
+            guard let raw = obj[key] else { return nil }
+            guard let str = raw as? String, !str.isEmpty else {
+                throw RequestValidationError(id: id, code: .invalid, message: "convert '\(key)' must be a non-empty string")
+            }
+            return str
         }
+        let modelId = try optionalString("modelId")
+        let sourceRepo = try optionalString("sourceRepo")
+        let sourceRevision = try optionalString("sourceRevision")
+
         let allowedBits = QISQuantizationPredicate.supportedBits(for: qisFamily)
         guard let bits = parseStrictInt(obj["bits"]),
               allowedBits.contains(bits)
@@ -977,16 +967,19 @@ enum RequestValidator {
             throw RequestValidationError(id: id, code: .invalid, message: "convert 'out' must be an absolute directory path")
         }
 
-        try validateWeights(id: id, family: family, root: root, textEncoderPath: textEncoderPath, companionPath: companionPath)
+        do {
+            try QISModelConverter.validateFileMap(family: qisFamily, files: files)
+        } catch {
+            throw RequestValidationError(id: id, code: .weights, message: "\(error)")
+        }
 
         return ConvertRequest(
             id: id,
             family: family,
-            variant: variant,
-            fibo2Variant: fibo2Variant,
-            weightsRoot: root,
-            textEncoderPath: textEncoderPath,
-            companionPath: companionPath,
+            files: files,
+            modelId: modelId,
+            sourceRepo: sourceRepo,
+            sourceRevision: sourceRevision,
             bits: bits,
             outPath: outPath
         )
@@ -1012,8 +1005,9 @@ enum RequestValidator {
             )
         }
 
-        guard let weightsDir = obj["weights"] as? String, !weightsDir.isEmpty, weightsDir.hasPrefix("/") else {
-            throw RequestValidationError(id: id, code: .invalid, message: "upscale 'weights' must be an absolute directory path")
+        let jobWeights = try parseStoreWeights(id: id, obj["weights"], what: "upscale")
+        guard jobWeights.models.count == 1 else {
+            throw RequestValidationError(id: id, code: .invalid, message: "upscale takes exactly one weights.models entry")
         }
 
         guard let inputPath = obj["input"] as? String, !inputPath.isEmpty, inputPath.hasPrefix("/") else {
@@ -1032,12 +1026,11 @@ enum RequestValidator {
             throw RequestValidationError(id: id, code: .invalid, message: "upscale 'out' must be an absolute '.png' path")
         }
 
-        guard isDirectory(weightsDir) else {
-            throw RequestValidationError(id: id, code: .weights, message: "upscaler weights directory not found: \(weightsDir)")
-        }
-        let weightsFile = model.spec.weightsFileURL(in: URL(fileURLWithPath: weightsDir, isDirectory: true))
-        guard fileExists(weightsFile.path) else {
-            throw RequestValidationError(id: id, code: .weights, message: "missing upscaler weights file: \(weightsFile.path)")
+        let weightsFile: URL
+        do {
+            weightsFile = try jobWeights.models[0].files.url(UpscalerSpec.storeLogicalPath)
+        } catch {
+            throw RequestValidationError(id: id, code: .weights, message: "\(error)")
         }
         guard fileExists(inputPath) else {
             throw RequestValidationError(id: id, code: .invalid, message: "upscale input file not found: \(inputPath)")
@@ -1046,7 +1039,7 @@ enum RequestValidator {
         return UpscaleRequest(
             id: id,
             model: model,
-            weightsDir: weightsDir,
+            weightsFile: weightsFile,
             inputPath: inputPath,
             scale: scale,
             outPath: outPath
@@ -1062,8 +1055,9 @@ enum RequestValidator {
             )
         }
 
-        guard let weightsDir = obj["weights"] as? String, !weightsDir.isEmpty, weightsDir.hasPrefix("/") else {
-            throw RequestValidationError(id: id, code: .invalid, message: "rewrite 'weights' must be an absolute directory path")
+        let jobWeights = try parseStoreWeights(id: id, obj["weights"], what: "rewrite")
+        guard jobWeights.models.count == 1 else {
+            throw RequestValidationError(id: id, code: .invalid, message: "rewrite takes exactly one weights.models entry")
         }
 
         guard let targetRaw = obj["target"] as? String else {
@@ -1083,47 +1077,48 @@ enum RequestValidator {
             throw RequestValidationError(id: id, code: .invalid, message: "rewrite requires a non-empty string field 'prompt'")
         }
 
-        guard isDirectory(weightsDir) else {
-            throw RequestValidationError(id: id, code: .weights, message: "rewriter weights directory not found: \(weightsDir)")
-        }
-        let configPath = (weightsDir as NSString).appendingPathComponent("config.json")
-        guard fileExists(configPath) else {
-            throw RequestValidationError(id: id, code: .weights, message: "missing rewriter config.json in: \(weightsDir)")
-        }
-        let tokenizerPath = (weightsDir as NSString).appendingPathComponent("tokenizer.json")
-        guard fileExists(tokenizerPath) else {
-            throw RequestValidationError(id: id, code: .weights, message: "missing rewriter tokenizer.json in: \(weightsDir)")
-        }
-        let entries = (try? FileManager.default.contentsOfDirectory(atPath: weightsDir)) ?? []
-        guard entries.contains(where: { $0.hasSuffix(".safetensors") }) else {
-            throw RequestValidationError(id: id, code: .weights, message: "missing rewriter .safetensors weights in: \(weightsDir)")
+        do {
+            try PromptRewriterSession.validate(jobWeights.models[0].files)
+        } catch {
+            throw RequestValidationError(id: id, code: .weights, message: "\(error)")
         }
 
         return RewriteRequest(
             id: id,
-            weightsDir: weightsDir,
+            model: jobWeights.models[0],
             target: target,
             prompt: prompt
         )
     }
 
-    private static func validateConvertedWeights(
+    /// `weights` of a request that takes the store shape only (`upscale`, `rewrite`): `{models: [...]}`.
+    private static func parseStoreWeights(id: String, _ raw: Any?, what: String) throws -> JobWeights {
+        guard let weights = raw as? [String: Any] else {
+            throw RequestValidationError(
+                id: id,
+                code: .invalid,
+                message: "\(what) 'weights' must be an object {models: [{modelId, variant, bits, groupSize, files}]}"
+            )
+        }
+        do {
+            return try JobWeights.parse(weights)
+        } catch let error as JobWeightsError {
+            throw RequestValidationError(id: id, code: .invalid, message: error.message)
+        }
+    }
+
+    /// The job's models merged into one lookup (D10) and checked for what the family loads, before any weight is read.
+    private static func validateModelWeights(
         id: String,
         family: EngineFamily,
-        directory: String
+        weights: JobWeights,
+        animaVariant: AnimaVariant?
     ) throws {
-        guard isDirectory(directory) else {
-            throw RequestValidationError(id: id, code: .weights, message: "converted weights directory not found: \(directory)")
-        }
         guard let qisFamily = QISModelFamily(rawValue: family.rawValue) else {
             throw RequestValidationError(id: id, code: .invalid, message: "unknown family '\(family.rawValue)'")
         }
         do {
-            let model = try QISConvertedModel(
-                directory: URL(fileURLWithPath: directory, isDirectory: true),
-                expectedFamily: qisFamily
-            )
-            try model.validateFilesExist()
+            try QISStoreModel(family: qisFamily, weights: weights).validate(animaVariant: animaVariant)
         } catch {
             throw RequestValidationError(id: id, code: .weights, message: "\(error)")
         }

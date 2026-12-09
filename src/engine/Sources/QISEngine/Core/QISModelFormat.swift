@@ -15,7 +15,7 @@ public enum QISModelFamily: String, Codable, CaseIterable, Sendable {
     public static let allNames: [String] = allCases.map(\.rawValue)
 }
 
-/// Logical component names in a converted QIS model directory (`qis-model.json`).
+/// Logical component names: the first path segment of a store file (`transformer/...`) and the converter's output directories.
 public enum QISComponentName: String, Codable, CaseIterable, Sendable {
     case textEncoder = "text_encoder"
     case textConditioner = "text_conditioner"
@@ -201,7 +201,10 @@ public enum QISQuantizationPredicate {
     }
 }
 
-// MARK: - Manifest Schema (`qis-model.json`)
+// MARK: - Converter output record (`qis-model.json`)
+//
+// The converter writes this record next to the components it produced (paths, bytes, sha256, bits, group size). The engine never
+// reads it back: the app turns it into a store manifest, and a job names files by logical path (`ModelFiles`).
 
 public struct QISManifestFile: Codable, Sendable, Equatable {
     public let path: String
@@ -241,16 +244,6 @@ public struct QISModelManifest: Codable, Sendable, Equatable {
     public static let currentFormatVersion = 2
     public static let filename = "qis-model.json"
 
-    /// Minimum converted format version required by each family.
-    /// Qwen-Image 2.1 requires v2 (includes the Qwen3-VL vision tower for reference-image editing).
-    /// Other families remain compatible with v1 converted directories.
-    public static func minimumFormatVersion(for family: QISModelFamily) -> Int {
-        switch family {
-        case .qwen21, .fibo2: return 2
-        case .krea2, .ideogram4, .h3image, .flux3, .anima, .moss: return 1
-        }
-    }
-
     public let formatVersion: Int
     public let family: String
     public let modelId: String
@@ -287,123 +280,11 @@ public struct QISModelManifest: Codable, Sendable, Equatable {
         components.values.reduce(0) { $0 + $1.totalBytes }
     }
 
-    public static func load(from directory: URL) throws -> QISModelManifest {
-        let url = directory.appendingPathComponent(Self.filename)
-        let data = try Data(contentsOf: url)
-        let manifest = try JSONDecoder().decode(QISModelManifest.self, from: data)
-        let minVersion: Int
-        if let fam = QISModelFamily(rawValue: manifest.family) {
-            minVersion = Self.minimumFormatVersion(for: fam)
-        } else {
-            minVersion = Self.currentFormatVersion
-        }
-        guard manifest.formatVersion >= minVersion && manifest.formatVersion <= Self.currentFormatVersion else {
-            throw QISModelFormatError.unsupportedFormatVersion(manifest.formatVersion)
-        }
-        guard QISQuantizationPredicate.supportedBits.contains(manifest.bits) else {
-            throw QISModelFormatError.invalidBits(manifest.bits)
-        }
-        if let fam = QISModelFamily(rawValue: manifest.family),
-           !QISQuantizationPredicate.supportedBits(for: fam).contains(manifest.bits)
-        {
-            throw QISModelFormatError.invalidBits(manifest.bits)
-        }
-        return manifest
-    }
-
     public func write(to directory: URL) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         let data = try encoder.encode(self)
         let url = directory.appendingPathComponent(Self.filename)
         try data.write(to: url, options: .atomic)
-    }
-}
-
-public enum QISModelFormatError: Error, CustomStringConvertible {
-    case missingManifest(URL)
-    case unsupportedFormatVersion(Int)
-    case invalidBits(Int)
-    case familyMismatch(expected: QISModelFamily, got: String)
-    case missingComponent(String, URL)
-    case missingFile(URL)
-
-    public var description: String {
-        switch self {
-        case .missingManifest(let url):
-            return "missing \(QISModelManifest.filename) in converted model directory: \(url.path)"
-        case .unsupportedFormatVersion(let v):
-            return "unsupported qis-model.json formatVersion \(v) (expected \(QISModelManifest.currentFormatVersion))"
-        case .invalidBits(let b):
-            return "unsupported quantization bits \(b) (expected 8, 6, or 4)"
-        case .familyMismatch(let expected, let got):
-            return "converted model family mismatch: expected '\(expected.rawValue)', got '\(got)'"
-        case .missingComponent(let name, let dir):
-            return "converted model in \(dir.path) is missing component '\(name)'"
-        case .missingFile(let url):
-            return "converted model file missing on disk: \(url.path)"
-        }
-    }
-}
-
-/// Validated converted-model directory handle exposing component shard URLs, VAE URL, and tokenizer dir.
-public struct QISConvertedModel: Sendable {
-    public let directory: URL
-    public let manifest: QISModelManifest
-
-    public init(directory: URL, expectedFamily: QISModelFamily? = nil) throws {
-        let manifestURL = directory.appendingPathComponent(QISModelManifest.filename)
-        guard FileManager.default.fileExists(atPath: manifestURL.path) else {
-            throw QISModelFormatError.missingManifest(directory)
-        }
-        let manifest = try QISModelManifest.load(from: directory)
-        if let expectedFamily, manifest.family != expectedFamily.rawValue {
-            throw QISModelFormatError.familyMismatch(expected: expectedFamily, got: manifest.family)
-        }
-        self.directory = directory
-        self.manifest = manifest
-    }
-
-    public var bits: Int { manifest.bits }
-    public var groupSize: Int { manifest.groupSize }
-
-    public var tokenizerDirectory: URL {
-        directory.appendingPathComponent("tokenizer", isDirectory: true)
-    }
-
-    public var t5TokenizerDirectory: URL {
-        directory.appendingPathComponent("t5_tokenizer", isDirectory: true)
-    }
-
-    /// Returns all `.safetensors` shard URLs listed for a component in `qis-model.json`,
-    /// verifying each file exists on disk.
-    public func safetensorsURLs(for component: QISComponentName) throws -> [URL] {
-        guard let comp = manifest.components[component.rawValue] else {
-            throw QISModelFormatError.missingComponent(component.rawValue, directory)
-        }
-        let urls = comp.files
-            .filter { $0.path.hasSuffix(".safetensors") }
-            .map { directory.appendingPathComponent($0.path) }
-        guard !urls.isEmpty else {
-            throw QISModelFormatError.missingComponent(component.rawValue, directory)
-        }
-        for url in urls {
-            guard FileManager.default.fileExists(atPath: url.path) else {
-                throw QISModelFormatError.missingFile(url)
-            }
-        }
-        return urls
-    }
-
-    /// Validates that every file listed in `qis-model.json` exists on disk.
-    public func validateFilesExist() throws {
-        for (_, comp) in manifest.components {
-            for file in comp.files {
-                let url = directory.appendingPathComponent(file.path)
-                guard FileManager.default.fileExists(atPath: url.path) else {
-                    throw QISModelFormatError.missingFile(url)
-                }
-            }
-        }
     }
 }
