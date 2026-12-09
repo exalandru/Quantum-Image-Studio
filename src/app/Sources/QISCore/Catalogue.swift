@@ -18,7 +18,8 @@ public enum ModelFamily: String, Codable, Equatable, Sendable, CaseIterable {
 public enum ModelStatus: String, Codable, Equatable, Sendable {
     /// Runnable by the native engine today.
     case available
-    /// Planned for a future phase (history preserved, not runnable yet).
+    /// Not runnable yet, shown as "coming soon" (history preserved). FLUX.3 klein waits for its publication in the store;
+    /// H3-Image and Anima need the on-device conversion flow in the Models sheet.
     case planned
     /// Retired from QDS (history preserved, never runnable).
     case retired
@@ -138,70 +139,15 @@ public enum ReferenceImageBehavior: Equatable, Sendable {
     case unsupported
 }
 
-/// A licence-gated Hugging Face repository: downloading needs an access token whose account accepted the licence on the model page.
-public struct Gate: Codable, Equatable, Sendable {
-    public var repoID: String
-    /// The pinned revision of the repository (the probe resolves a file of exactly this revision).
-    public var revision: String
-    /// A WEIGHT file of the repository that the install really downloads. Never the README: it answers 200 before the licence is accepted.
-    public var probeFile: String
-    public var modelPage: URL
-
-    public init(repoID: String, revision: String, probeFile: String) {
-        self.repoID = repoID
-        self.revision = revision
-        self.probeFile = probeFile
-        self.modelPage = URL(string: "https://huggingface.co/\(repoID)")!
-    }
-}
-
 public struct ModelEntry: Codable, Equatable, Sendable, Identifiable {
     public var id: String
     public var label: String
     public var subtitle: String
     public var family: ModelFamily
     public var status: ModelStatus
-    public var hfRepoID: String?
-    public var snapshotRevision: String?
-    /// Required file paths relative to the HF snapshot directory (exact files read by `QISModelConverter`).
-    public var requiredFiles: [String]
-    /// Separate HF repository for external text encoder (H3-Image: `MiniMaxAI/MiniMax-H3`).
-    public var externalTextEncoderRepoID: String?
-    /// Revision for the external text-encoder repository.
-    public var externalTextEncoderRevision: String?
-    /// Subdirectory prefix within the external text-encoder repository (e.g. `"FL2VA/text_encoder"`).
-    public var externalTextEncoderPathPrefix: String?
-    /// Fixed file paths relative to the external text-encoder directory (H3-Image: `config.json` and the
-    /// shard index). Weight shards are NOT listed: they are derived from the index (see `externalTextEncoderKeptLayers`).
-    public var externalTextEncoderFiles: [String]
-    /// When set, only the language-model layers `0..<N` (plus the embeddings) are used by the engine, so only
-    /// the shards of the downloaded index that hold those keys are fetched. `nil`: every shard of the index.
-    public var externalTextEncoderKeptLayers: Int?
-    /// Separate HF repository for shared companion files (Anima: `circlestone-labs/Anima-Base-v1.0-Diffusers`).
-    public var companionRepoID: String?
-    /// Revision for the companion repository.
-    public var companionRevision: String?
-    /// Required file paths relative to the companion snapshot directory (Anima: VAE + tokenizers).
-    public var companionFiles: [String]
-    /// Allowed quantization precisions (descending, e.g. `[8, 6, 4]`, or `[8, 6]` for Anima).
-    public var allowedPrecisions: [Int]
-    /// Approximate total download size of the official source weights in bytes.
-    public var downloadSizeBytes: Int64
-    public var licenceName: String
-    public var licenceURL: String?
-    /// Licence-gated repositories, probed in order before anything downloads. Empty: nothing to accept.
-    public var gates: [Gate]
     public var capabilities: ModelCapabilities
     /// QDS model keys that map onto this entry.
     public var qdsModelIDs: [String]
-
-    public var requiresExternalTextEncoder: Bool {
-        !externalTextEncoderFiles.isEmpty
-    }
-
-    public var requiresCompanion: Bool {
-        !companionFiles.isEmpty
-    }
 
     public init(
         id: String,
@@ -209,22 +155,6 @@ public struct ModelEntry: Codable, Equatable, Sendable, Identifiable {
         subtitle: String = "",
         family: ModelFamily,
         status: ModelStatus,
-        hfRepoID: String?,
-        snapshotRevision: String?,
-        requiredFiles: [String],
-        externalTextEncoderRepoID: String? = nil,
-        externalTextEncoderRevision: String? = nil,
-        externalTextEncoderPathPrefix: String? = nil,
-        externalTextEncoderFiles: [String] = [],
-        externalTextEncoderKeptLayers: Int? = nil,
-        companionRepoID: String? = nil,
-        companionRevision: String? = nil,
-        companionFiles: [String] = [],
-        allowedPrecisions: [Int] = [8, 6, 4],
-        downloadSizeBytes: Int64 = 0,
-        licenceName: String = "",
-        licenceURL: String? = nil,
-        gates: [Gate] = [],
         capabilities: ModelCapabilities,
         qdsModelIDs: [String]
     ) {
@@ -233,33 +163,8 @@ public struct ModelEntry: Codable, Equatable, Sendable, Identifiable {
         self.subtitle = subtitle
         self.family = family
         self.status = status
-        self.hfRepoID = hfRepoID
-        self.snapshotRevision = snapshotRevision
-        self.requiredFiles = requiredFiles
-        self.externalTextEncoderRepoID = externalTextEncoderRepoID
-        self.externalTextEncoderRevision = externalTextEncoderRevision
-        self.externalTextEncoderPathPrefix = externalTextEncoderPathPrefix
-        self.externalTextEncoderFiles = externalTextEncoderFiles
-        self.externalTextEncoderKeptLayers = externalTextEncoderKeptLayers
-        self.companionRepoID = companionRepoID
-        self.companionRevision = companionRevision
-        self.companionFiles = companionFiles
-        self.allowedPrecisions = allowedPrecisions
-        self.downloadSizeBytes = downloadSizeBytes
-        self.licenceName = licenceName
-        self.licenceURL = licenceURL
-        self.gates = gates
         self.capabilities = capabilities
         self.qdsModelIDs = qdsModelIDs
-    }
-}
-
-/// Converted model directory path sent to `qis-engine` for generation.
-public struct ResolvedWeightPaths: Codable, Equatable, Sendable {
-    public var converted: URL
-
-    public init(converted: URL) {
-        self.converted = converted
     }
 }
 
@@ -332,20 +237,12 @@ public struct EngineGenerateImageTarget: Codable, Equatable, Sendable {
     }
 }
 
-public struct EngineGenerateWeights: Codable, Equatable, Sendable {
-    public var converted: String
-
-    public init(converted: String) {
-        self.converted = converted
-    }
-}
-
-/// Wire payload for `PROTOCOL.md` `generate` request (production: converted models only).
+/// Wire payload for `PROTOCOL.md` `generate` request (production: store models, `weights.models[]`).
 public struct EngineGenerateRequest: Codable, Equatable, Sendable {
     public var cmd: String
     public var id: String
     public var family: String
-    public var weights: EngineGenerateWeights
+    public var weights: EngineWeights
     public var prompt: String
     public var negativePrompt: String?
     public var guidance: Double?
@@ -526,26 +423,6 @@ public enum Catalogue {
         let start = max(1, Int(Double(steps) * clamped))
         return max(0, steps - start)
     }
-    private static let h3TransformerShards: [String] = (1...12).map {
-        String(format: "transformer_diffusers/diffusion_pytorch_model-%05d-of-00012.safetensors", $0)
-    }
-
-    private static let qwen21TransformerShards: [String] = (1...2).map {
-        String(format: "transformer/diffusion_pytorch_model-%05d-of-00002.safetensors", $0)
-    }
-
-    private static let qwen21TextEncoderShards: [String] = (1...4).map {
-        String(format: "text_encoder/model-%05d-of-00004.safetensors", $0)
-    }
-
-    private static let flux3TransformerShards: [String] = (1...2).map {
-        String(format: "transformer/diffusion_pytorch_model-%05d-of-00002.safetensors", $0)
-    }
-
-    private static let flux3TextEncoderShards: [String] = (1...2).map {
-        String(format: "text_encoder/model-%05d-of-00002.safetensors", $0)
-    }
-
     /// Single source of truth for all known models (available, planned, retired).
     public static let models: [ModelEntry] = [
         // ── Available (runnable by qis-engine today) ─────────────────────
@@ -555,26 +432,6 @@ public enum Catalogue {
             subtitle: "Krea · fast distilled text to image · 12.9B image model + 4B text encoder",
             family: .krea2,
             status: .available,
-            hfRepoID: "krea/Krea-2-Turbo",
-            snapshotRevision: "98e0fe118d17c9e3547fbb2e25acdbae2cadf7c7",
-            requiredFiles: [
-                "turbo.safetensors",
-                "transformer/config.json",
-                "text_encoder/config.json",
-                "text_encoder/model.safetensors",
-                "vae/config.json",
-                "vae/diffusion_pytorch_model.safetensors",
-                "tokenizer/tokenizer.json",
-                "tokenizer/tokenizer_config.json",
-                "tokenizer/chat_template.jinja",
-            ],
-            allowedPrecisions: [8, 6, 4],
-            downloadSizeBytes: 35_678_071_180,
-            licenceName: "Krea",
-            licenceURL: "https://huggingface.co/krea/Krea-2-Turbo",
-            gates: [
-                Gate(repoID: "krea/Krea-2-Turbo", revision: "98e0fe118d17c9e3547fbb2e25acdbae2cadf7c7", probeFile: "turbo.safetensors"),
-            ],
             capabilities: ModelCapabilities(
                 supportsNegativePrompt: false,
                 supportsImageToImage: true,
@@ -599,30 +456,6 @@ public enum Catalogue {
             subtitle: "Qwen · text to image · 7B image model + 8B text encoder",
             family: .qwen21,
             status: .available,
-            hfRepoID: "Qwen/Qwen-Image-2.1",
-            snapshotRevision: "d26bb61231c349cf6b7896fa83353113880e1ba3",
-            requiredFiles: [
-                "transformer/config.json",
-                "transformer/diffusion_pytorch_model.safetensors.index.json",
-            ] + qwen21TransformerShards + [
-                "text_encoder/config.json",
-                "text_encoder/model.safetensors.index.json",
-            ] + qwen21TextEncoderShards + [
-                "vae/config.json",
-                "vae/diffusion_pytorch_model.safetensors",
-                "processor/tokenizer.json",
-                "processor/tokenizer_config.json",
-                "processor/vocab.json",
-                "processor/merges.txt",
-                "processor/added_tokens.json",
-                "processor/special_tokens_map.json",
-                "processor/chat_template.jinja",
-                "processor/preprocessor_config.json",
-            ],
-            allowedPrecisions: [8, 6, 4],
-            downloadSizeBytes: 33_131_599_631,
-            licenceName: "Qwen Research",
-            licenceURL: "https://huggingface.co/Qwen/Qwen-Image-2.1",
             capabilities: ModelCapabilities(
                 supportsNegativePrompt: true,
                 supportsGuidance: true,
@@ -648,33 +481,7 @@ public enum Catalogue {
             label: "FLUX 3 Image Klein",
             subtitle: "Black Forest Labs · distilled text to image · 6B image model + 4B text encoder",
             family: .flux3,
-            status: .available,
-            hfRepoID: "black-forest-labs/flux-3-image-klein",
-            snapshotRevision: "3b767ff9b5261d71645e2ec49d87d298d955238d",
-            requiredFiles: [
-                "transformer/config.json",
-                "transformer/diffusion_pytorch_model.safetensors.index.json",
-            ] + flux3TransformerShards + [
-                "text_encoder/config.json",
-                "text_encoder/model.safetensors.index.json",
-            ] + flux3TextEncoderShards + [
-                "text_encoder/tokenizer.json",
-                "text_encoder/tokenizer_config.json",
-                "text_encoder/vocab.json",
-                "text_encoder/merges.txt",
-                "text_encoder/chat_template.json",
-                "text_encoder/preprocessor_config.json",
-                "vae/config.json",
-                "vae/diffusion_pytorch_model.safetensors",
-            ],
-            allowedPrecisions: [8, 6, 4],
-            downloadSizeBytes: 20_320_941_745,
-            licenceName: "FLUX Kommunity",
-            licenceURL: "https://huggingface.co/black-forest-labs/flux-3-image-klein",
-            gates: [
-                Gate(repoID: "black-forest-labs/flux-3-image-klein", revision: "3b767ff9b5261d71645e2ec49d87d298d955238d",
-                     probeFile: flux3TransformerShards[0]),
-            ],
+            status: .planned,
             capabilities: ModelCapabilities(
                 supportsNegativePrompt: false,
                 supportsGuidance: false,
@@ -698,29 +505,6 @@ public enum Catalogue {
             subtitle: "Ideogram · typography & layout · dual 9B image model + 8B text encoder",
             family: .ideogram4,
             status: .available,
-            hfRepoID: "ideogram-ai/ideogram-4-fp8",
-            snapshotRevision: "ee79a7237b519f1402ceacf952f30c8a31ec5073",
-            requiredFiles: [
-                "transformer/config.json",
-                "transformer/diffusion_pytorch_model.safetensors",
-                "unconditional_transformer/config.json",
-                "unconditional_transformer/diffusion_pytorch_model.safetensors",
-                "text_encoder/config.json",
-                "text_encoder/model.safetensors",
-                "vae/config.json",
-                "vae/diffusion_pytorch_model.safetensors",
-                "tokenizer/tokenizer.json",
-                "tokenizer/tokenizer_config.json",
-                "tokenizer/chat_template.jinja",
-            ],
-            allowedPrecisions: [8, 6, 4],
-            downloadSizeBytes: 27_538_281_517,
-            licenceName: "Ideogram",
-            licenceURL: "https://huggingface.co/ideogram-ai/ideogram-4-fp8",
-            gates: [
-                Gate(repoID: "ideogram-ai/ideogram-4-fp8", revision: "ee79a7237b519f1402ceacf952f30c8a31ec5073",
-                     probeFile: "transformer/diffusion_pytorch_model.safetensors"),
-            ],
             capabilities: ModelCapabilities(
                 supportsNegativePrompt: false,
                 defaultSteps: 20,
@@ -741,36 +525,7 @@ public enum Catalogue {
             label: "H3-Image",
             subtitle: "MiniMax · text to image up to 16 MP · 33B image model + 32B text encoder",
             family: .h3image,
-            status: .available,
-            hfRepoID: "MiniMaxAI/MiniMax-H3-Image",
-            snapshotRevision: "8ced60068623def5b74b4d10558117cb61d6482d",
-            requiredFiles: [
-                "transformer_diffusers/config.json",
-                "transformer_diffusers/diffusion_pytorch_model.safetensors.index.json",
-            ] + h3TransformerShards + [
-                "vae_diffusers/config.json",
-                "vae_diffusers/diffusion_pytorch_model.safetensors",
-                "tokenizer/tokenizer.json",
-                "tokenizer/tokenizer_config.json",
-                "tokenizer/vocab.json",
-                "tokenizer/merges.txt",
-            ],
-            externalTextEncoderRepoID: "MiniMaxAI/MiniMax-H3",
-            // Pinned: `main` of MiniMaxAI/MiniMax-H3 on 2026-11-28.
-            externalTextEncoderRevision: "12253298adb81e36757eabebb81d2ba1c0cc70cc",
-            externalTextEncoderPathPrefix: "FL2VA/text_encoder",
-            // Shards are derived from the downloaded index: the engine keeps language-model layers 0..<51
-            // (`Qwen3TextConfig.h3Image`: no final norm, no lm_head, no vision tower), i.e. shards 1-11 of 14.
-            externalTextEncoderFiles: [
-                "config.json",
-                "model.safetensors.index.json",
-            ],
-            externalTextEncoderKeptLayers: 51,
-            allowedPrecisions: [8, 6, 4],
-            // Transformer + VAE + tokenizer + text-encoder config/index + the 11 used shards (not 12-14).
-            downloadSizeBytes: 122_334_826_509,
-            licenceName: "MiniMax Community",
-            licenceURL: "https://huggingface.co/MiniMaxAI/MiniMax-H3-Image",
+            status: .planned,
             capabilities: ModelCapabilities(
                 supportsNegativePrompt: false,
                 stepsMin: 6,
@@ -794,29 +549,7 @@ public enum Catalogue {
             label: "Anima",
             subtitle: "Circlestone Labs · Aesthetic & Turbo 2B Cosmos DiT · max 1536 px",
             family: .anima,
-            status: .available,
-            hfRepoID: "circlestone-labs/Anima",
-            snapshotRevision: "6e0b2da2112573380abfb6a1435a60a994b254f2",
-            requiredFiles: [
-                "split_files/diffusion_models/anima-aesthetic-v1.1.safetensors",
-                "split_files/diffusion_models/anima-turbo-v1.0.safetensors",
-                "split_files/text_encoders/qwen_3_06b_base.safetensors",
-            ],
-            companionRepoID: "circlestone-labs/Anima-Base-v1.0-Diffusers",
-            companionRevision: "073c3a9db359c31ad0e8aa268d15775473c2176c",
-            companionFiles: [
-                "vae/config.json",
-                "vae/diffusion_pytorch_model.safetensors",
-                "tokenizer/tokenizer.json",
-                "tokenizer/tokenizer_config.json",
-                "tokenizer/chat_template.jinja",
-                "t5_tokenizer/tokenizer.json",
-                "t5_tokenizer/tokenizer_config.json",
-            ],
-            allowedPrecisions: [8, 6],
-            downloadSizeBytes: 9_824_256_407,
-            licenceName: "Anima",
-            licenceURL: "https://huggingface.co/circlestone-labs/Anima",
+            status: .planned,
             capabilities: ModelCapabilities(
                 supportsNegativePrompt: true,
                 supportsGuidance: true,
@@ -844,40 +577,6 @@ public enum Catalogue {
             label: "Fibo 2.0",
             family: .fibo2,
             status: .available,
-            hfRepoID: "briaai/Fibo-2.0-dev",
-            snapshotRevision: "b01e5a34a0a9540c65f585c2c281535deabac16d",
-            requiredFiles: [
-                "transformer/config.json",
-                "transformer/diffusion_pytorch_model.safetensors.index.json",
-                "transformer/diffusion_pytorch_model-00001-of-00002.safetensors",
-                "transformer/diffusion_pytorch_model-00002-of-00002.safetensors",
-                "text_encoder/config.json",
-                "text_encoder/model.safetensors",
-                "vae/config.json",
-                "vae/diffusion_pytorch_model.safetensors",
-                "processor/tokenizer.json",
-                "processor/tokenizer_config.json",
-                "processor/processor_config.json",
-                "processor/chat_template.jinja",
-            ],
-            companionRepoID: "briaai/Fibo-2.0-edit-turbo",
-            companionRevision: "f14db8d1c94a314a5cb803d2fafb9db5664e1ddc",
-            companionFiles: [
-                "transformer/config.json",
-                "transformer/diffusion_pytorch_model.safetensors.index.json",
-                "transformer/diffusion_pytorch_model-00001-of-00002.safetensors",
-                "transformer/diffusion_pytorch_model-00002-of-00002.safetensors",
-            ],
-            allowedPrecisions: [8, 6, 4],
-            downloadSizeBytes: 41_500_000_000,
-            licenceName: "CC BY-NC 4.0",
-            licenceURL: "https://creativecommons.org/licenses/by-nc/4.0/deed.en",
-            gates: [
-                Gate(repoID: "briaai/Fibo-2.0-dev", revision: "b01e5a34a0a9540c65f585c2c281535deabac16d",
-                     probeFile: "transformer/diffusion_pytorch_model-00001-of-00002.safetensors"),
-                Gate(repoID: "briaai/Fibo-2.0-edit-turbo", revision: "f14db8d1c94a314a5cb803d2fafb9db5664e1ddc",
-                     probeFile: "transformer/diffusion_pytorch_model-00001-of-00002.safetensors"),
-            ],
             capabilities: ModelCapabilities(
                 supportsNegativePrompt: true,
                 supportsGuidance: true,
@@ -906,30 +605,6 @@ public enum Catalogue {
             label: "MOSS-Image",
             family: .moss,
             status: .available,
-            hfRepoID: "OpenMOSS-Team/MOSS-Image-SFT",
-            snapshotRevision: "f972bd4b4b9e3852133cc5da954d87bc32cd8fb9",
-            requiredFiles: [
-                "transformer/config.json",
-                "transformer/diffusion_pytorch_model.safetensors.index.json",
-                "transformer/diffusion_pytorch_model-00001-of-00003.safetensors",
-                "transformer/diffusion_pytorch_model-00002-of-00003.safetensors",
-                "transformer/diffusion_pytorch_model-00003-of-00003.safetensors",
-                "text_encoder/config.json",
-                "text_encoder/model.safetensors.index.json",
-                "text_encoder/model-00001-of-00004.safetensors",
-                "text_encoder/model-00002-of-00004.safetensors",
-                "text_encoder/model-00003-of-00004.safetensors",
-                "text_encoder/model-00004-of-00004.safetensors",
-                "vae/config.json",
-                "vae/diffusion_pytorch_model.safetensors",
-                "tokenizer/tokenizer.json",
-                "tokenizer/tokenizer_config.json",
-                "tokenizer/chat_template.jinja",
-            ],
-            allowedPrecisions: [8, 6, 4],
-            downloadSizeBytes: 27_220_000_000,
-            licenceName: "Apache-2.0",
-            licenceURL: "https://www.apache.org/licenses/LICENSE-2.0",
             capabilities: ModelCapabilities(
                 supportsNegativePrompt: true,
                 supportsGuidance: true,
@@ -958,9 +633,6 @@ public enum Catalogue {
             label: "Qwen-Image 2512",
             family: .qwen,
             status: .retired,
-            hfRepoID: "Qwen/Qwen-Image-2512",
-            snapshotRevision: nil,
-            requiredFiles: [],
             capabilities: ModelCapabilities(
                 supportsNegativePrompt: true,
                 defaultSteps: 50,
@@ -979,9 +651,6 @@ public enum Catalogue {
             label: "SD 3.5 Large",
             family: .sd35,
             status: .retired,
-            hfRepoID: "stabilityai/stable-diffusion-3.5-large",
-            snapshotRevision: nil,
-            requiredFiles: [],
             capabilities: ModelCapabilities(
                 supportsNegativePrompt: true,
                 defaultSteps: 28,
@@ -1000,9 +669,6 @@ public enum Catalogue {
             label: "SD 3.5 Large Turbo",
             family: .sd35,
             status: .retired,
-            hfRepoID: "stabilityai/stable-diffusion-3.5-large-turbo",
-            snapshotRevision: nil,
-            requiredFiles: [],
             capabilities: ModelCapabilities(
                 supportsNegativePrompt: false,
                 defaultSteps: 4,
@@ -1038,9 +704,6 @@ public enum Catalogue {
                 subtitle: upscaler.detailSubtitle,
                 family: .realesrgan,
                 status: .available,
-                hfRepoID: upscaler.hfRepoID,
-                snapshotRevision: upscaler.snapshotRevision,
-                requiredFiles: [upscaler.filename],
                 capabilities: ModelCapabilities(
                     supportsNegativePrompt: false,
                     defaultSteps: 0,
@@ -1060,9 +723,6 @@ public enum Catalogue {
             label: modelID,
             family: .unknown,
             status: .retired,
-            hfRepoID: nil,
-            snapshotRevision: nil,
-            requiredFiles: [],
             capabilities: ModelCapabilities(
                 supportsNegativePrompt: false,
                 defaultSteps: 1,
@@ -1079,11 +739,11 @@ public enum Catalogue {
     }
 
     /// Pure function that validates parameters and builds a PROTOCOL.md `generate` request
-    /// targeting a converted model directory (`weights.converted`).
+    /// carrying the job's store models (`weights.models[]`).
     public static func buildGenerateRequest(
         model: ModelEntry,
         parameters: GenerationParameters,
-        weights: ResolvedWeightPaths,
+        weights: EngineWeights,
         images: [EngineGenerateImageTarget]
     ) throws -> EngineGenerateRequest {
         guard model.status == .available else {
@@ -1159,7 +819,7 @@ public enum Catalogue {
             referencesOut = refs
         }
 
-        let wireWeights = EngineGenerateWeights(converted: weights.converted.path)
+        let wireWeights = weights
         var stepsOut: Int?
         var samplerOut: String?
         var presetOut: String?
@@ -1396,43 +1056,5 @@ public enum Catalogue {
             references: referencesOut,
             preview: parameters.preview
         )
-    }
-}
-
-
-// MARK: - External text-encoder shard derivation
-
-/// Derives which weight shards of an external text encoder must be downloaded / present, from its
-/// `model.safetensors.index.json`. Mirrors `Qwen3TextEncoder.isNeededKey` for the H3 configuration
-/// (embeddings + layers `0..<keptLayers`; final norm, `lm_head` and the vision tower are never loaded).
-public enum ExternalTextEncoderShards {
-    /// Shard file names (sorted) needed for `model`, or `nil` when the index is unreadable.
-    public static func neededShardNames(indexData: Data, keptLayers: Int?) -> [String]? {
-        struct Index: Decodable { let weight_map: [String: String] }
-        guard let map = try? JSONDecoder().decode(Index.self, from: indexData).weight_map else { return nil }
-        guard let keptLayers else { return Array(Set(map.values)).sorted() }
-        let prefix = ["model.language_model.", "language_model.", "model."].first {
-            map["\($0)embed_tokens.weight"] != nil
-        } ?? ""
-        let layersPrefix = "\(prefix)layers."
-        var shards = Set<String>()
-        for (key, shard) in map {
-            if key == "\(prefix)embed_tokens.weight" {
-                shards.insert(shard)
-            } else if key.hasPrefix(layersPrefix) {
-                let rest = key.dropFirst(layersPrefix.count)
-                if let dot = rest.firstIndex(of: "."), let idx = Int(rest[..<dot]), idx >= 0, idx < keptLayers {
-                    shards.insert(shard)
-                }
-            }
-        }
-        return shards.sorted()
-    }
-
-    /// Reads `<directory>/model.safetensors.index.json` and derives the needed shards; `nil` when absent/unreadable.
-    public static func neededShardNames(inDirectory directory: URL, keptLayers: Int?) -> [String]? {
-        let url = directory.appendingPathComponent("model.safetensors.index.json")
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return neededShardNames(indexData: data, keptLayers: keptLayers)
     }
 }

@@ -1,0 +1,85 @@
+{
+  "schema": "quantum-requirements/1",
+  "models": [
+    {
+      "modelId": "krea-2-turbo",
+      "minRelease": 1,
+      "defaultVariant": "q8",
+      "optional": true,
+      "section": "Image models",
+      "sectionHint": "install the ones you create with",
+      "role": "Fast distilled text to image · 12.9B image model + 4B text encoder"
+    },
+    {
+      "modelId": "qwen-image-2.1",
+      "minRelease": 1,
+      "defaultVariant": "q8",
+      "optional": true,
+      "section": "Image models",
+      "sectionHint": "install the ones you create with",
+      "role": "Text to image and reference-image edits · 7B image model + 8B text encoder"
+    },
+    {
+      "modelId": "ideogram-4",
+      "minRelease": 1,
+      "defaultVariant": "q8",
+      "optional": true,
+      "section": "Image models",
+      "sectionHint": "install the ones you create with",
+      "role": "Typography and layout · structured JSON captions"
+    },
+    {
+      "modelId": "fibo-2-dev",
+      "minRelease": 1,
+      "defaultVariant": "q8",
+      "optional": true,
+      "section": "Image models",
+      "sectionHint": "install the ones you create with",
+      "group": "Fibo 2",
+      "role": "Text to image (dev) · structured prompts"
+    },
+    {
+      "modelId": "fibo-2-edit-turbo",
+      "minRelease": 1,
+      "defaultVariant": "q8",
+      "optional": true,
+      "section": "Image models",
+      "sectionHint": "install the ones you create with",
+      "group": "Fibo 2",
+      "role": "Edits with reference images (turbo)"
+    },
+    {
+      "modelId": "moss-image-sft",
+      "minRelease": 2,
+      "defaultVariant": "q8",
+      "optional": true,
+      "section": "Image models",
+      "sectionHint": "install the ones you create with",
+      "role": "Text to image · Apache-2.0"
+    },
+    {
+      "modelId": "realesrgan-x4plus",
+      "minRelease": 2,
+      "defaultVariant": "native",
+      "optional": true,
+      "section": "Upscale",
+      "role": "Photo upscaler · ×2 ×4"
+    },
+    {
+      "modelId": "realesrgan-x4plus-anime-6b",
+      "minRelease": 2,
+      "defaultVariant": "native",
+      "optional": true,
+      "section": "Upscale",
+      "role": "Illustration upscaler · ×2 ×4"
+    },
+    {
+      "modelId": "gemma-4-e4b-it",
+      "minRelease": 2,
+      "defaultVariant": "q8",
+      "optional": true,
+      "section": "Enhance",
+      "role": "Prompt rewriter for Enhance and Ideogram captions"
+    }
+  ]
+}

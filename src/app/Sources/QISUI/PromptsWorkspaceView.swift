@@ -645,9 +645,6 @@ struct RunningSlotView: View {
     private var fraction: Double {
         guard let p = progress else { return 0 }
         if p.isUpscale {
-            if let dl = p.downloadBytes, let tot = p.downloadTotalBytes, tot > 0 {
-                return min(1.0, max(0.0, Double(dl) / Double(tot)))
-            }
             if p.tiles > 0 {
                 return min(1.0, max(0.0, Double(p.tile) / Double(p.tiles)))
             }
@@ -733,18 +730,7 @@ struct RunningSlotView: View {
         let imgSuffix = imageCount > 1 ? " · image \(progress?.imageNumber ?? imageIndex) / \(imageCount)" : ""
         if generation.kind == "upscale" {
             if let p = progress {
-                if let upID = p.downloadingUpscalerID {
-                    let upLabel = Upscalers.entry(forAnyID: upID)?.label ?? upID
-                    let pct: String = {
-                        if let dl = p.downloadBytes, let tot = p.downloadTotalBytes, tot > 0 {
-                            return " · \(Int((Double(dl) / Double(tot) * 100.0).rounded()))%"
-                        }
-                        return ""
-                    }()
-                    (Text("Downloading ").fontWeight(.semibold).foregroundColor(Theme.text)
-                        + Text("\(upLabel)\(pct)").foregroundColor(Theme.muted))
-                        .font(Theme.fontXS())
-                } else if p.tiles > 0 {
+                if p.tiles > 0 {
                     (Text("Upscaling ").fontWeight(.semibold).foregroundColor(Theme.text)
                         + Text("tile \(p.tile) / \(p.tiles)").foregroundColor(Theme.muted))
                         .font(Theme.fontXS())

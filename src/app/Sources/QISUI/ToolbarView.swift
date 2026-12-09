@@ -115,6 +115,26 @@ struct ToolbarView: View {
                 .trackControlFrame("toolbar.pause")
                 .help(app.queuePaused ? "Resume queue" : "Pause queue")
 
+                // Models… opens the shared Models sheet
+                Button {
+                    app.showQueuePopover = false
+                    app.showModelMenu = false
+                    app.openModels()
+                } label: {
+                    HStack(spacing: Theme.s1) {
+                        Image(systemName: "square.stack.3d.up")
+                            .font(.system(size: Theme.icon, weight: .regular))
+                        Text("Models…")
+                            .lineLimit(1)
+                    }
+                    .fixedSize()
+                }
+                .buttonStyle(QISButtonStyle(kind: app.showModels ? .on : .normal, size: .l))
+                .fixedSize()
+                .accessibilityIdentifier("toolbar.models")
+                .trackControlFrame("toolbar.models")
+                .help("Models")
+
                 // Settings button (⌘,)
                 Button {
                     openSettings()
@@ -300,14 +320,7 @@ private struct QueueJobRow: View {
             let upEntry = Upscalers.entry(forAnyID: job.params.upscaleModel ?? job.modelID) ?? Upscalers.photo
             if isRunning, let prog = app.progress, prog.generationID == job.id {
                 var parts = ["Real-ESRGAN ×\(scale) (\(upEntry.label))"]
-                if prog.downloadingUpscalerID != nil {
-                    if let dl = prog.downloadBytes, let tot = prog.downloadTotalBytes, tot > 0 {
-                        let pct = Int((Double(dl) / Double(tot) * 100.0).rounded())
-                        parts.append("downloading \(pct)%")
-                    } else {
-                        parts.append("downloading")
-                    }
-                } else if prog.tiles > 0 {
+                if prog.tiles > 0 {
                     parts.append("tile \(prog.tile) / \(prog.tiles)")
                 } else {
                     parts.append("starting")

@@ -95,9 +95,6 @@ public struct QueueProgress: Equatable, Sendable {
     /// Total tiles during an upscale job.
     public var tiles: Int
     /// Non-nil while an upscale job is downloading its weights on first use.
-    public var downloadingUpscalerID: String?
-    public var downloadBytes: Int64?
-    public var downloadTotalBytes: Int64?
 
     /// 1-based image number (`1...imageCount`).
     public var imageNumber: Int {
@@ -118,10 +115,7 @@ public struct QueueProgress: Equatable, Sendable {
         isEnhancing: Bool = false,
         isUpscale: Bool = false,
         tile: Int = 0,
-        tiles: Int = 0,
-        downloadingUpscalerID: String? = nil,
-        downloadBytes: Int64? = nil,
-        downloadTotalBytes: Int64? = nil
+        tiles: Int = 0
     ) {
         self.generationID = generationID
         self.imageIndex = imageIndex
@@ -137,9 +131,6 @@ public struct QueueProgress: Equatable, Sendable {
         self.isUpscale = isUpscale
         self.tile = tile
         self.tiles = tiles
-        self.downloadingUpscalerID = downloadingUpscalerID
-        self.downloadBytes = downloadBytes
-        self.downloadTotalBytes = downloadTotalBytes
     }
 }
 
@@ -161,8 +152,8 @@ public final class GenerationQueue: @unchecked Sendable {
     }
     /// Optional override for loading settings (defaults to reading `paths.settingsURL`).
     public var settingsProvider: (@Sendable () -> Settings)?
-    /// Downloader used for on-demand upscaler weights (injectable for tests).
-    public var downloader: any WeightsDownloading
+    /// The shared model store: job leases (a job reads its models under a lease) and the warm engine's leases.
+    public let models: ModelSource
 
     private let lock = NSLock()
     private var started = false
@@ -179,13 +170,13 @@ public final class GenerationQueue: @unchecked Sendable {
     public init(
         store: Store,
         engine: EngineHost,
-        paths: Paths? = nil,
-        downloader: any WeightsDownloading = WeightsDownloader()
+        models: ModelSource,
+        paths: Paths? = nil
     ) {
         self.store = store
         self.engine = engine
         self.paths = paths ?? store.paths
-        self.downloader = downloader
+        self.models = models
         let loaded = (try? Settings.load(from: self.paths.settingsURL)) ?? Settings()
         self.paused = loaded.queuePaused
     }
@@ -316,15 +307,10 @@ public final class GenerationQueue: @unchecked Sendable {
                 engine.cancel(id: id)
             }
         case .running:
-            let shouldCancelDownload: Bool = lock.withLock {
+            lock.withLock {
                 if activeGenerationID == id {
                     cancelledActiveID = id
-                    return progress?.downloadingUpscalerID != nil
                 }
-                return false
-            }
-            if shouldCancelDownload {
-                downloader.cancel()
             }
             engine.cancel(id: id)
         case .completed, .failed, .cancelled:
@@ -473,14 +459,13 @@ public final class GenerationQueue: @unchecked Sendable {
             return
         }
 
-        // 2. Verify converted weights on disk (never auto-download)
-        let settings = loadSettings()
-        let resolvedWeights = WeightsResolver.resolve(model: model, settings: settings)
-        guard resolvedWeights.isInstalled, let weightPaths = resolvedWeights.weightPaths else {
+        // 2. The model must be installed in the store (a job never downloads)
+        let fiboVariant = runningJob.params.variant
+        guard let need = ModelNeed.generation(model, variant: fiboVariant), await models.isInstalled(need) else {
             finish(
                 id: runningJob.id,
                 status: .failed,
-                error: "code: weights — Converted model not installed for \(model.label)"
+                error: "code: weights — \(ModelNeed.generation(model, variant: fiboVariant)?.title ?? model.label) is not installed. Install it from Models… in the toolbar."
             )
             return
         }
@@ -571,7 +556,7 @@ public final class GenerationQueue: @unchecked Sendable {
                 return
             }
 
-            let rewriterInstalled = Rewriter.isInstalled(in: settings.modelsDirectoryURL)
+            let rewriterInstalled = await models.isInstalled(.rewriter)
             if !rewriterInstalled {
                 let reason = "Rewriter model (Gemma 4 E4B) is not installed"
                 if isIdeogram {
@@ -606,16 +591,17 @@ public final class GenerationQueue: @unchecked Sendable {
                     isEnhancing: true
                 ))
 
-                let rewriterDir = Rewriter.weightsDirectory(in: settings.modelsDirectoryURL)
-                let rewriteReq = EngineRewriteRequest(
-                    id: runningJob.id,
-                    weights: rewriterDir.path,
-                    target: model.family.rawValue,
-                    prompt: runningJob.prompt
-                )
-
                 let rewriteOutcome: EngineRewriteOutcome
+                var rewriterLease: JobLease?
                 do {
+                    let lease = try await models.acquire(.rewriter)
+                    rewriterLease = lease
+                    let rewriteReq = EngineRewriteRequest(
+                        id: runningJob.id,
+                        weights: try lease.engineWeights(),
+                        target: model.family.rawValue,
+                        prompt: runningJob.prompt
+                    )
                     rewriteOutcome = try await engine.rewrite(rewriteReq) { [weak self] event in
                         guard let self else { return }
                         if case .loading(_, let comp) = event {
@@ -645,6 +631,7 @@ public final class GenerationQueue: @unchecked Sendable {
                         }
                     }
                 } catch {
+                    if let l = rewriterLease { await l.release(); rewriterLease = nil }
                     let msg = error.localizedDescription
                     if let updated = try? store.updateGenerationRewrite(
                         id: runningJob.id,
@@ -658,6 +645,10 @@ public final class GenerationQueue: @unchecked Sendable {
                         return
                     }
                     rewriteOutcome = .error(code: .internal, message: msg)
+                }
+                // The warm engine keeps the rewriter loaded after a good rewrite: its lease stays until it unloads (I5).
+                if let l = rewriterLease {
+                    if case .done = rewriteOutcome { await keepWarm(l, in: .rewriter) } else { await l.release() }
                 }
 
                 switch rewriteOutcome {
@@ -819,15 +810,24 @@ public final class GenerationQueue: @unchecked Sendable {
             )
         }
 
+        // The job reads its models under a store lease: kept until the job ends, then handed to the warm engine or released.
+        let genLease: JobLease
         let request: EngineGenerateRequest
+        do {
+            genLease = try await models.acquire(need)
+        } catch {
+            finish(id: runningJob.id, status: .failed, error: "code: weights — \(error.localizedDescription)")
+            return
+        }
         do {
             request = try Catalogue.buildGenerateRequest(
                 model: model,
                 parameters: genParams,
-                weights: weightPaths,
+                weights: try genLease.engineWeights(),
                 images: targets
             )
         } catch {
+            await genLease.release()
             finish(id: runningJob.id, status: .failed, error: error.localizedDescription)
             return
         }
@@ -860,9 +860,13 @@ public final class GenerationQueue: @unchecked Sendable {
                 self.handleEngineEvent(event, job: runningJob, tracker: tracker)
             }
         } catch {
+            await genLease.release()
             finish(id: runningJob.id, status: .failed, error: error.localizedDescription)
             return
         }
+
+        // The warm engine keeps this family loaded when it is still running: its lease stays until it unloads or exits (I5).
+        if case .died = outcome { await genLease.release() } else { await keepWarm(genLease, in: .diffusion) }
 
         // 7. Record terminal status
         switch outcome {
@@ -903,58 +907,15 @@ public final class GenerationQueue: @unchecked Sendable {
             return
         }
 
-        // 3. Ensure upscaler weights are installed (silent download on first use, or copy from source cache)
-        let settings = loadSettings()
-        let weightsDir: URL
-        if Upscalers.isInstalled(upscaler, in: settings.modelsDirectoryURL) {
-            weightsDir = Upscalers.weightsDirectory(for: upscaler, in: settings.modelsDirectoryURL)
-        } else {
-            updateProgress(QueueProgress(
-                generationID: runningJob.id,
-                imageIndex: 0,
-                imageCount: 1,
-                step: 0,
-                steps: 0,
-                stage: nil,
-                loadingComponent: nil,
-                etaSeconds: nil,
-                isUpscale: true,
-                downloadingUpscalerID: upscaler.id,
-                downloadBytes: 0,
-                downloadTotalBytes: upscaler.sizeBytes
-            ))
-            do {
-                weightsDir = try await Upscalers.ensureInstalled(
-                    upscaler,
-                    settings: settings,
-                    downloader: downloader
-                ) { [weak self] dlProg in
-                    guard let self else { return }
-                    self.updateProgress(QueueProgress(
-                        generationID: runningJob.id,
-                        imageIndex: 0,
-                        imageCount: 1,
-                        step: 0,
-                        steps: 0,
-                        stage: nil,
-                        loadingComponent: nil,
-                        etaSeconds: nil,
-                        isUpscale: true,
-                        downloadingUpscalerID: upscaler.id,
-                        downloadBytes: dlProg.bytesDownloaded,
-                        downloadTotalBytes: dlProg.totalBytes ?? upscaler.sizeBytes
-                    ))
-                }
-            } catch WeightsDownloadError.cancelled {
-                finish(id: runningJob.id, status: .cancelled, error: nil)
-                return
-            } catch is CancellationError {
-                finish(id: runningJob.id, status: .cancelled, error: nil)
-                return
-            } catch {
-                finish(id: runningJob.id, status: .failed, error: error.localizedDescription)
-                return
-            }
+        // 3. The upscaler must be installed in the store (a job never downloads)
+        let need = ModelNeed.upscaler(upscaler)
+        guard await models.isInstalled(need) else {
+            finish(
+                id: runningJob.id,
+                status: .failed,
+                error: "code: weights — \(need.title) is not installed. Install it from Models… in the toolbar."
+            )
+            return
         }
 
         if lock.withLock({ cancelledActiveID == runningJob.id }) {
@@ -984,14 +945,22 @@ public final class GenerationQueue: @unchecked Sendable {
             isUpscale: true
         ))
 
-        let request = EngineUpscaleRequest(
-            id: runningJob.id,
-            model: upscaler.id,
-            weights: weightsDir.path,
-            input: sourceURL.path,
-            scale: scale,
-            out: outURL.path
-        )
+        let upLease: JobLease
+        let request: EngineUpscaleRequest
+        do {
+            upLease = try await models.acquire(need)
+            request = EngineUpscaleRequest(
+                id: runningJob.id,
+                model: upscaler.id,
+                weights: try upLease.engineWeights(),
+                input: sourceURL.path,
+                scale: scale,
+                out: outURL.path
+            )
+        } catch {
+            finish(id: runningJob.id, status: .failed, error: "code: weights — \(error.localizedDescription)")
+            return
+        }
 
         let tileStartTime = CFAbsoluteTimeGetCurrent()
 
@@ -1001,6 +970,7 @@ public final class GenerationQueue: @unchecked Sendable {
         do {
             defer { engine.releaseGPUSlot() }
             if lock.withLock({ cancelledActiveID == runningJob.id }) {
+                await upLease.release()
                 finish(id: runningJob.id, status: .cancelled, error: nil)
                 return
             }
@@ -1027,9 +997,11 @@ public final class GenerationQueue: @unchecked Sendable {
                 }
             }
         } catch {
+            await upLease.release()
             finish(id: runningJob.id, status: .failed, error: error.localizedDescription)
             return
         }
+        if case .died = outcome { await upLease.release() } else { await keepWarm(upLease, in: .upscaler) }
 
         // 6. Persist derived image and thumbnail on completion
         switch outcome {
@@ -1143,6 +1115,18 @@ public final class GenerationQueue: @unchecked Sendable {
         lock.unlock()
         for obs in observers {
             obs(generation)
+        }
+    }
+
+    /// The engine keeps what it loaded between requests; its model files stay under lease until it unloads or exits.
+    private func keepWarm(_ lease: JobLease, in slot: ResidentLeases.Slot) async {
+        // A diffusion model counts as loaded only once the engine reported a resident family; the upscaler and the rewriter
+        // have no such report, a running engine is the best the app knows.
+        let loaded = slot == .diffusion ? engine.loadedFamily != nil : engine.isRunning
+        if loaded {
+            await models.resident.hold(lease, in: slot)
+        } else {
+            await lease.release()
         }
     }
 

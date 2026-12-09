@@ -4,73 +4,7 @@ import XCTest
 @testable import QISCore
 @testable import QISUI
 
-private final class FakeRewriterDownloader: WeightsDownloading, @unchecked Sendable {
-    private let lock = NSLock()
-    var delayPerFileMs: Int = 5
-    var shouldFailWithError: Error?
-    var downloadCallCount = 0
-    private var cancelled = false
-    var onDownloadStarted: (@Sendable () -> Void)?
-
-    func cancel() {
-        lock.withLock { cancelled = true }
-    }
-
-    func downloadFiles(
-        repoID: String,
-        revision: String,
-        files: [String],
-        into cacheDirectory: URL,
-        modelID: String,
-        onProgress: (@Sendable (WeightsDownloadProgress) -> Void)?
-    ) async throws {
-        lock.withLock {
-            downloadCallCount += 1
-            cancelled = false
-        }
-        onDownloadStarted?()
-
-        if let err = lock.withLock({ shouldFailWithError }) {
-            throw err
-        }
-
-        let fm = FileManager.default
-        let snapDir = cacheDirectory
-            .appendingPathComponent("hub", isDirectory: true)
-            .appendingPathComponent(WeightsResolver.hubFolderName(for: repoID), isDirectory: true)
-            .appendingPathComponent("snapshots", isDirectory: true)
-            .appendingPathComponent(revision, isDirectory: true)
-        try fm.createDirectory(at: snapDir, withIntermediateDirectories: true)
-
-        var totalWritten: Int64 = 0
-        for (idx, rel) in files.enumerated() {
-            if lock.withLock({ cancelled }) || Task.isCancelled {
-                throw WeightsDownloadError.cancelled
-            }
-            if delayPerFileMs > 0 {
-                try? await Task.sleep(nanoseconds: UInt64(delayPerFileMs) * 1_000_000)
-            }
-            if lock.withLock({ cancelled }) || Task.isCancelled {
-                throw WeightsDownloadError.cancelled
-            }
-            let payload = Data("fake-rewriter-file-\(rel)".utf8)
-            let fileURL = snapDir.appendingPathComponent(rel, isDirectory: false)
-            try fm.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try payload.write(to: fileURL)
-            totalWritten += Int64(payload.count)
-            onProgress?(WeightsDownloadProgress(
-                modelID: modelID,
-                currentFile: rel,
-                fileIndex: idx,
-                fileCount: files.count,
-                bytesDownloaded: totalWritten,
-                totalBytes: Int64(files.count * 32),
-                bytesPerSecond: 1000
-            ))
-        }
-    }
-}
-
+@MainActor
 final class EnhanceTests: XCTestCase {
     private var tempRoot: URL!
 
@@ -106,54 +40,16 @@ final class EnhanceTests: XCTestCase {
         throw NSError(domain: "EnhanceTests", code: 1)
     }
 
-    private func installFakeConvertedModel(modelID: String, family: String, bits: Int = 8, in modelsDir: URL) throws {
-        let dir = modelsDir
-            .appendingPathComponent(modelID, isDirectory: true)
-            .appendingPathComponent("q\(bits)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let manifest: [String: Any] = [
-            "formatVersion": 1,
-            "family": family,
-            "bits": bits,
-            "groupSize": 64,
-            "predicateVersion": 1,
-            "components": [
-                "transformer": [
-                    "quantized": true,
-                    "bits": bits,
-                    "groupSize": 64,
-                    "files": [["path": "transformer/model.safetensors", "bytes": 4, "sha256": String(repeating: "a", count: 64)]],
-                    "totalBytes": 4,
-                ],
-            ],
-        ]
-        let trDir = dir.appendingPathComponent("transformer", isDirectory: true)
-        try FileManager.default.createDirectory(at: trDir, withIntermediateDirectories: true)
-        try Data([1, 2, 3, 4]).write(to: trDir.appendingPathComponent("model.safetensors"))
-        let mData = try JSONSerialization.data(withJSONObject: manifest, options: [.sortedKeys])
-        try mData.write(to: dir.appendingPathComponent("qis-model.json"))
-    }
-
-    private func installFakeRewriter(in modelsDir: URL) throws {
-        let dir = Rewriter.weightsDirectory(in: modelsDir)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        try Data("{}".utf8).write(to: dir.appendingPathComponent("config.json"))
-        try Data("{}".utf8).write(to: dir.appendingPathComponent("tokenizer.json"))
-        try Data("fake-weights".utf8).write(to: dir.appendingPathComponent("model.safetensors"))
-    }
-
     // MARK: - 1. Queue phases: Enhancing -> Generating as one job
 
     func testQueueEnhancePhasesAndSingleJob() async throws {
-        let modelsDir = tempRoot.appendingPathComponent("models", isDirectory: true)
-        try installFakeConvertedModel(modelID: "krea-2-turbo", family: "krea2", in: modelsDir)
-        try installFakeRewriter(in: modelsDir)
+        let env = try await TestStoreEnv.make(); defer { env.cleanUp() }
+        try await env.install("krea-2-turbo")
+        try await env.install("gemma-4-e4b-it")
 
         let dataDir = tempRoot.appendingPathComponent("data", isDirectory: true)
         let paths = Paths(root: dataDir)
         try paths.ensureDirectories()
-        let settings = Settings(modelsDirectory: modelsDir.path)
-        try settings.save(to: paths.settingsURL)
 
         let logFile = tempRoot.appendingPathComponent("requests.jsonl")
         let host = EngineHost(config: EngineHost.Config(
@@ -166,7 +62,7 @@ final class EnhanceTests: XCTestCase {
             ]
         ))
         let store = try Store(paths: paths)
-        let queue = GenerationQueue(store: store, engine: host, paths: paths)
+        let queue = GenerationQueue(store: store, engine: host, models: env.source, paths: paths)
         try queue.start()
 
         let phaseLock = NSLock()
@@ -221,15 +117,13 @@ final class EnhanceTests: XCTestCase {
     // MARK: - 2. Cancel in rewrite phase & cancel in generate phase
 
     func testCancelDuringRewritePhaseAndGeneratePhase() async throws {
-        let modelsDir = tempRoot.appendingPathComponent("models", isDirectory: true)
-        try installFakeConvertedModel(modelID: "krea-2-turbo", family: "krea2", in: modelsDir)
-        try installFakeRewriter(in: modelsDir)
+        let env = try await TestStoreEnv.make(); defer { env.cleanUp() }
+        try await env.install("krea-2-turbo")
+        try await env.install("gemma-4-e4b-it")
 
         let dataDir = tempRoot.appendingPathComponent("data", isDirectory: true)
         let paths = Paths(root: dataDir)
         try paths.ensureDirectories()
-        let settings = Settings(modelsDirectory: modelsDir.path)
-        try settings.save(to: paths.settingsURL)
 
         let logFile = tempRoot.appendingPathComponent("cancel-requests.jsonl")
         let host = EngineHost(config: EngineHost.Config(
@@ -242,7 +136,7 @@ final class EnhanceTests: XCTestCase {
             ]
         ))
         let store = try Store(paths: paths)
-        let queue = GenerationQueue(store: store, engine: host, paths: paths)
+        let queue = GenerationQueue(store: store, engine: host, models: env.source, paths: paths)
         try queue.start()
 
         let proj = try store.createProject(title: "Cancel Phases")
@@ -307,16 +201,14 @@ final class EnhanceTests: XCTestCase {
     // MARK: - 3. Failure fallback (non-Ideogram) vs failure aborts (Ideogram)
 
     func testRewriteFailureFallbackForKrea2AndHardFailForIdeogram4() async throws {
-        let modelsDir = tempRoot.appendingPathComponent("models", isDirectory: true)
-        try installFakeConvertedModel(modelID: "krea-2-turbo", family: "krea2", in: modelsDir)
-        try installFakeConvertedModel(modelID: "ideogram-4", family: "ideogram4", in: modelsDir)
-        try installFakeRewriter(in: modelsDir)
+        let env = try await TestStoreEnv.make(); defer { env.cleanUp() }
+        try await env.install("krea-2-turbo")
+        try await env.install("ideogram-4")
+        try await env.install("gemma-4-e4b-it")
 
         let dataDir = tempRoot.appendingPathComponent("data", isDirectory: true)
         let paths = Paths(root: dataDir)
         try paths.ensureDirectories()
-        let settings = Settings(modelsDirectory: modelsDir.path)
-        try settings.save(to: paths.settingsURL)
 
         let logFile = tempRoot.appendingPathComponent("fail-requests.jsonl")
         let host = EngineHost(config: EngineHost.Config(
@@ -329,7 +221,7 @@ final class EnhanceTests: XCTestCase {
             ]
         ))
         let store = try Store(paths: paths)
-        let queue = GenerationQueue(store: store, engine: host, paths: paths)
+        let queue = GenerationQueue(store: store, engine: host, models: env.source, paths: paths)
         try queue.start()
 
         let proj = try store.createProject(title: "Failure Behaviour")
@@ -394,15 +286,13 @@ final class EnhanceTests: XCTestCase {
 
     @MainActor
     func testIdeogramJSONPassthroughAndLockedToggle() async throws {
-        let modelsDir = tempRoot.appendingPathComponent("models", isDirectory: true)
-        try installFakeConvertedModel(modelID: "ideogram-4", family: "ideogram4", in: modelsDir)
-        try installFakeRewriter(in: modelsDir)
+        let env = try await TestStoreEnv.make(); defer { env.cleanUp() }
+        try await env.install("ideogram-4")
+        try await env.install("gemma-4-e4b-it")
 
         let dataDir = tempRoot.appendingPathComponent("data", isDirectory: true)
         let paths = Paths(root: dataDir)
         try paths.ensureDirectories()
-        let settings = Settings(modelsDirectory: modelsDir.path)
-        try settings.save(to: paths.settingsURL)
 
         let logFile = tempRoot.appendingPathComponent("passthrough-requests.jsonl")
         let host = EngineHost(config: EngineHost.Config(
@@ -411,7 +301,7 @@ final class EnhanceTests: XCTestCase {
             environment: ["FAKE_ENGINE_LOG_FILE": logFile.path]
         ))
         let store = try Store(paths: paths)
-        let queue = GenerationQueue(store: store, engine: host, paths: paths)
+        let queue = GenerationQueue(store: store, engine: host, models: env.source, paths: paths)
         try queue.start()
 
         let validCaption = """
@@ -451,7 +341,7 @@ final class EnhanceTests: XCTestCase {
         await queue.shutdown()
 
         // AppModel Ideogram lock check
-        let app = AppModel(paths: paths)
+        let app = AppModel(paths: paths, modelSource: env.source)
         app.composerEnhance = false
         app.selectModel("ideogram-4")
         XCTAssertTrue(app.isEnhanceLockedForSelectedModel)
@@ -470,15 +360,15 @@ final class EnhanceTests: XCTestCase {
     // MARK: - 5. Persistence & Reuse Settings Round Trip
 
     @MainActor
-    func testPersistenceAndReuseSettingsRoundTrip() throws {
-        let modelsDir = tempRoot.appendingPathComponent("models", isDirectory: true)
-        try installFakeRewriter(in: modelsDir)
+    func testPersistenceAndReuseSettingsRoundTrip() async throws {
+        let env = try await TestStoreEnv.make(); defer { env.cleanUp() }
+        try await env.install("gemma-4-e4b-it")
         let paths = Paths(root: tempRoot.appendingPathComponent("data", isDirectory: true))
         try paths.ensureDirectories()
-        let initial = Settings(modelsDirectory: modelsDir.path, composerEnhance: true)
+        let initial = Settings(composerEnhance: true)
         try initial.save(to: paths.settingsURL)
 
-        let app = AppModel(paths: paths)
+        let app = AppModel(paths: paths, modelSource: env.source)
         XCTAssertTrue(app.composerEnhance, "Should restore persisted composerEnhance=true")
 
         let proj = try app.store.createProject(title: "Reuse")
@@ -507,42 +397,6 @@ final class EnhanceTests: XCTestCase {
         XCTAssertEqual(app.prompt, "expanded prompt text from gemma")
 
         app.shutdownOnQuit()
-    }
-
-    // MARK: - 6. Component Install with Fake Downloader + Disk Check + Remove
-
-    func testRewriterInstallWithFakeDownloaderAndRemove() async throws {
-        let modelsDir = tempRoot.appendingPathComponent("models", isDirectory: true)
-        let settings = Settings(modelsDirectory: modelsDir.path, sourceCacheDirectory: nil)
-
-        // Insufficient disk space fails before download
-        let fakeDL = FakeRewriterDownloader()
-        let installer = RewriterInstaller(downloader: fakeDL, environment: [:])
-        do {
-            _ = try await installer.install(settings: settings, freeBytesOverride: 100_000_000)
-            XCTFail("Expected insufficientDiskSpace error")
-        } catch let err as RewriterInstallError {
-            if case .insufficientDiskSpace = err {} else {
-                XCTFail("Unexpected error: \(err)")
-            }
-        }
-        XCTAssertEqual(fakeDL.downloadCallCount, 0)
-
-        // Succeeds with fake downloader when disk has room
-        var sawDownloadPhase = false
-        let installedDir = try await installer.install(settings: settings, freeBytesOverride: 20_000_000_000) { prog in
-            if prog.phase == .downloading { sawDownloadPhase = true }
-        }
-        XCTAssertEqual(installedDir.standardizedFileURL, Rewriter.weightsDirectory(in: modelsDir).standardizedFileURL)
-        XCTAssertEqual(fakeDL.downloadCallCount, 1)
-        XCTAssertTrue(sawDownloadPhase)
-        XCTAssertTrue(Rewriter.isInstalled(in: modelsDir))
-        XCTAssertGreaterThan(Rewriter.installedSizeBytes(in: modelsDir), 0)
-
-        // Remove cleans up directory
-        try Rewriter.remove(in: modelsDir)
-        XCTAssertFalse(Rewriter.isInstalled(in: modelsDir))
-        XCTAssertEqual(Rewriter.installedSizeBytes(in: modelsDir), 0)
     }
 
     // MARK: - 7. QDS Importer Fixture with rewritten_prompt & rewrite_error

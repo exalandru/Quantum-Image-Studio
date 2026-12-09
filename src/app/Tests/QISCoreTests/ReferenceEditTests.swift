@@ -21,14 +21,14 @@ final class ReferenceEditTests: XCTestCase {
     // MARK: - 1. Params & Wire Request Round-Trip + Refusals + Too Many References
 
     func testGenerateRequestReferencesRoundTripAndRefusals() throws {
-        let weights = ResolvedWeightPaths(converted: tempDir.appendingPathComponent("converted", isDirectory: true))
+        let weights = TestWeights.sample()
         let outPNG = tempDir.appendingPathComponent("out.png").path
         let ref1 = tempDir.appendingPathComponent("ref1.png").path
         let ref2 = tempDir.appendingPathComponent("ref2.png").path
 
         // Qwen-Image 2.1 and FLUX 3 Klein accept 1..10 references and serialize `"references"` cleanly.
         for modelID in ["qwen-image-2.1", "flux-3-image-klein"] {
-            let model = try XCTUnwrap(Catalogue.model(id: modelID))
+            let model = try XCTUnwrap(Catalogue.model(id: modelID)).runnableCopy
             let req = try Catalogue.buildGenerateRequest(
                 model: model,
                 parameters: GenerationParameters(
@@ -54,7 +54,7 @@ final class ReferenceEditTests: XCTestCase {
         // Too many references (> 10) refused for both edit models
         let elevenRefs = (1...11).map { tempDir.appendingPathComponent("r\($0).png").path }
         for modelID in ["qwen-image-2.1", "flux-3-image-klein"] {
-            let model = try XCTUnwrap(Catalogue.model(id: modelID))
+            let model = try XCTUnwrap(Catalogue.model(id: modelID)).runnableCopy
             XCTAssertThrowsError(
                 try Catalogue.buildGenerateRequest(
                     model: model,
@@ -78,7 +78,7 @@ final class ReferenceEditTests: XCTestCase {
 
         // Non-edit models refuse `references`
         for modelID in ["krea-2-turbo", "anima", "ideogram-4", "h3-image"] {
-            let model = try XCTUnwrap(Catalogue.model(id: modelID))
+            let model = try XCTUnwrap(Catalogue.model(id: modelID)).runnableCopy
             XCTAssertThrowsError(
                 try Catalogue.buildGenerateRequest(
                     model: model,
@@ -129,7 +129,7 @@ final class ReferenceEditTests: XCTestCase {
         XCTAssertTrue(Catalogue.referenceImageHint(for: qwen, count: 2).contains("Qwen-Image 2.1 edits with up to 10 reference images"))
         XCTAssertTrue(Catalogue.referenceImageHint(for: qwen, count: 11).contains("at most 10"))
 
-        let flux = try XCTUnwrap(Catalogue.model(id: "flux-3-image-klein"))
+        let flux = try XCTUnwrap(Catalogue.model(id: "flux-3-image-klein")).runnableCopy
         XCTAssertEqual(Catalogue.referenceImageBehavior(for: flux), .edit(maxImages: 10))
         XCTAssertTrue(Catalogue.referenceImageHint(for: flux, count: 1).contains("FLUX 3 Image Klein edits with up to 10 reference images"))
         XCTAssertTrue(Catalogue.referenceImageHint(for: flux, count: 12).contains("at most 10"))
@@ -206,163 +206,5 @@ final class ReferenceEditTests: XCTestCase {
         let gMulti = try XCTUnwrap(try store.getGeneration(id: "g-multi"))
         XCTAssertTrue(gMulti.isReferenceEdit)
         XCTAssertEqual(gMulti.referenceImageFilenames, ["ctx_a.png", "ctx_b.png"])
-    }
-
-    // MARK: - 4. Format Version Needs-Update Detection
-
-    func testFormatVersionNeedsUpdateDetection() throws {
-        let modelsDir = tempDir.appendingPathComponent("models", isDirectory: true)
-        let qwen = try XCTUnwrap(Catalogue.model(id: "qwen-image-2.1"))
-        let flux = try XCTUnwrap(Catalogue.model(id: "flux-3-image-klein"))
-
-        func writeFakeConverted(model: ModelEntry, bits: Int, formatVersion: Int) throws {
-            let dir = WeightsResolver.convertedDirectory(for: model, bits: bits, in: modelsDir)
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let dummy = dir.appendingPathComponent("dummy.bin")
-            let data = Data("hello".utf8)
-            try data.write(to: dummy)
-            let manifest = QISModelManifest(
-                formatVersion: formatVersion,
-                family: model.family.rawValue,
-                bits: bits,
-                components: [
-                    "vae": QISComponentManifest(
-                        quantized: false,
-                        files: [QISManifestFile(path: "dummy.bin", bytes: Int64(data.count), sha256: "00")],
-                        totalBytes: Int64(data.count)
-                    )
-                ]
-            )
-            let enc = JSONEncoder()
-            try enc.encode(manifest).write(to: dir.appendingPathComponent(QISModelManifest.filename))
-        }
-
-        // Older v1 Qwen 2.1 -> needsUpdate == true, isInstalled == false
-        try writeFakeConverted(model: qwen, bits: 8, formatVersion: 1)
-        let settings = Settings(modelsDirectory: modelsDir.path)
-        let qwenV1 = WeightsResolver.resolve(model: qwen, settings: settings)
-        XCTAssertFalse(qwenV1.isInstalled)
-        XCTAssertTrue(qwenV1.needsUpdate)
-        XCTAssertEqual(qwenV1.installedBits, 8)
-
-        // Newer v2 Qwen 2.1 -> isInstalled == true, needsUpdate == false
-        try writeFakeConverted(model: qwen, bits: 8, formatVersion: 2)
-        let qwenV2 = WeightsResolver.resolve(model: qwen, settings: settings)
-        XCTAssertTrue(qwenV2.isInstalled)
-        XCTAssertFalse(qwenV2.needsUpdate)
-
-        // v1 FLUX 3 Klein remains valid without update
-        try writeFakeConverted(model: flux, bits: 8, formatVersion: 1)
-        let fluxV1 = WeightsResolver.resolve(model: flux, settings: settings)
-        XCTAssertTrue(fluxV1.isInstalled)
-        XCTAssertFalse(fluxV1.needsUpdate)
-    }
-
-    // MARK: - 5. Real Engine Queue Tests (Qwen 2.1 Edit + FLUX 3 Klein Edit)
-
-    func testRealEngineQwen21AndFlux3EditsInQueue() async throws {
-        let repoRoot = URL(fileURLWithPath: #filePath)  // <root>/src/app/Tests/QISCoreTests/<this file>
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-        let releaseEngine = repoRoot.appendingPathComponent("src/engine/.build/release/qis-engine")
-        guard FileManager.default.isExecutableFile(atPath: releaseEngine.path) else {
-            throw XCTSkip("Release qis-engine not built at \(releaseEngine.path)")
-        }
-        let fixture = repoRoot.appendingPathComponent("tools/goldens/fixtures/edit_ref_landscape.png")
-        guard FileManager.default.fileExists(atPath: fixture.path) else {
-            throw XCTSkip("Missing edit fixture at \(fixture.path)")
-        }
-
-        let modelsDir = URL(fileURLWithPath: "$QUANTUM_DEV_DATA/QIS/models", isDirectory: true)
-        let settings = Settings(modelsDirectory: modelsDir.path)
-
-        let qwen = try XCTUnwrap(Catalogue.model(id: "qwen-image-2.1"))
-        let flux = try XCTUnwrap(Catalogue.model(id: "flux-3-image-klein"))
-        let qwenRes = WeightsResolver.resolve(model: qwen, settings: settings)
-        let fluxRes = WeightsResolver.resolve(model: flux, settings: settings)
-        guard qwenRes.isInstalled && fluxRes.isInstalled else {
-            throw XCTSkip("Requires installed v2 Qwen-Image 2.1 (installed=\(qwenRes.isInstalled)) and FLUX 3 Klein (installed=\(fluxRes.isInstalled)) under $QUANTUM_DEV_DATA/QIS/models")
-        }
-
-        let libDir = tempDir.appendingPathComponent("real-lib", isDirectory: true)
-        let paths = Paths(root: libDir)
-        try paths.ensureDirectories()
-        try settings.save(to: paths.settingsURL)
-        let store = try Store(paths: paths)
-        let project = try store.createProject(title: "Real Edits")
-
-        let refFilename = "ref-landscape.png"
-        try FileManager.default.copyItem(at: fixture, to: paths.imageURL(refFilename))
-
-        let engine = EngineHost(config: EngineHost.Config(
-            executable: releaseEngine,
-            logURL: paths.engineLogURL,
-            environment: ["MLX_CONV_WINOGRAD": "0"],
-            readyTimeoutSeconds: 30
-        ))
-        let queue = GenerationQueue(
-            store: store,
-            engine: engine,
-            paths: paths
-        )
-        try queue.start()
-
-        // 1. Real FLUX 3 Klein edit (512x512, 4 steps for fast queue integration verification)
-        let fluxID = UUID().uuidString.lowercased()
-        let fluxGen = Generation(
-            id: fluxID,
-            projectID: project.id,
-            groupID: fluxID,
-            prompt: "warm minimalist poster",
-            modelID: "flux-3-image-klein",
-            kind: "edit",
-            n: 1,
-            width: 512,
-            height: 512,
-            steps: 4,
-            params: GenerationParams(referenceImages: [refFilename]),
-            seeds: [42],
-            contextImage: refFilename,
-            createdAt: Date().timeIntervalSince1970
-        )
-        try queue.enqueue(fluxGen)
-        await queue.waitUntilIdle()
-
-        let fluxDone = try XCTUnwrap(try store.getGeneration(id: fluxGen.id))
-        XCTAssertEqual(fluxDone.status, .completed, "FLUX 3 edit failed: \(fluxDone.error ?? "nil")")
-        XCTAssertEqual(fluxDone.images.count, 1)
-        XCTAssertEqual(fluxDone.referenceImageFilenames, [refFilename])
-        XCTAssertTrue(FileManager.default.fileExists(atPath: paths.imageURL(fluxDone.images[0].filename).path))
-        print("[RealEngineE1] flux3 edit completed: \(fluxDone.images[0].filename)")
-
-        // 2. Real Qwen-Image 2.1 edit (512x512, 4 steps)
-        let qwenID = UUID().uuidString.lowercased()
-        let qwenGen = Generation(
-            id: qwenID,
-            projectID: project.id,
-            groupID: qwenID,
-            prompt: "warm minimalist poster",
-            modelID: "qwen-image-2.1",
-            kind: "edit",
-            n: 1,
-            width: 512,
-            height: 512,
-            steps: 4,
-            params: GenerationParams(guidance: 1.0, referenceImages: [refFilename]),
-            seeds: [42],
-            contextImage: refFilename,
-            createdAt: Date().timeIntervalSince1970
-        )
-        try queue.enqueue(qwenGen)
-        await queue.waitUntilIdle()
-
-        let qwenDone = try XCTUnwrap(try store.getGeneration(id: qwenGen.id))
-        XCTAssertEqual(qwenDone.status, .completed, "Qwen 2.1 edit failed: \(qwenDone.error ?? "nil")")
-        XCTAssertEqual(qwenDone.images.count, 1)
-        XCTAssertEqual(qwenDone.referenceImageFilenames, [refFilename])
-        XCTAssertTrue(FileManager.default.fileExists(atPath: paths.imageURL(qwenDone.images[0].filename).path))
-        print("[RealEngineE1] qwen21 edit completed: \(qwenDone.images[0].filename)")
-
-        await queue.shutdown()
     }
 }

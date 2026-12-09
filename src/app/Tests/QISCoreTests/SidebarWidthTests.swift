@@ -45,13 +45,13 @@ final class SidebarWidthTests: XCTestCase {
     }
 
     @MainActor
-    func testAppModelRestoresClampsAndPersistsWidth() throws {
+    func testAppModelRestoresClampsAndPersistsWidth() async throws {
+        let env = try await TestStoreEnv.make(); defer { env.cleanUp() }
         let paths = Paths(root: tempRoot.appendingPathComponent("data", isDirectory: true))
         try paths.ensureDirectories()
-        let models = tempRoot.appendingPathComponent("models", isDirectory: true).path
-        try Settings(modelsDirectory: models, sidebarWidth: 9999).save(to: paths.settingsURL)
+        try Settings(sidebarWidth: 9999).save(to: paths.settingsURL)
 
-        let app = AppModel(paths: paths)
+        let app = AppModel(paths: paths, modelSource: env.source)
         XCTAssertEqual(Double(app.sidebarWidth), Settings.sidebarWidthRange.upperBound, "out-of-range file value is clamped")
 
         app.resizeSidebar(to: 10)

@@ -1,0 +1,281 @@
+import Foundation
+import QuantumModels
+import QuantumStore
+
+// MARK: - Engine `weights` (PROTOCOL.md "weights: the job contract")
+
+/// One store model of an engine job: the manifest's facts plus logical path → absolute blob path.
+public struct EngineModelWeights: Codable, Equatable, Sendable {
+    public var modelId: String
+    public var variant: String
+    public var bits: Int
+    public var groupSize: Int
+    public var files: [String: String]
+
+    public init(modelId: String, variant: String, bits: Int, groupSize: Int, files: [String: String]) {
+        self.modelId = modelId; self.variant = variant; self.bits = bits; self.groupSize = groupSize; self.files = files
+    }
+}
+
+/// The `weights` field of `generate`, `upscale` and `rewrite`: `{"models": [...]}`.
+public struct EngineWeights: Codable, Equatable, Sendable {
+    public var models: [EngineModelWeights]
+    public init(models: [EngineModelWeights]) { self.models = models }
+}
+
+// MARK: - What a job step needs
+
+/// The store models one engine step reads. The job's variant (q8 | q6 | q4 | native) is the one the user installed for the row.
+public struct ModelNeed: Hashable, Sendable {
+    /// Store model ids, in the order they go into the job (H3-Image: the converted model, then the text encoder).
+    public let modelIds: [String]
+    /// "Krea 2 Turbo": names the need in messages.
+    public let title: String
+
+    public init(modelIds: [String], title: String) { self.modelIds = modelIds; self.title = title }
+
+    /// The Models row to focus: the first model of the need.
+    public var focusTarget: String { modelIds[0] }
+
+    /// The store models a generation of `model` reads. `variant` is the request's variant (`dev` | `turbo` for Fibo 2).
+    /// nil for a family that has no store model.
+    public static func generation(_ model: ModelEntry, variant: String?) -> ModelNeed? {
+        switch model.family {
+        case .krea2: return ModelNeed(modelIds: ["krea-2-turbo"], title: model.label)
+        case .ideogram4: return ModelNeed(modelIds: ["ideogram-4"], title: model.label)
+        case .qwen21: return ModelNeed(modelIds: ["qwen-image-2.1"], title: model.label)
+        case .flux3: return ModelNeed(modelIds: ["flux-3-image-klein"], title: model.label)
+        case .moss: return ModelNeed(modelIds: ["moss-image-sft"], title: model.label)
+        case .fibo2:
+            let turbo = (variant ?? model.capabilities.defaultVariant ?? "dev") == "turbo"
+            return ModelNeed(modelIds: [turbo ? "fibo-2-edit-turbo" : "fibo-2-dev"],
+                             title: turbo ? "\(model.label) (turbo edits)" : "\(model.label) (dev)")
+        case .h3image: return ModelNeed(modelIds: ["minimax-h3-image", "qwen3-vl-32b-text-encoder"], title: model.label)
+        case .anima: return ModelNeed(modelIds: ["anima"], title: model.label)
+        default: return nil
+        }
+    }
+
+    public static func upscaler(_ entry: UpscalerEntry) -> ModelNeed {
+        ModelNeed(modelIds: [entry.storeModelId], title: entry.displayName)
+    }
+
+    public static let rewriter = ModelNeed(modelIds: [Rewriter.storeModelId], title: Rewriter.displayName)
+}
+
+public enum ModelSourceError: Error, LocalizedError, Equatable {
+    case notInstalled(String)
+    case notInCatalogue(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .notInstalled(let t): return "\(t) is not installed. Install it from Models… in the toolbar."
+        case .notInCatalogue(let t): return "\(t) is not in the model catalogue."
+        }
+    }
+}
+
+// MARK: - Job leases
+
+/// Resolved model files of one engine step, under store leases that hold until `release()`. A lease keeps the store's
+/// garbage collection (and another app's removal of the model) from deleting the blobs while the engine reads them.
+public final class JobLease: @unchecked Sendable {
+    public let need: ModelNeed
+    private let lease: ModelLease
+    /// The row's variant; a member that offers only `native` (Real-ESRGAN) is held under that one.
+    private let variant: Variant
+
+    init(need: ModelNeed, lease: ModelLease, variant: Variant) {
+        self.need = need; self.lease = lease; self.variant = variant
+    }
+
+    /// Number of models still under lease.
+    public var heldCount: Int { lease.heldCount }
+
+    /// The store model ids this lease holds.
+    public var modelIds: [String] { need.modelIds }
+
+    /// The engine job's `weights`, one entry per model of the need: its manifest's variant, bits and groupSize (0 / 0 for a
+    /// native model) and every file of the manifest by logical path.
+    public func engineWeights() throws -> EngineWeights {
+        var models: [EngineModelWeights] = []
+        for id in need.modelIds {
+            let r = try lease.resolved(id, variantFor(id))
+            let q = r.manifest.quantization
+            models.append(EngineModelWeights(
+                modelId: id, variant: r.manifest.variant.rawValue,
+                bits: q?.bits ?? 0, groupSize: q?.groupSize ?? 0,
+                files: r.allFiles.mapValues { $0.path }))
+        }
+        return EngineWeights(models: models)
+    }
+
+    /// A model that offers one variant uses it (Real-ESRGAN: native); any other follows the row.
+    private func variantFor(_ id: String) -> Variant {
+        for held in [variant, .native] where (try? lease.resolved(id, held)) != nil { return held }
+        return variant
+    }
+
+    /// Releases every lease taken for this job. Safe to call twice.
+    public func release() async { await lease.release() }
+}
+
+// MARK: - Warm engine leases (I5)
+
+/// The leases of what the warm engine keeps loaded: the diffusion model, the upscaler and the rewriter each have one slot.
+/// A lease stays until the slot gets another model, the engine unloads or exits, or the Models sheet asks to remove the model.
+/// (The engine may drop its rewriter under memory pressure without telling the app; the lease then outlives the weights
+/// until the next unload, which only delays a removal.)
+public final class ResidentLeases: @unchecked Sendable {
+    public enum Slot: Hashable, Sendable { case diffusion, upscaler, rewriter }
+
+    private let lock = NSLock()
+    private var held: [Slot: JobLease] = [:]
+
+    public init() {}
+
+    public var heldSlots: Set<Slot> { lock.withLock { Set(held.keys) } }
+    public func lease(in slot: Slot) -> JobLease? { lock.withLock { held[slot] } }
+
+    /// Keeps `lease` for the slot and releases the one it replaces.
+    public func hold(_ lease: JobLease, in slot: Slot) async {
+        let old = lock.withLock { () -> JobLease? in
+            let o = held[slot]; held[slot] = lease; return o
+        }
+        if let old, old !== lease { await old.release() }
+    }
+
+    /// True when a slot holds any of the models.
+    public func holds(anyOf modelIds: [String]) -> Bool {
+        let ids = Set(modelIds)
+        return lock.withLock { held.values.contains { !ids.isDisjoint(with: $0.modelIds) } }
+    }
+
+    /// Releases the slots that hold any of the models (a removal from the Models sheet).
+    public func release(ifHolding modelIds: [String]) async {
+        let ids = Set(modelIds)
+        let gone = lock.withLock { () -> [JobLease] in
+            let slots = held.filter { !ids.isDisjoint(with: $0.value.modelIds) }.map(\.key)
+            return slots.compactMap { held.removeValue(forKey: $0) }
+        }
+        for l in gone { await l.release() }
+    }
+
+    /// The engine unloaded or exited: nothing stays loaded.
+    public func releaseAll() async {
+        let all = lock.withLock { () -> [JobLease] in let a = Array(held.values); held = [:]; return a }
+        for l in all { await l.release() }
+    }
+}
+
+// MARK: - ModelSource
+
+/// QIS's door to the shared model store: the app's `AppModels` (the Models sheet, installs, removal, licences) and the
+/// per-job resolution under leases. Nothing else in the app opens a model file.
+@MainActor
+public final class ModelSource {
+    /// QIS's Models controller: the sheet's model, the requirement key `com.exalandru.qis`, the store.
+    public let models: AppModels
+    /// What the warm engine keeps loaded (released on unload, exit and removal).
+    public nonisolated let resident = ResidentLeases()
+    private let queuedJobs: QueuedJobCounter
+    /// Unloads the warm engine (`bind(engine:)`); called before a model it holds is removed.
+    private var engineUnload: (@Sendable () async -> Void)?
+
+    /// Queued jobs that read the given store models (the remove dialog says how many will ask again). Set by the queue's owner.
+    public func setQueuedJobCounter(_ count: @escaping @MainActor ([String]) -> Int) { queuedJobs.count = count }
+
+    public init(store: ModelStore, transport: any BlobTransport, requirements: AppRequirements = ModelSource.bundledRequirements(),
+                physicalMemoryGB: Double = SystemHardware.physicalMemoryGB(),
+                freeSpace: @escaping @Sendable (URL) -> Int64 = { VolumeInfo.read(at: AppModels.existingAncestor($0)).freeBytes ?? 0 }) {
+        let counter = QueuedJobCounter()
+        self.queuedJobs = counter
+        self.models = AppModels(app: .qis, requirements: requirements, store: store, transport: transport,
+                                recommend: { ModelSource.recommendedVariant($0, physicalMemoryGB: physicalMemoryGB) },
+                                freeSpace: freeSpace,
+                                jobsUsing: { ids in counter.count(ids) })
+        // Removing or switching a model in the sheet: the warm engine lets go of it first (it unloads, its lease ends), then GC runs.
+        self.models.willRelease = { [weak self] ids in await self?.letGo(ids) }
+    }
+
+    /// Ties the warm leases to the engine: its exit (quit, idle stop, crash) ends them, and removing a model it holds warm unloads it first.
+    public func bind(engine: EngineHost) {
+        let resident = self.resident
+        engine.addStopObserver { _ in Task { await resident.releaseAll() } }
+        engineUnload = { [weak engine] in _ = try? await engine?.unload() }
+    }
+
+    /// Asks the engine to unload (when it holds one of the models warm) and ends the warm leases of the models.
+    func letGo(_ modelIds: [String]) async {
+        if resident.holds(anyOf: modelIds) { await engineUnload?() }
+        await resident.release(ifHolding: modelIds)
+    }
+
+    /// The development store (plan D5): `QP_STORE_ROOT`, else `$QUANTUM_DEV_DATA/QuantumStore`, the same root the Portal uses.
+    public static func standard(env: [String: String] = ProcessInfo.processInfo.environment) -> ModelSource {
+        let root = URL(fileURLWithPath: env["QP_STORE_ROOT"].flatMap { $0.isEmpty ? nil : $0 } ?? "$QUANTUM_DEV_DATA/QuantumStore", isDirectory: true)
+        return ModelSource(store: ModelStore(layout: StoreLayout(root: root), bundleId: SuiteApp.qis.bundleId), transport: URLSessionTransport())
+    }
+
+    /// `quantum-requirements.json` embedded in the app (store spec §3.3).
+    public nonisolated static func bundledRequirements() -> AppRequirements {
+        let url = BundledResources.url("quantum-requirements", "json")
+        guard let d = try? Data(contentsOf: url), let r = try? AppRequirements.decode(from: d) else {
+            preconditionFailure("quantum-requirements.json is missing or invalid in the app bundle")
+        }
+        return r
+    }
+
+    /// The precision this Mac should use for a catalogue entry (`PrecisionRecommendation`); nil for models without a footprint.
+    nonisolated static func recommendedVariant(_ e: CatalogueEntry, physicalMemoryGB: Double) -> Variant? {
+        let offered = e.variants.keys.compactMap { Variant(rawValue: $0) }.compactMap { v -> Int? in
+            switch v { case .q8: 8; case .q6: 6; case .q4: 4; default: nil }
+        }
+        return PrecisionRecommendation.recommendedBits(storeModel: e.modelId, offered: offered, physicalMemoryGB: physicalMemoryGB)
+            .flatMap { PrecisionRecommendation.variant(forBits: $0) }
+    }
+
+    public var storeRoot: URL { models.store.layout.root }
+    public var isInstalling: Bool { models.isInstalling }
+
+    public func start() async { await models.start() }
+    public func refreshCatalogue() async { await models.refreshCatalogue() }
+    public func reload() async { await models.reload() }
+
+    /// The Models row that holds the need's first model.
+    public func row(for need: ModelNeed) -> ModelRow? { models.rows.first { $0.modelIds.contains(need.modelIds[0]) } }
+
+    /// The variant the user installed for the row of `need` (every model of the row installed for QIS), else nil.
+    public func installedVariant(for need: ModelNeed) -> Variant? { row(for: need)?.installedVariant }
+
+    public func isInstalled(_ need: ModelNeed) -> Bool { installedVariant(for: need) != nil }
+
+    /// Resolves every model of `need` under store leases, all or nothing. The caller keeps the returned lease for the whole
+    /// step and calls `release()` when the step ends, is cancelled or fails (or hands it to `resident`).
+    public func acquire(_ need: ModelNeed) async throws -> JobLease {
+        guard let row = row(for: need) else { throw ModelSourceError.notInCatalogue(need.title) }
+        guard let v = row.installedVariant else { throw ModelSourceError.notInstalled(need.title) }
+        do {
+            let lease = try await models.acquire(modelIds: need.modelIds, variant: v)
+            return JobLease(need: need, lease: lease, variant: v)
+        } catch is ModelAcquireError {
+            throw ModelSourceError.notInstalled(need.title)
+        }
+    }
+}
+
+/// Holds the queue's job counter so the Models controller (created before the queue) can ask it.
+@MainActor
+final class QueuedJobCounter {
+    var count: @MainActor ([String]) -> Int = { _ in 0 }
+}
+
+/// Files shipped inside the app: `quantum-requirements.json` and `footprints.json`. In the app bundle they sit in
+/// Contents/Resources (the Makefile copies them); in a SwiftPM build (tests, `swift run`) they come from QISCore's resource bundle.
+public enum BundledResources {
+    public static func url(_ name: String, _ ext: String) -> URL {
+        if let u = Bundle.main.url(forResource: name, withExtension: ext) { return u }
+        return Bundle.module.url(forResource: name, withExtension: ext)
+            ?? Bundle.module.bundleURL.appendingPathComponent("\(name).\(ext)")
+    }
+}

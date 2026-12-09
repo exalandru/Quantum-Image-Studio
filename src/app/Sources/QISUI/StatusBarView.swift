@@ -1,4 +1,6 @@
 import QISCore
+import QuantumModels
+import QuantumStore
 import SwiftUI
 
 struct StatusBarView: View {
@@ -30,36 +32,34 @@ struct StatusBarView: View {
                 }
             }
 
-            // Active model installation progress (background or foreground)
-            if let inst = app.installProgress {
+            // The running download, visible while the Models sheet is closed
+            if !app.showModels, let d = app.activeDownload {
                 HStack(spacing: Theme.s1) {
                     QISSpinner()
                     Button {
-                        if let m = Catalogue.model(id: inst.modelID) {
-                            app.openInstallSheet(for: m)
-                        }
+                        app.openModels()
                     } label: {
-                        Text(installStatusText(inst))
+                        Text("Downloading \(d.row.title) · \(Int((d.progress.fraction * 100).rounded())) %…")
                             .foregroundStyle(Theme.accent)
                     }
                     .buttonStyle(.qisPlain)
-                    .help("Show installation progress")
+                    .help("Show the Models sheet")
 
                     Button {
-                        app.cancelInstall()
+                        app.models.cancel()
                     } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(Theme.muted)
                     }
                     .buttonStyle(.qisPlain)
-                    .help("Cancel installation")
+                    .help("Cancel the download")
                 }
             }
 
             Spacer(minLength: Theme.s2)
 
-            Text("Models \(abbreviatedPath(app.settings.modelsDirectory)) · \(app.freeDiskGB) GB free")
+            Text("Models \(abbreviatedPath(app.models.storePath)) · \(app.freeDiskGB) GB free")
                 .foregroundStyle(Theme.muted)
         }
         .font(Theme.fontXS())
@@ -92,30 +92,6 @@ struct StatusBarView: View {
             return "Ready"
         case .generating(let label):
             return "Generating · \(label)"
-        }
-    }
-
-    private func installStatusText(_ inst: InstallProgress) -> String {
-        let modelLabel = Catalogue.model(id: inst.modelID)?.label ?? inst.modelID
-        let pct = Int((inst.overallFraction * 100.0).rounded())
-        switch inst.phase {
-        case .checkingDisk:
-            return "Checking disk for \(modelLabel)…"
-        case .downloading:
-            return "Downloading \(modelLabel) (\(inst.downloadFileIndex + 1)/\(max(1, inst.downloadFileCount))) · \(pct)%"
-        case .waitingForGPU:
-            return "Waiting for GPU to convert \(modelLabel)…"
-        case .converting:
-            if let comp = inst.convertComponent, inst.convertTensors > 0 {
-                return "Converting \(modelLabel) (\(inst.bits)b) · \(comp.replacingOccurrences(of: "_", with: " ")) \(inst.convertTensor)/\(inst.convertTensors)"
-            }
-            return "Converting \(modelLabel) (\(inst.bits)b) · \(pct)%"
-        case .verifying:
-            return "Verifying \(modelLabel)…"
-        case .cleaningUp:
-            return "Cleaning up \(modelLabel)…"
-        case .completed, .cancelled, .failed:
-            return modelLabel
         }
     }
 

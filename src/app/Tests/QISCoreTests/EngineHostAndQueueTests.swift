@@ -4,6 +4,7 @@ import ImageIO
 import XCTest
 @testable import QISCore
 
+@MainActor
 final class EngineHostAndQueueTests: XCTestCase {
     private func makeTempDir(_ prefix: String = "qis-eq") throws -> URL {
         let dir = FileManager.default.temporaryDirectory
@@ -26,34 +27,6 @@ final class EngineHostAndQueueTests: XCTestCase {
             return alt
         }
         throw XCTSkip("FakeQISEngine binary not found at \(direct.path)")
-    }
-
-    /// Populates a synthetic converted model directory for Krea 2 Turbo so WeightsResolver passes.
-    private func populateFakeKrea2Weights(in modelsDir: URL) throws {
-        let krea = try XCTUnwrap(Catalogue.model(id: "krea-2-turbo"))
-        let dir = WeightsResolver.convertedDirectory(for: krea, bits: 8, in: modelsDir)
-        let fm = FileManager.default
-        let payload = Data([0x01, 0x02, 0x03, 0x04])
-        let weightURL = dir.appendingPathComponent("transformer/diffusion_pytorch_model.safetensors")
-        try fm.createDirectory(at: weightURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try payload.write(to: weightURL)
-        let sha = SHA256.hash(data: payload).map { String(format: "%02x", $0) }.joined()
-        let manifest = QISModelManifest(
-            family: krea.family.rawValue,
-            modelId: krea.id,
-            bits: 8,
-            components: [
-                "transformer": QISComponentManifest(
-                    quantized: true,
-                    bits: 8,
-                    groupSize: 64,
-                    files: [QISManifestFile(path: "transformer/diffusion_pytorch_model.safetensors", bytes: Int64(payload.count), sha256: sha)],
-                    totalBytes: Int64(payload.count)
-                ),
-            ]
-        )
-        let data = try JSONEncoder().encode(manifest)
-        try data.write(to: dir.appendingPathComponent(QISModelManifest.filename))
     }
 
     // MARK: - Protocol Event Parser
@@ -113,9 +86,8 @@ final class EngineHostAndQueueTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
 
         let paths = Paths(root: root.appendingPathComponent("data", isDirectory: true))
-        let modelsDir = root.appendingPathComponent("models", isDirectory: true)
-        try populateFakeKrea2Weights(in: modelsDir)
-        try Settings(modelsDirectory: modelsDir.path).save(to: paths.settingsURL)
+        let env = try await TestStoreEnv.make(); defer { env.cleanUp() }
+        try await env.install("krea-2-turbo")
 
         let reqLog = root.appendingPathComponent("requests.jsonl")
         let fakeExe = try fakeEngineURL()
@@ -129,7 +101,7 @@ final class EngineHostAndQueueTests: XCTestCase {
             ]
         ))
         let store = try Store(paths: paths)
-        let queue = GenerationQueue(store: store, engine: host)
+        let queue = GenerationQueue(store: store, engine: host, models: env.source)
 
         let progressLock = NSLock()
         var observedProgress: [QueueProgress] = []
@@ -225,9 +197,8 @@ final class EngineHostAndQueueTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
 
         let paths = Paths(root: root.appendingPathComponent("data", isDirectory: true))
-        let modelsDir = root.appendingPathComponent("models", isDirectory: true)
-        try populateFakeKrea2Weights(in: modelsDir)
-        try Settings(modelsDirectory: modelsDir.path).save(to: paths.settingsURL)
+        let env = try await TestStoreEnv.make(); defer { env.cleanUp() }
+        try await env.install("krea-2-turbo")
 
         let fakeExe = try fakeEngineURL()
         let host = EngineHost(config: EngineHost.Config(
@@ -239,7 +210,7 @@ final class EngineHostAndQueueTests: XCTestCase {
             ]
         ))
         let store = try Store(paths: paths)
-        let queue = GenerationQueue(store: store, engine: host)
+        let queue = GenerationQueue(store: store, engine: host, models: env.source)
 
         let enteredSecondImage = expectation(description: "entered image index 1")
         enteredSecondImage.assertForOverFulfill = false
@@ -310,9 +281,8 @@ final class EngineHostAndQueueTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
 
         let paths = Paths(root: root.appendingPathComponent("data", isDirectory: true))
-        let modelsDir = root.appendingPathComponent("models", isDirectory: true)
-        try populateFakeKrea2Weights(in: modelsDir)
-        try Settings(modelsDirectory: modelsDir.path).save(to: paths.settingsURL)
+        let env = try await TestStoreEnv.make(); defer { env.cleanUp() }
+        try await env.install("krea-2-turbo")
 
         let fakeExe = try fakeEngineURL()
         let host = EngineHost(config: EngineHost.Config(
@@ -321,7 +291,7 @@ final class EngineHostAndQueueTests: XCTestCase {
             environment: ["FAKE_ENGINE_MODE": "succeed", "FAKE_ENGINE_STEP_DELAY_MS": "30"]
         ))
         let store = try Store(paths: paths)
-        let queue = GenerationQueue(store: store, engine: host)
+        let queue = GenerationQueue(store: store, engine: host, models: env.source)
 
         let firstStarted = expectation(description: "first job started")
         firstStarted.assertForOverFulfill = false
@@ -355,7 +325,7 @@ final class EngineHostAndQueueTests: XCTestCase {
         XCTAssertEqual(try store.getGeneration(id: g2.id)?.status, .queued)
 
         // A new Queue instance reads persisted paused state
-        let queue2 = GenerationQueue(store: store, engine: host)
+        let queue2 = GenerationQueue(store: store, engine: host, models: env.source)
         XCTAssertTrue(queue2.isPaused)
 
         // Resume runs the second job and persists queuePaused = false
@@ -374,9 +344,8 @@ final class EngineHostAndQueueTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
 
         let paths = Paths(root: root.appendingPathComponent("data", isDirectory: true))
-        let modelsDir = root.appendingPathComponent("models", isDirectory: true)
-        try populateFakeKrea2Weights(in: modelsDir)
-        try Settings(modelsDirectory: modelsDir.path).save(to: paths.settingsURL)
+        let env = try await TestStoreEnv.make(); defer { env.cleanUp() }
+        try await env.install("krea-2-turbo")
 
         let marker = root.appendingPathComponent("killed.marker")
         let fakeExe = try fakeEngineURL()
@@ -390,7 +359,7 @@ final class EngineHostAndQueueTests: XCTestCase {
             ]
         ))
         let store = try Store(paths: paths)
-        let queue = GenerationQueue(store: store, engine: host)
+        let queue = GenerationQueue(store: store, engine: host, models: env.source)
         try queue.start()
 
         let project = try store.createProject(title: "Respawn")
@@ -503,6 +472,7 @@ final class EngineHostAndQueueTests: XCTestCase {
         let fakeExe = try fakeEngineURL()
         let host = EngineHost(config: EngineHost.Config(executable: fakeExe))
         let store = try Store(paths: paths)
+        let env = try await TestStoreEnv.make(); defer { env.cleanUp() }
 
         let project = try store.createProject(title: "Crash")
         let gQ = try store.appendGeneration(
@@ -513,7 +483,7 @@ final class EngineHostAndQueueTests: XCTestCase {
         )
         try store.transitionGeneration(id: gR.id, to: .running)
 
-        let queue = GenerationQueue(store: store, engine: host)
+        let queue = GenerationQueue(store: store, engine: host, models: env.source)
         let marked = try queue.start()
         XCTAssertEqual(marked, 2)
         await queue.waitUntilIdle()
@@ -532,14 +502,13 @@ final class EngineHostAndQueueTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
 
         let paths = Paths(root: root.appendingPathComponent("data", isDirectory: true))
-        let emptyModelsDir = root.appendingPathComponent("empty-models", isDirectory: true)
-        try FileManager.default.createDirectory(at: emptyModelsDir, withIntermediateDirectories: true)
-        try Settings(modelsDirectory: emptyModelsDir.path).save(to: paths.settingsURL)
+        // Nothing installed in the store: the job fails before the engine is spawned.
+        let env = try await TestStoreEnv.make(); defer { env.cleanUp() }
 
         let fakeExe = try fakeEngineURL()
         let host = EngineHost(config: EngineHost.Config(executable: fakeExe))
         let store = try Store(paths: paths)
-        let queue = GenerationQueue(store: store, engine: host)
+        let queue = GenerationQueue(store: store, engine: host, models: env.source)
         try queue.start()
 
         let project = try store.createProject(title: "Missing Weights")
@@ -578,7 +547,7 @@ final class EngineHostAndQueueTests: XCTestCase {
         let req = try Catalogue.buildGenerateRequest(
             model: krea,
             parameters: GenerationParameters(requestID: "err-1", prompt: "hi", width: 512, height: 512, steps: 2),
-            weights: ResolvedWeightPaths(converted: URL(fileURLWithPath: "/models/krea-2-turbo/q8")),
+            weights: TestWeights.sample(),
             images: [EngineGenerateImageTarget(seed: 1, out: root.appendingPathComponent("o.png").path)]
         )
         let outcome = try await failHost.generate(req)

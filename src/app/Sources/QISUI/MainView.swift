@@ -198,14 +198,10 @@ public struct MainView: View {
 
                 StatusBarView(app: app)
             }
+            .blur(radius: ModelsOverlay.blur(open: app.showModels))
 
-            if let sheetModel = app.installSheetModel {
-                InstallModelSheet(app: app, model: sheetModel)
-                    .zIndex(50)
-            }
-
-            if app.showRewriterInstallSheet {
-                InstallRewriterSheet(app: app)
+            if app.showModels {
+                ModelsOverlay(app: app)
                     .zIndex(50)
             }
 
@@ -249,8 +245,11 @@ public struct MainView: View {
         .preferredColorScheme(.dark)
         .ignoresSafeArea(.container, edges: .top)
         .onReceive(statusTimer) { _ in
-            app.refreshWeightsAndDisk()
             app.syncEngineState()
+        }
+        // Another suite app (the Portal) may have changed the store while QIS was in the background.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            app.refreshWeightsAndDisk()
         }
         .alert(
             "Delete project?",
@@ -286,57 +285,6 @@ public struct MainView: View {
             }
         } message: { item in
             Text(verbatim: "Delete this \(item.width)×\(item.height) image (seed \(item.storedImage.seed))? This cannot be undone.")
-        }
-        .alert(
-            "Remove model?",
-            isPresented: Binding(
-                get: { app.modelPendingRemove != nil },
-                set: { if !$0 { app.modelPendingRemove = nil } }
-            ),
-            presenting: app.modelPendingRemove
-        ) { item in
-            Button("Remove", role: .destructive) {
-                app.performRemoveModel(item)
-            }
-            Button("Cancel", role: .cancel) {
-                app.modelPendingRemove = nil
-            }
-        } message: { item in
-            let freed = InstallModelSheet.formatGB(item.bytes)
-            Text("Remove \(item.model.label) (\(item.bits) bits)? This will free \(freed) on disk. You can install it again later.")
-        }
-        .alert(
-            "Delete original weights?",
-            isPresented: Binding(
-                get: { app.originalWeightsPendingDelete != nil },
-                set: { if !$0 { app.originalWeightsPendingDelete = nil } }
-            ),
-            presenting: app.originalWeightsPendingDelete
-        ) { item in
-            Button("Delete", role: .destructive) {
-                app.performDeleteOriginalWeights(item)
-            }
-            Button("Cancel", role: .cancel) {
-                app.originalWeightsPendingDelete = nil
-            }
-        } message: { item in
-            let repos = AppModel.formatRepoList(item.plan.presentRepoIDs)
-            let freed = AppModel.formatByteSize(item.plan.freedBytes)
-            Text("Delete \(repos) from the source cache? This will free \(freed) on disk. QIS keeps working; changing precision will download the model again.")
-        }
-        .alert(
-            "Remove Prompt Rewriter?",
-            isPresented: $app.confirmRemoveRewriterAlert
-        ) {
-            Button("Remove", role: .destructive) {
-                app.performRemoveRewriter()
-            }
-            Button("Cancel", role: .cancel) {
-                app.confirmRemoveRewriterAlert = false
-            }
-        } message: {
-            let freed = InstallModelSheet.formatGB(app.rewriterInstalledBytes)
-            Text("Remove Gemma 4 E4B? This will free \(freed) on disk. You can install it again later.")
         }
     }
 }

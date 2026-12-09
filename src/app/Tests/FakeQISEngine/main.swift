@@ -408,13 +408,22 @@ while true {
         let partialURL = URL(fileURLWithPath: outPath + ".partial", isDirectory: true)
         let fm = FileManager.default
 
+        // A1a contract: `weights.files` (upstream path -> absolute file), no `variant`, `h3image` | `anima` only.
+        let upstreamFiles = ((obj["weights"] as? [String: Any])?["files"] as? [String: String]) ?? [:]
         if convertMode == "fail" {
             emit(["event": "error", "id": id, "code": errorCode, "message": errorMessage])
+        } else if family != "h3image" && family != "anima" {
+            emit(["event": "error", "id": id, "code": "invalid", "message": "convert supports h3image and anima only"])
+        } else if upstreamFiles.isEmpty || obj["variant"] != nil {
+            emit(["event": "error", "id": id, "code": "invalid", "message": "convert needs weights.files and takes no variant"])
         } else {
             try? fm.removeItem(at: partialURL)
             try? fm.createDirectory(at: partialURL, withIntermediateDirectories: true)
 
-            let components = ["text_encoder", "transformer", "vae", "tokenizer"]
+            // h3image: transformer + vae + tokenizer (the text encoder is the published one); anima: both DiTs and the rest.
+            let components = family == "h3image"
+                ? ["transformer", "vae", "tokenizer"]
+                : ["text_encoder", "text_conditioner", "transformer_aesthetic", "transformer_turbo", "vae", "tokenizer", "t5_tokenizer"]
             var bytesWritten: Int64 = 0
             var wasCancelled = false
 
@@ -452,12 +461,15 @@ while true {
                 // Write a valid qis-model.json + dummy files with real SHA-256 (or corrupted if convertMode == "corrupt_sha")
                 var compManifests: [String: Any] = [:]
                 var totalBytes: Int64 = 0
-                let fileSpecs: [(String, String, Bool)] = [
-                    ("text_encoder", "text_encoder/model.safetensors", true),
-                    ("transformer", "transformer/diffusion_pytorch_model.safetensors", true),
-                    ("vae", "vae/diffusion_pytorch_model.safetensors", false),
-                    ("tokenizer", "tokenizer/tokenizer.json", false),
-                ]
+                let fileSpecs: [(String, String, Bool)] = components.map { comp in
+                    switch comp {
+                    case "vae": return (comp, "vae/diffusion_pytorch_model.safetensors", false)
+                    case "tokenizer", "t5_tokenizer": return (comp, "\(comp)/tokenizer.json", false)
+                    case "text_conditioner": return (comp, "text_conditioner/model.safetensors", false)
+                    case "text_encoder": return (comp, "text_encoder/model.safetensors", true)
+                    default: return (comp, "\(comp)/diffusion_pytorch_model.safetensors", true)
+                    }
+                }
                 for (compName, relPath, isQuant) in fileSpecs {
                     let payload = Data("fake-\(family)-q\(bits)-\(compName)".utf8)
                     let fileURL = partialURL.appendingPathComponent(relPath, isDirectory: false)
@@ -483,6 +495,7 @@ while true {
                 let manifestObj: [String: Any] = [
                     "formatVersion": 1,
                     "family": family,
+                    "modelId": (obj["modelId"] as? String) ?? family,
                     "bits": bits,
                     "groupSize": 64,
                     "predicateVersion": 1,

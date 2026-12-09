@@ -1,0 +1,18 @@
+{
+  "cmd" : "upscale",
+  "model" : "photo",
+  "scale" : 2,
+  "weights" : {
+    "models" : [
+      {
+        "bits" : 0,
+        "files" : {
+          "model\/model.safetensors" : "<blob>"
+        },
+        "groupSize" : 0,
+        "modelId" : "realesrgan-x4plus",
+        "variant" : "native"
+      }
+    ]
+  }
+}

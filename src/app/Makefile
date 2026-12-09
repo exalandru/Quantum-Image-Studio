@@ -36,9 +36,11 @@ app: engine
 	ENGBIN=$$(cd $(ENGINEDIR) && swift build -c release --show-bin-path); \
 	  for b in "$$ENGBIN"/*.bundle; do cp -R "$$b" "$(APP)/Contents/Resources/"; done; \
 	  ls "$(APP)/Contents/Resources" | grep -q 'swift-transformers_Hub.bundle' || { echo "ERROR: engine resource bundles not copied" >&2; exit 1; }
+	@# The QuantumKit packages' resources (QuantumModels: the suite icons; QuantumUI) are read through their SwiftPM resource bundles.
+	cp -R "$$(swift build -c release --show-bin-path)"/QuantumKit_*.bundle "$(APP)/Contents/Resources/"
 	cp Info.plist "$(APP)/Contents/Info.plist"
 	cp "$(ROOT)/assets/icons/icon.icns" "$(APP)/Contents/Resources/AppIcon.icns"
-	cp Sources/QISCore/Resources/footprints.json "$(APP)/Contents/Resources/footprints.json"
+	cp Sources/QISCore/Resources/footprints.json Sources/QISCore/Resources/quantum-requirements.json "$(APP)/Contents/Resources/"
 	rm -rf "$(APP)/Contents/Resources/rewrite"
 	cp -R "$(ENGINEDIR)/Resources/rewrite" "$(APP)/Contents/Resources/rewrite"
 	codesign --force --deep -s - "$(APP)"

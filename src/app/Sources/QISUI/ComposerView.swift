@@ -168,7 +168,6 @@ struct ComposerView: View {
                                 .lineLimit(1)
                             if app.generateErrorLabel == nil
                                 && app.installState(for: model) != .notDownloaded
-                                && app.installState(for: model) != .needsUpdate
                                 && !(Catalogue.referenceImageBehavior(for: model) == .unsupported && !app.composerReferenceFilenames.isEmpty) {
                                 KbdBadge(text: "⌘↩", dark: true)
                             }
@@ -412,27 +411,16 @@ private struct ModelPickerMenu: View {
                     entry: entry,
                     state: app.installState(for: entry),
                     installedBits: bits,
-                    canDeleteOriginalWeights: app.canDeleteOriginalWeights(for: entry),
-                    forceMenuOpen: app.forceOpenRowMenuModelID == entry.id,
                     description: app.modelDescription(entry),
                     isSelected: entry.id == app.selectedModelID,
                     onSelect: {
                         app.selectModel(entry.id)
                     },
-                    onChangePrecision: {
-                        app.openInstallSheet(for: entry, replacingBits: bits)
-                    },
-                    onDeleteOriginalWeights: {
-                        app.confirmDeleteOriginalWeights(entry)
-                    },
-                    onRemove: {
-                        app.confirmRemoveModel(entry)
-                    },
                     onInstall: {
-                        app.openInstallSheet(for: entry)
+                        app.showModelMenu = false
+                        app.openModels(forMissing: entry)
                     }
                 )
-                .zIndex(app.forceOpenRowMenuModelID == entry.id ? 10 : 0)
             }
         }
         .padding(Theme.s1)
@@ -453,14 +441,9 @@ private struct ModelMenuRow: View {
     let entry: ModelEntry
     let state: AppModel.ModelInstallState
     let installedBits: Int?
-    let canDeleteOriginalWeights: Bool
-    let forceMenuOpen: Bool
     let description: String
     let isSelected: Bool
     let onSelect: () -> Void
-    let onChangePrecision: () -> Void
-    let onDeleteOriginalWeights: () -> Void
-    let onRemove: () -> Void
     let onInstall: () -> Void
     @State private var hover = false
 
@@ -477,75 +460,6 @@ private struct ModelMenuRow: View {
                     .foregroundStyle(isSelectable ? Theme.text : Theme.faint)
                 Spacer(minLength: Theme.s1)
                 stateTag
-                if installedBits != nil {
-                    Menu {
-                        Button("Change precision…") {
-                            onChangePrecision()
-                        }
-                        Divider()
-                        if canDeleteOriginalWeights {
-                            Button("Delete original weights…", role: .destructive) {
-                                onDeleteOriginalWeights()
-                            }
-                        }
-                        Button("Remove", role: .destructive) {
-                            onRemove()
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: Theme.iconSm, weight: .regular))
-                            .foregroundStyle(Theme.muted)
-                            .frame(width: Theme.tagH, height: Theme.tagH)
-                            .contentShape(Rectangle())
-                    }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                    .pointerCursor()
-                    .help("Model options")
-                    .overlay(alignment: .topTrailing) {
-                        if forceMenuOpen {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Change precision…")
-                                    .font(Theme.fontSM())
-                                    .foregroundStyle(Theme.text)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                Divider()
-                                    .overlay(Theme.line)
-                                    .padding(.vertical, 2)
-                                if canDeleteOriginalWeights {
-                                    Text("Delete original weights…")
-                                        .font(Theme.fontSM())
-                                        .foregroundStyle(Theme.down)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 5)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .background(RoundedRectangle(cornerRadius: 6).fill(Theme.downTint))
-                                }
-                                Text("Remove")
-                                    .font(Theme.fontSM())
-                                    .foregroundStyle(Theme.down)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            .padding(5)
-                            .frame(width: 210)
-                            .background(
-                                RoundedRectangle(cornerRadius: Theme.radius)
-                                    .fill(Theme.panel)
-                                    .shadow(color: .black.opacity(0.8), radius: 18, y: 8)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: Theme.radius)
-                                    .stroke(Theme.line, lineWidth: 1)
-                            )
-                            .offset(x: 214, y: -4)
-                        }
-                    }
-                }
             }
             Text(description)
                 .font(Theme.fontXS())
@@ -569,15 +483,8 @@ private struct ModelMenuRow: View {
             }
         }
         .contextMenu {
-            if installedBits != nil {
-                Button("Change precision…") { onChangePrecision() }
-                Divider()
-                if canDeleteOriginalWeights {
-                    Button("Delete original weights…", role: .destructive) { onDeleteOriginalWeights() }
-                }
-                Button("Remove", role: .destructive) { onRemove() }
-            } else if entry.status == .available {
-                Button("Install…") { onInstall() }
+            if installedBits == nil, entry.status == .available {
+                Button("Get…") { onInstall() }
             }
         }
     }
@@ -589,8 +496,6 @@ private struct ModelMenuRow: View {
             Tag(text: installedBits.map { "Loaded · \($0) bits" } ?? "Loaded", style: .live)
         case .onDisk:
             Tag(text: installedBits.map { "On disk · \($0) bits" } ?? "On disk", style: .plain)
-        case .needsUpdate:
-            Tag(text: "Needs update", style: .warn)
         case .notDownloaded:
             Tag(text: "Not downloaded", style: .warn)
         case .comingSoon:

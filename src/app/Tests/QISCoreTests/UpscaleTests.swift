@@ -7,70 +7,7 @@ import UniformTypeIdentifiers
 import XCTest
 @testable import QISCore
 
-private final class FakeUpscalerDownloader: WeightsDownloading, @unchecked Sendable {
-    private let lock = NSLock()
-    var delayMs: Int = 5
-    var shouldFail: Error?
-    var downloadCount = 0
-    private var cancelled = false
-    var onStarted: (@Sendable () -> Void)?
-
-    func cancel() {
-        lock.withLock { cancelled = true }
-    }
-
-    func downloadFiles(
-        repoID: String,
-        revision: String,
-        files: [String],
-        into cacheDirectory: URL,
-        modelID: String,
-        onProgress: (@Sendable (WeightsDownloadProgress) -> Void)?
-    ) async throws {
-        lock.withLock {
-            downloadCount += 1
-            cancelled = false
-        }
-        onStarted?()
-
-        if let err = lock.withLock({ shouldFail }) {
-            throw err
-        }
-
-        let fm = FileManager.default
-        let snapDir = cacheDirectory
-            .appendingPathComponent("hub", isDirectory: true)
-            .appendingPathComponent(WeightsResolver.hubFolderName(for: repoID), isDirectory: true)
-            .appendingPathComponent("snapshots", isDirectory: true)
-            .appendingPathComponent(revision, isDirectory: true)
-
-        for (idx, rel) in files.enumerated() {
-            if lock.withLock({ cancelled }) || Task.isCancelled {
-                throw WeightsDownloadError.cancelled
-            }
-            if delayMs > 0 {
-                try? await Task.sleep(nanoseconds: UInt64(delayMs) * 1_000_000)
-            }
-            if lock.withLock({ cancelled }) || Task.isCancelled {
-                throw WeightsDownloadError.cancelled
-            }
-            let fileURL = snapDir.appendingPathComponent(rel, isDirectory: false)
-            try fm.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let payload = Data("fake-esrgan-\(repoID)-\(rel)".utf8)
-            try payload.write(to: fileURL)
-            onProgress?(WeightsDownloadProgress(
-                modelID: modelID,
-                currentFile: rel,
-                fileIndex: idx,
-                fileCount: files.count,
-                bytesDownloaded: Int64(payload.count),
-                totalBytes: Int64(payload.count),
-                bytesPerSecond: 100_000
-            ))
-        }
-    }
-}
-
+@MainActor
 final class UpscaleTests: XCTestCase {
     private func makeTempDir(_ prefix: String = "qis-u1") throws -> URL {
         let dir = FileManager.default.temporaryDirectory
@@ -93,15 +30,6 @@ final class UpscaleTests: XCTestCase {
         throw XCTSkip("FakeQISEngine binary not found at \(direct.path)")
     }
 
-    private func builtRealEngineURL() -> URL {
-        URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("src/engine/.build/release/qis-engine", isDirectory: false)
-    }
 
     private func writePNG(to url: URL, width: Int, height: Int, rgb: (UInt8, UInt8, UInt8) = (120, 180, 220)) throws {
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
@@ -131,31 +59,6 @@ final class UpscaleTests: XCTestCase {
         XCTAssertTrue(CGImageDestinationFinalize(dest))
     }
 
-    private func populateFakeKrea2Weights(in modelsDir: URL) throws {
-        let krea = try XCTUnwrap(Catalogue.model(id: "krea-2-turbo"))
-        let dir = WeightsResolver.convertedDirectory(for: krea, bits: 8, in: modelsDir)
-        let payload = Data([0x01, 0x02, 0x03, 0x04])
-        let weightURL = dir.appendingPathComponent("transformer/diffusion_pytorch_model.safetensors")
-        try FileManager.default.createDirectory(at: weightURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try payload.write(to: weightURL)
-        let sha = SHA256.hash(data: payload).map { String(format: "%02x", $0) }.joined()
-        let manifest = QISModelManifest(
-            family: krea.family.rawValue,
-            modelId: krea.id,
-            bits: 8,
-            components: [
-                "transformer": QISComponentManifest(
-                    quantized: true,
-                    bits: 8,
-                    groupSize: 64,
-                    files: [QISManifestFile(path: "transformer/diffusion_pytorch_model.safetensors", bytes: Int64(payload.count), sha256: sha)],
-                    totalBytes: Int64(payload.count)
-                ),
-            ]
-        )
-        try JSONEncoder().encode(manifest).write(to: dir.appendingPathComponent(QISModelManifest.filename))
-    }
-
     // MARK: - 1. Upscaler Catalogue & Guard
 
     func testUpscalerCatalogueNotInGenerationCatalogueOrStatusBar() {
@@ -167,14 +70,10 @@ final class UpscaleTests: XCTestCase {
 
         // Upscalers catalogue has photo & illustration with pinned revisions and expected sizes
         XCTAssertEqual(Upscalers.all.map(\.upscalerID), [.photo, .illustration])
-        XCTAssertEqual(Upscalers.photo.hfRepoID, "mlx-community/Real-ESRGAN-x4plus")
-        XCTAssertEqual(Upscalers.photo.snapshotRevision, "16c284e716eeec6a5634154c813b9148d35e8ea8")
-        XCTAssertEqual(Upscalers.photo.filename, "model.safetensors")
+        XCTAssertEqual(Upscalers.photo.storeModelId, "realesrgan-x4plus")
         XCTAssertEqual(Upscalers.photo.sizeMB, 34)
 
-        XCTAssertEqual(Upscalers.illustration.hfRepoID, "mlx-community/Real-ESRGAN-x4plus-anime-6B")
-        XCTAssertEqual(Upscalers.illustration.snapshotRevision, "5fa0cb713afb4daa2c4146c615f10cec886a8759")
-        XCTAssertEqual(Upscalers.illustration.filename, "model.safetensors")
+        XCTAssertEqual(Upscalers.illustration.storeModelId, "realesrgan-x4plus-anime-6b")
         XCTAssertEqual(Upscalers.illustration.sizeMB, 9)
 
         // History resolution still recognizes both QDS keys and native IDs with .realesrgan family
@@ -215,81 +114,32 @@ final class UpscaleTests: XCTestCase {
         XCTAssertEqual(Upscalers.initialModel(forSourceModelID: "anima", rememberedByKind: rememberedOther), .illustration)
     }
 
-    // MARK: - 3. Download-on-First-Use (source cache hit, download, cancel, failure cleanup)
+    // MARK: - 3. A job never downloads: a missing upscaler fails with the weights code and starts no engine
 
-    func testDownloadOnFirstUseSourceCacheHitCancelAndFailureCleanup() async throws {
-        let root = try makeTempDir("qis-u1-dl")
+    func testUpscaleWithoutInstalledModelFailsAndNeverSpawnsEngine() async throws {
+        let root = try makeTempDir("qis-u1-missing")
         defer { try? FileManager.default.removeItem(at: root) }
-
-        // A. Source cache hit: copies from read-only source cache with 0 network downloads
-        let modelsA = root.appendingPathComponent("models-a", isDirectory: true)
-        let cacheDir = root.appendingPathComponent("hf-cache", isDirectory: true)
-        let cachedSnap = cacheDir
-            .appendingPathComponent("hub", isDirectory: true)
-            .appendingPathComponent(WeightsResolver.hubFolderName(for: Upscalers.photo.hfRepoID), isDirectory: true)
-            .appendingPathComponent("snapshots", isDirectory: true)
-            .appendingPathComponent(Upscalers.photo.snapshotRevision, isDirectory: true)
-        try FileManager.default.createDirectory(at: cachedSnap, withIntermediateDirectories: true)
-        let cachedPayload = Data("cached-photo-weights".utf8)
-        try cachedPayload.write(to: cachedSnap.appendingPathComponent("model.safetensors"))
-
-        let fakeA = FakeUpscalerDownloader()
-        let settingsA = Settings(modelsDirectory: modelsA.path, sourceCacheDirectory: cacheDir.path)
-        XCTAssertFalse(Upscalers.isInstalled(Upscalers.photo, in: modelsA))
-        let dirA = try await Upscalers.ensureInstalled(Upscalers.photo, settings: settingsA, downloader: fakeA)
-        XCTAssertEqual(dirA, Upscalers.weightsDirectory(for: Upscalers.photo, in: modelsA))
-        XCTAssertTrue(Upscalers.isInstalled(Upscalers.photo, in: modelsA))
-        XCTAssertEqual(fakeA.downloadCount, 0, "Source cache hit must not invoke network downloader")
-
-        // B. Network download on first use, then cached on second call
-        let modelsB = root.appendingPathComponent("models-b", isDirectory: true)
-        let fakeB = FakeUpscalerDownloader()
-        let settingsB = Settings(modelsDirectory: modelsB.path, sourceCacheDirectory: nil)
-        _ = try await Upscalers.ensureInstalled(Upscalers.illustration, settings: settingsB, downloader: fakeB)
-        XCTAssertTrue(Upscalers.isInstalled(Upscalers.illustration, in: modelsB))
-        XCTAssertEqual(fakeB.downloadCount, 1)
-        // Second call is an immediate hit
-        _ = try await Upscalers.ensureInstalled(Upscalers.illustration, settings: settingsB, downloader: fakeB)
-        XCTAssertEqual(fakeB.downloadCount, 1)
-
-        // C. Cancel during download cleans up staging and leaves no installed weights
-        let modelsC = root.appendingPathComponent("models-c", isDirectory: true)
-        let fakeC = FakeUpscalerDownloader()
-        fakeC.delayMs = 200
-        let settingsC = Settings(modelsDirectory: modelsC.path, sourceCacheDirectory: nil)
-        fakeC.onStarted = {
-            DispatchQueue.global().asyncAfter(deadline: .now() + 0.03) {
-                fakeC.cancel()
-            }
-        }
-        do {
-            _ = try await Upscalers.ensureInstalled(Upscalers.photo, settings: settingsC, downloader: fakeC)
-            XCTFail("Expected cancelled error")
-        } catch let err as WeightsDownloadError {
-            XCTAssertEqual(err, .cancelled)
-        }
-        XCTAssertFalse(Upscalers.isInstalled(Upscalers.photo, in: modelsC))
-        let upscalersRootC = modelsC.appendingPathComponent("upscalers", isDirectory: true)
-        let leftoverStagingC = ((try? FileManager.default.contentsOfDirectory(atPath: upscalersRootC.path)) ?? [])
-            .filter { $0.hasPrefix(".staging-") }
-        XCTAssertTrue(leftoverStagingC.isEmpty, "Staging dir must be cleaned on cancel")
-
-        // D. Failure cleanup leaves no partial weights or staging dir
-        let modelsD = root.appendingPathComponent("models-d", isDirectory: true)
-        let fakeD = FakeUpscalerDownloader()
-        fakeD.shouldFail = WeightsDownloadError.httpError(file: "model.safetensors", statusCode: 500, message: "Server Error")
-        let settingsD = Settings(modelsDirectory: modelsD.path, sourceCacheDirectory: nil)
-        do {
-            _ = try await Upscalers.ensureInstalled(Upscalers.photo, settings: settingsD, downloader: fakeD)
-            XCTFail("Expected failure error")
-        } catch {
-            // expected
-        }
-        XCTAssertFalse(Upscalers.isInstalled(Upscalers.photo, in: modelsD))
-        let upscalersRootD = modelsD.appendingPathComponent("upscalers", isDirectory: true)
-        let leftoverStagingD = ((try? FileManager.default.contentsOfDirectory(atPath: upscalersRootD.path)) ?? [])
-            .filter { $0.hasPrefix(".staging-") }
-        XCTAssertTrue(leftoverStagingD.isEmpty, "Staging dir must be cleaned on failure")
+        let paths = Paths(root: root.appendingPathComponent("data", isDirectory: true))
+        let env = try await TestStoreEnv.make(); defer { env.cleanUp() }
+        let host = EngineHost(config: EngineHost.Config(executable: try fakeEngineURL(), logURL: paths.engineLogURL))
+        let store = try Store(paths: paths)
+        let queue = GenerationQueue(store: store, engine: host, models: env.source, paths: paths)
+        try queue.start()
+        let proj = try store.createProject(title: "No upscaler")
+        let srcFilename = "source.png"
+        try writePNG(to: paths.imageURL(srcFilename), width: 64, height: 64)
+        let up = try store.appendGeneration(
+            projectID: proj.id, prompt: "x", modelID: Upscalers.photo.qdsKey, kind: "upscale", n: 1, width: 256, height: 256, steps: 0,
+            params: GenerationParams(upscaleScale: 4, upscaleModel: UpscalerID.photo.rawValue, sourceImageFilename: srcFilename),
+            seeds: [1], contextImage: srcFilename, createdAt: 1)
+        try queue.enqueue(up)
+        await queue.waitUntilIdle()
+        let after = try XCTUnwrap(store.getGeneration(id: up.id))
+        XCTAssertEqual(after.status, .failed)
+        let msg = try XCTUnwrap(after.error)
+        XCTAssertTrue(msg.contains("code: weights") && msg.contains("not installed"), msg)
+        XCTAssertEqual(host.starts, 0)
+        await queue.shutdown()
     }
 
     // MARK: - 4. Queue Ordering with Mixed Generate / Upscale Jobs & Cancel
@@ -299,9 +149,9 @@ final class UpscaleTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
 
         let paths = Paths(root: root.appendingPathComponent("data", isDirectory: true))
-        let modelsDir = root.appendingPathComponent("models", isDirectory: true)
-        try populateFakeKrea2Weights(in: modelsDir)
-        try Settings(modelsDirectory: modelsDir.path).save(to: paths.settingsURL)
+        let env = try await TestStoreEnv.make(); defer { env.cleanUp() }
+        try await env.install("krea-2-turbo")
+        try await env.install("realesrgan-x4plus")
 
         let reqLog = root.appendingPathComponent("requests.jsonl")
         let host = EngineHost(config: EngineHost.Config(
@@ -317,8 +167,7 @@ final class UpscaleTests: XCTestCase {
         ))
 
         let store = try Store(paths: paths)
-        let fakeDL = FakeUpscalerDownloader()
-        let queue = GenerationQueue(store: store, engine: host, paths: paths, downloader: fakeDL)
+        let queue = GenerationQueue(store: store, engine: host, models: env.source, paths: paths)
         try queue.start()
 
         let proj = try store.createProject(title: "Mixed Queue")
@@ -417,8 +266,16 @@ final class UpscaleTests: XCTestCase {
         XCTAssertEqual(upDone.images[0].sourceFilename, srcFilename)
         XCTAssertEqual(upDone.images[0].width, 256)
         XCTAssertEqual(upDone.images[0].height, 256)
-        XCTAssertEqual(fakeDL.downloadCount, 1)
-        XCTAssertTrue(Upscalers.isInstalled(Upscalers.photo, in: modelsDir))
+        // The upscale job carried the installed store model: weights.models[0] with the blob path of model/model.safetensors
+        let upWeights = try XCTUnwrap(logLines[1]["weights"] as? [String: Any])
+        let upModels = try XCTUnwrap(upWeights["models"] as? [[String: Any]])
+        XCTAssertEqual(upModels.count, 1)
+        XCTAssertEqual(upModels[0]["modelId"] as? String, "realesrgan-x4plus")
+        XCTAssertEqual(upModels[0]["variant"] as? String, "native")
+        XCTAssertEqual(upModels[0]["bits"] as? Int, 0)
+        XCTAssertEqual(upModels[0]["groupSize"] as? Int, 0)
+        let upFiles = try XCTUnwrap(upModels[0]["files"] as? [String: String])
+        XCTAssertTrue(try XCTUnwrap(upFiles["model/model.safetensors"]).hasPrefix(env.root.path))
         let tilesSeen = tileProgressLock.withLock { sawTileProgress }
         XCTAssertEqual(tilesSeen.map(\.0), [1, 2, 3])
 
@@ -577,143 +434,5 @@ final class UpscaleTests: XCTestCase {
         // Deleting base.png cascades to upscaled.png
         XCTAssertTrue(try store.deleteImage(filename: "base.png"))
         XCTAssertNil(try store.getGeneration(id: "u1"))
-    }
-
-    // MARK: - 7. Real Engine: Upscale a Real 1024² Image ×4 with Both Models in Real Queue
-
-    func testRealEngineUpscale1024x1024BothModelsThroughQueue() async throws {
-        let engineURL = builtRealEngineURL()
-        guard FileManager.default.isExecutableFile(atPath: engineURL.path) else {
-            throw XCTSkip("Built qis-engine not found at \(engineURL.path)")
-        }
-
-        let sourceCache = "$QUANTUM_DEV_DATA/AI Models/Diffusion"
-        let cacheURL = URL(fileURLWithPath: sourceCache, isDirectory: true)
-        guard Upscalers.resolveSourceCacheFile(for: Upscalers.photo, in: cacheURL) != nil,
-              Upscalers.resolveSourceCacheFile(for: Upscalers.illustration, in: cacheURL) != nil
-        else {
-            throw XCTSkip("Real-ESRGAN snapshots not present in \(sourceCache)")
-        }
-
-        let tempRoot = try makeTempDir("qis-real-u1")
-        defer { try? FileManager.default.removeItem(at: tempRoot) }
-
-        let paths = Paths(root: tempRoot.appendingPathComponent("data", isDirectory: true))
-        let modelsDir = tempRoot.appendingPathComponent("models", isDirectory: true)
-        try paths.ensureDirectories()
-        let settings = Settings(modelsDirectory: modelsDir.path, sourceCacheDirectory: sourceCache)
-        try settings.save(to: paths.settingsURL)
-
-        let host = EngineHost(config: EngineHost.Config(
-            executable: engineURL,
-            logURL: paths.engineLogURL,
-            environment: ["MLX_CONV_WINOGRAD": "0"],
-            readyTimeoutSeconds: 30
-        ))
-
-        let store = try Store(paths: paths)
-        let queue = GenerationQueue(store: store, engine: host, paths: paths)
-        try queue.start()
-
-        let proj = try store.createProject(title: "Real U1 Upscale")
-        let srcGen = try store.appendGeneration(
-            projectID: proj.id,
-            prompt: "real 1024 test image",
-            modelID: "krea-2-turbo",
-            n: 1,
-            width: 1024,
-            height: 1024,
-            steps: 8,
-            seeds: [1234],
-            createdAt: 1
-        )
-        try store.transitionGeneration(id: srcGen.id, to: .running, now: 2)
-        let srcFilename = "src-1024.png"
-        // Use a real 1024x1024 generated image from build/agents/ when present, else synthetic 1024x1024 PNG.
-        let repoRoot = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let realGenerated1024 = repoRoot.appendingPathComponent("build/agents/s3-bench-1024x1024.png")
-        if FileManager.default.fileExists(atPath: realGenerated1024.path) {
-            try FileManager.default.copyItem(at: realGenerated1024, to: paths.imageURL(srcFilename))
-        } else {
-            try writePNG(to: paths.imageURL(srcFilename), width: 1024, height: 1024)
-        }
-        try store.addImage(generationID: srcGen.id, position: 0, filename: srcFilename, seed: 1234, width: 1024, height: 1024, now: 3)
-        try store.transitionGeneration(id: srcGen.id, to: .completed, now: 4)
-
-        for (idx, upscaler) in [Upscalers.photo, Upscalers.illustration].enumerated() {
-            let upGen = try store.appendGeneration(
-                projectID: proj.id,
-                groupID: srcGen.groupID,
-                prompt: srcGen.prompt,
-                modelID: upscaler.qdsKey,
-                kind: "upscale",
-                n: 1,
-                width: 4096,
-                height: 4096,
-                steps: 0,
-                params: GenerationParams(
-                    upscaleScale: 4,
-                    upscaleModel: upscaler.id,
-                    sourceGenerationID: srcGen.id,
-                    sourceImageFilename: srcFilename
-                ),
-                seeds: [1234],
-                contextImage: srcFilename,
-                createdAt: Double(10 + idx)
-            )
-
-            let tileLock = NSLock()
-            var maxTile = 0
-            var totalTiles = 0
-            let token = queue.addProgressObserver { prog in
-                if let prog, prog.generationID == upGen.id, prog.isUpscale, prog.tiles > 0 {
-                    tileLock.withLock {
-                        maxTile = max(maxTile, prog.tile)
-                        totalTiles = prog.tiles
-                    }
-                }
-            }
-
-            let t0 = CFAbsoluteTimeGetCurrent()
-            try queue.enqueue(upGen)
-            await queue.waitUntilIdle()
-            let elapsed = CFAbsoluteTimeGetCurrent() - t0
-            queue.removeProgressObserver(token)
-
-            let done = try XCTUnwrap(store.getGeneration(id: upGen.id))
-            XCTAssertEqual(done.status, .completed, "Real upscale (\(upscaler.id)) failed: \(done.error ?? "none")")
-            XCTAssertEqual(done.images.count, 1)
-            guard let img = done.images.first else {
-                XCTFail("Missing upscaled image for \(upscaler.id)")
-                continue
-            }
-            XCTAssertEqual(img.width, 4096)
-            XCTAssertEqual(img.height, 4096)
-            XCTAssertEqual(img.sourceFilename, srcFilename)
-
-            let outURL = paths.imageURL(img.filename)
-            XCTAssertTrue(FileManager.default.fileExists(atPath: outURL.path))
-            XCTAssertTrue(FileManager.default.fileExists(atPath: paths.thumbnailURL(img.filename).path))
-
-            let src = try XCTUnwrap(CGImageSourceCreateWithURL(outURL as CFURL, nil))
-            let props = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any])
-            XCTAssertEqual(props[kCGImagePropertyPixelWidth] as? Int, 4096)
-            XCTAssertEqual(props[kCGImagePropertyPixelHeight] as? Int, 4096)
-
-            let (seenMax, seenTotal) = tileLock.withLock { (maxTile, totalTiles) }
-            XCTAssertGreaterThan(seenTotal, 0, "Expected tile progress events for \(upscaler.id)")
-            XCTAssertEqual(seenMax, seenTotal)
-            XCTAssertTrue(Upscalers.isInstalled(upscaler, in: modelsDir))
-
-            print(String(format: "[RealEngineU1] upscale(%@ x4, 1024^2->4096^2)=%.2fs tiles=%d", upscaler.id, elapsed, seenTotal))
-        }
-
-        XCTAssertEqual(host.starts, 1, "Single engine process handles both upscaler models")
-        await queue.shutdown()
     }
 }

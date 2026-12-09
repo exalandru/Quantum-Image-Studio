@@ -1,0 +1,25 @@
+{
+  "cmd" : "generate",
+  "family" : "anima",
+  "steps" : 30,
+  "variant" : "aesthetic",
+  "weights" : {
+    "models" : [
+      {
+        "bits" : 8,
+        "files" : {
+          "t5_tokenizer\/tokenizer.json" : "<blob>",
+          "text_conditioner\/model.safetensors" : "<blob>",
+          "text_encoder\/model.safetensors" : "<blob>",
+          "tokenizer\/tokenizer.json" : "<blob>",
+          "transformer_aesthetic\/diffusion_pytorch_model.safetensors" : "<blob>",
+          "transformer_turbo\/diffusion_pytorch_model.safetensors" : "<blob>",
+          "vae\/diffusion_pytorch_model.safetensors" : "<blob>"
+        },
+        "groupSize" : 64,
+        "modelId" : "anima",
+        "variant" : "q8"
+      }
+    ]
+  }
+}

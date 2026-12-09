@@ -64,12 +64,6 @@ private struct DynamicCodingKey: CodingKey {
 /// Application settings stored as JSON on disk.
 /// Unknown top-level keys are preserved on rewrite so future or external fields are never lost.
 public struct Settings: Codable, Equatable, Sendable {
-    /// Default directory for QIS's own converted models (`~/Library/Application Support/com.exalandru.qis/models`).
-    public static var defaultModelsDirectory: String {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/com.exalandru.qis/models", isDirectory: true)
-            .path
-    }
     public static let defaultEngineIdleSeconds = 300
     /// Project sidebar width in points when expanded: default and the range the resize handle allows.
     public static let defaultSidebarWidth: Double = 280
@@ -81,14 +75,6 @@ public struct Settings: Codable, Equatable, Sendable {
         return min(max(width, sidebarWidthRange.lowerBound), sidebarWidthRange.upperBound)
     }
 
-    /// Directory holding QIS's own converted models (`<modelsDirectory>/<model-id>/q<bits>/`).
-    public var modelsDirectory: String
-    /// Optional read-only Hugging Face cache used as a download source when it already holds the files; never deleted from.
-    public var sourceCacheDirectory: String?
-    /// Optional developer-only local H3 text-encoder directory (`.../FL2VA/text_encoder`). `nil` by default:
-    /// QIS downloads, converts and owns its own copy. Like `sourceCacheDirectory` it is read-only, never
-    /// deleted from, and only used when set.
-    public var h3TextEncoderDirectory: String?
     public var engineIdleSeconds: Int
     public var queuePaused: Bool
     /// Last active workspace tab per project ID (e.g. `"Prompts"`, `"Gallery"`, `"Light Table"`).
@@ -112,36 +98,7 @@ public struct Settings: Codable, Equatable, Sendable {
     public var sidebarWidth: Double?
     public var unknownFields: [String: JSONValue]
 
-    public var modelsDirectoryURL: URL {
-        URL(fileURLWithPath: modelsDirectory, isDirectory: true)
-    }
-
-    public var downloadsDirectoryURL: URL {
-        modelsDirectoryURL.appendingPathComponent(".downloads", isDirectory: true)
-    }
-
-    public var sourceCacheDirectoryURL: URL? {
-        guard let raw = sourceCacheDirectory?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !raw.isEmpty
-        else {
-            return nil
-        }
-        return URL(fileURLWithPath: raw, isDirectory: true)
-    }
-
-    public var h3TextEncoderDirectoryURL: URL? {
-        guard let raw = h3TextEncoderDirectory?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !raw.isEmpty
-        else {
-            return nil
-        }
-        return URL(fileURLWithPath: raw, isDirectory: true)
-    }
-
     public init(
-        modelsDirectory: String = Settings.defaultModelsDirectory,
-        sourceCacheDirectory: String? = nil,
-        h3TextEncoderDirectory: String? = nil,
         engineIdleSeconds: Int = Settings.defaultEngineIdleSeconds,
         queuePaused: Bool = false,
         projectWorkspaces: [String: String] = [:],
@@ -156,9 +113,6 @@ public struct Settings: Codable, Equatable, Sendable {
         sidebarWidth: Double? = nil,
         unknownFields: [String: JSONValue] = [:]
     ) {
-        self.modelsDirectory = modelsDirectory
-        self.sourceCacheDirectory = sourceCacheDirectory
-        self.h3TextEncoderDirectory = h3TextEncoderDirectory
         self.engineIdleSeconds = engineIdleSeconds
         self.queuePaused = queuePaused
         self.projectWorkspaces = projectWorkspaces
@@ -174,10 +128,10 @@ public struct Settings: Codable, Equatable, Sendable {
         self.unknownFields = unknownFields
     }
 
+    /// Keys of the removed model-folder settings (the store owns model files now): dropped on load, never written back.
+    private static let retiredKeys: Set<String> = ["modelsDirectory", "sourceCacheDirectory", "h3TextEncoderDirectory"]
+
     private enum KnownKey: String, CaseIterable {
-        case modelsDirectory
-        case sourceCacheDirectory
-        case h3TextEncoderDirectory
         case engineIdleSeconds
         case queuePaused
         case projectWorkspaces
@@ -195,31 +149,6 @@ public struct Settings: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: DynamicCodingKey.self)
         let knownSet = Set(KnownKey.allCases.map(\.rawValue))
-
-        self.modelsDirectory = try container.decodeIfPresent(
-            String.self,
-            forKey: DynamicCodingKey(stringValue: KnownKey.modelsDirectory.rawValue)
-        ) ?? Settings.defaultModelsDirectory
-
-        let decodedSourceCache = try container.decodeIfPresent(
-            String.self,
-            forKey: DynamicCodingKey(stringValue: KnownKey.sourceCacheDirectory.rawValue)
-        )
-        if let trimmed = decodedSourceCache?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
-            self.sourceCacheDirectory = trimmed
-        } else {
-            self.sourceCacheDirectory = nil
-        }
-
-        let decodedH3TE = try container.decodeIfPresent(
-            String.self,
-            forKey: DynamicCodingKey(stringValue: KnownKey.h3TextEncoderDirectory.rawValue)
-        )
-        if let trimmed = decodedH3TE?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
-            self.h3TextEncoderDirectory = trimmed
-        } else {
-            self.h3TextEncoderDirectory = nil
-        }
 
         self.engineIdleSeconds = try container.decodeIfPresent(
             Int.self,
@@ -274,7 +203,7 @@ public struct Settings: Codable, Equatable, Sendable {
         )
 
         var extras: [String: JSONValue] = [:]
-        for key in container.allKeys where !knownSet.contains(key.stringValue) {
+        for key in container.allKeys where !knownSet.contains(key.stringValue) && !Settings.retiredKeys.contains(key.stringValue) {
             extras[key.stringValue] = try container.decode(JSONValue.self, forKey: key)
         }
         self.unknownFields = extras
@@ -286,13 +215,6 @@ public struct Settings: Codable, Equatable, Sendable {
 
         for (k, v) in unknownFields where !knownSet.contains(k) {
             try container.encode(v, forKey: DynamicCodingKey(stringValue: k))
-        }
-        try container.encode(modelsDirectory, forKey: DynamicCodingKey(stringValue: KnownKey.modelsDirectory.rawValue))
-        if let sourceCacheDirectory, !sourceCacheDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            try container.encode(sourceCacheDirectory, forKey: DynamicCodingKey(stringValue: KnownKey.sourceCacheDirectory.rawValue))
-        }
-        if let h3TextEncoderDirectory, !h3TextEncoderDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            try container.encode(h3TextEncoderDirectory, forKey: DynamicCodingKey(stringValue: KnownKey.h3TextEncoderDirectory.rawValue))
         }
         try container.encode(engineIdleSeconds, forKey: DynamicCodingKey(stringValue: KnownKey.engineIdleSeconds.rawValue))
         try container.encode(queuePaused, forKey: DynamicCodingKey(stringValue: KnownKey.queuePaused.rawValue))

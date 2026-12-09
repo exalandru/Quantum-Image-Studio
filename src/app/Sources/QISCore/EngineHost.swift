@@ -232,24 +232,21 @@ public enum EngineStopReason: String, Equatable, Sendable {
     case died
 }
 
+/// The upstream files of a local conversion by upstream repo path (`PROTOCOL.md` `convert`): path → absolute file in the store's tmp.
 public struct EngineConvertWeights: Codable, Equatable, Sendable {
-    public var root: String
-    public var textEncoder: String?
-    public var companion: String?
+    public var files: [String: String]
 
-    public init(root: String, textEncoder: String? = nil, companion: String? = nil) {
-        self.root = root
-        self.textEncoder = textEncoder
-        self.companion = companion
+    public init(files: [String: String]) {
+        self.files = files
     }
 }
 
-/// Wire payload for `PROTOCOL.md` `convert` request.
+/// Wire payload for `PROTOCOL.md` `convert` request (`h3image` and `anima` only).
 public struct EngineConvertRequest: Codable, Equatable, Sendable {
     public var cmd: String
     public var id: String
     public var family: String
-    public var variant: String?
+    public var modelId: String
     public var weights: EngineConvertWeights
     public var bits: Int
     public var out: String
@@ -257,7 +254,7 @@ public struct EngineConvertRequest: Codable, Equatable, Sendable {
     public init(
         id: String,
         family: String,
-        variant: String? = nil,
+        modelId: String,
         weights: EngineConvertWeights,
         bits: Int,
         out: String
@@ -265,7 +262,7 @@ public struct EngineConvertRequest: Codable, Equatable, Sendable {
         self.cmd = "convert"
         self.id = id
         self.family = family
-        self.variant = variant
+        self.modelId = modelId
         self.weights = weights
         self.bits = bits
         self.out = out
@@ -297,7 +294,7 @@ public struct EngineUpscaleRequest: Codable, Equatable, Sendable {
     public var cmd: String
     public var id: String
     public var model: String
-    public var weights: String
+    public var weights: EngineWeights
     public var input: String
     public var scale: Int
     public var out: String
@@ -305,7 +302,7 @@ public struct EngineUpscaleRequest: Codable, Equatable, Sendable {
     public init(
         id: String,
         model: String,
-        weights: String,
+        weights: EngineWeights,
         input: String,
         scale: Int,
         out: String
@@ -337,13 +334,13 @@ public enum EngineUpscaleOutcome: Equatable, Sendable {
 public struct EngineRewriteRequest: Codable, Equatable, Sendable {
     public var cmd: String
     public var id: String
-    public var weights: String
+    public var weights: EngineWeights
     public var target: String
     public var prompt: String
 
     public init(
         id: String,
-        weights: String,
+        weights: EngineWeights,
         target: String,
         prompt: String
     ) {
@@ -530,6 +527,19 @@ public final class EngineHost: @unchecked Sendable {
     public var idleSecondsProvider: (@Sendable () -> Double)?
     /// Called on a background thread when the child process terminates.
     public var onStop: (@Sendable (EngineStopReason) -> Void)?
+    /// Further listeners of the same event (the model source ends the warm engine's store leases here).
+    private var stopObservers: [@Sendable (EngineStopReason) -> Void] = []
+
+    /// Calls `observer` (on a background thread) whenever the child process terminates, besides `onStop`.
+    public func addStopObserver(_ observer: @escaping @Sendable (EngineStopReason) -> Void) {
+        lock.withLock { stopObservers.append(observer) }
+    }
+
+    private func notifyStopped(_ reason: EngineStopReason) {
+        onStop?(reason)
+        let observers = lock.withLock { stopObservers }
+        for o in observers { o(reason) }
+    }
 
     private let lock = NSLock()
     private var session: ChildSession?
@@ -584,7 +594,7 @@ public final class EngineHost: @unchecked Sendable {
     }
 
     /// Acquires exclusive access to the GPU job slot (FIFO).
-    /// Used by `GenerationQueue` and `ModelInstaller` so a generation waits while a conversion runs
+    /// Used by `GenerationQueue` and the conversion flow so a generation waits while a conversion runs
     /// and vice versa, while downloads run freely in parallel.
     public func acquireGPUSlot() async {
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
@@ -1035,7 +1045,7 @@ public final class EngineHost: @unchecked Sendable {
         upsc?.finish(.died(message: "The engine was stopped", exitCode: 0, signal: nil))
         rw?.finish(.died(message: "The engine was stopped", exitCode: 0, signal: nil))
         unl?.finish(.failure(EngineHostError.writeFailed(message: "The engine was stopped")))
-        onStop?(reason)
+        notifyStopped(reason)
         return activeSession
     }
 
@@ -1431,7 +1441,7 @@ public final class EngineHost: @unchecked Sendable {
             unl.finish(.failure(EngineHostError.writeFailed(message: desc.message)))
         }
         if !wasStopRequested {
-            onStop?(.died)
+            notifyStopped(.died)
         }
     }
 

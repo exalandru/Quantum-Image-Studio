@@ -1,6 +1,8 @@
 import AppKit
 import Foundation
 import QISCore
+import QuantumModels
+import QuantumStore
 import SwiftUI
 
 /// Small in-memory thumbnail cache for project covers and feed tiles.
@@ -77,11 +79,10 @@ public final class AppModel {
     public let store: Store
     public let engine: EngineHost
     public let queue: GenerationQueue
-    public let downloader: WeightsDownloader
-    /// The Hugging Face access token's home (Keychain by default). Shared with every downloader this model creates.
-    public let tokens: TokenStore
-    public let installer: ModelInstaller
-    public let rewriterInstaller: RewriterInstaller
+    /// The shared model store: the Models sheet's controller, job leases, the warm engine's leases.
+    public let modelSource: ModelSource
+    /// The Models sheet's controller (rows, installs, removal, licences).
+    public var models: AppModels { modelSource.models }
 
     // Persisted settings
     public var settings: QISCore.Settings
@@ -115,59 +116,8 @@ public final class AppModel {
     // Engine & weights status
     public var engineState: EngineUIState = .stopped
     public var loadedModelID: String?
-    var weightsByModelID: [String: ResolvedWeights] = [:]
-    public var sourceCachePresentByModelID: [String: Bool] = [:]
-    public var upscalerInstalledByID: [String: Bool] = [:]
-    public var upscalerInstalledBytesByID: [String: Int64] = [:]
-    public var upscalerInstallProgressByID: [String: Double] = [:]
-    public var upscalerInstallErrorByID: [String: String] = [:]
-    private var upscalerInstallTasks: [String: Task<Void, Never>] = [:]
-    private var upscalerDownloaders: [String: any WeightsDownloading] = [:]
-    public var upscalerDownloaderFactory: () -> any WeightsDownloading = { WeightsDownloader() }
-    public var upscalerPendingRemove: (entry: UpscalerEntry, bytes: Int64)?
-    public var rewriterInstalled: Bool = false
-    public var rewriterInstalledBytes: Int64 = 0
-    var freeDiskGB: Int = 0
-
-    // Download & install state
-    public var installSheetModel: ModelEntry?
-    public var installSheetReplacingBits: Int?
-    public var installProgress: InstallProgress?
-    public var installError: String?
-
-    // Hugging Face access (licence-gated models)
-    /// Whether the token store holds a token (refreshed by `refreshTokenState()`, never read per render).
-    public private(set) var tokenIsSet: Bool = false
-    /// What the last probe said about the saved token (Settings tag): `.unchecked` until a probe ran.
-    public var tokenAccess: AccessState = .unchecked
-    /// The Settings field's draft while the user changes the token (`nil`: not editing).
-    public var tokenDraft: String? = nil
-    /// Install sheet: result of the last access probe of the sheet's model.
-    public var accessState: AccessState = .unchecked
-    /// Install sheet: the gate (repository) the last non-ok probe stopped at.
-    public var accessGate: Gate?
-    /// Install sheet: the token field's content.
-    public var tokenField: String = ""
-    /// Install sheet: outline the token field (an install was attempted without a token).
-    public var tokenOutlined: Bool = false
-    /// Where `HFAccess` probes (tests point this at a stub) and with which session configuration.
-    public var accessBaseURL: URL = URL(string: "https://huggingface.co")!
-    public var accessSessionConfiguration: URLSessionConfiguration = .ephemeral
-    private var installTask: Task<Void, Never>?
-    var modelPendingRemove: (model: ModelEntry, bits: Int, bytes: Int64)?
-    public var originalWeightsPendingDelete: (model: ModelEntry, plan: OriginalWeightsPlan)?
-
-    // Rewriter component install & removal state
-    public enum RewriterPendingAction: Equatable {
-        case enableEnhance
-        case submitIdeogramGenerate
-    }
-    public var showRewriterInstallSheet: Bool = false
-    public var rewriterInstallProgress: RewriterInstallProgress?
-    public var rewriterInstallError: String?
-    private var rewriterInstallTask: Task<Void, Never>?
-    private var rewriterPendingAction: RewriterPendingAction?
-    var confirmRemoveRewriterAlert: Bool = false
+    /// The Models sheet (QuantumModels) is open; the row a composer action asked for is `models.focus`.
+    public var showModels: Bool = false
 
     // Composer state
     public var prompt: String = "" {
@@ -187,7 +137,6 @@ public final class AppModel {
     public var composerReferenceFilenames: [String] = []
     public var forceHoverTileFilename: String? = nil
     public var forceExpandEnhancedPromptGroupID: String? = nil
-    public var forceOpenRowMenuModelID: String? = nil
     var promptError: Bool = false
     var generateErrorLabel: String?
     public var selectedModelID: String = "krea-2-turbo"
@@ -239,10 +188,10 @@ public final class AppModel {
     public static let aspectOptions = ["Auto", "1:1", "4:3", "3:2", "16:9", "21:9"]
     public static let resolutionOptions: [Double] = [0.25, 1.0, 2.0, 4.0]
 
-    public init(paths: Paths = Paths.standard(), tokens: TokenStore = KeychainTokenStore(), downloader: WeightsDownloader? = nil) {
+    public init(paths: Paths = Paths.standard(), modelSource: ModelSource? = nil) {
         self.paths = paths
-        self.tokens = tokens
-        self.upscalerDownloaderFactory = { WeightsDownloader(tokenStore: tokens) }
+        let modelSource = modelSource ?? ModelSource.standard()
+        self.modelSource = modelSource
         let loadedSettings = (try? QISCore.Settings.load(from: paths.settingsURL)) ?? QISCore.Settings()
         self.settings = loadedSettings
         self.sidebarWidth = CGFloat(QISCore.Settings.clampedSidebarWidth(
@@ -263,11 +212,7 @@ public final class AppModel {
         )
         engineConfig.idleCheckInterval = 5.0
         self.engine = EngineHost(config: engineConfig)
-        self.queue = GenerationQueue(store: store, engine: engine, paths: paths)
-        let sharedDownloader = downloader ?? WeightsDownloader(tokenStore: tokens)
-        self.downloader = sharedDownloader
-        self.installer = ModelInstaller(engine: engine, downloader: sharedDownloader)
-        self.rewriterInstaller = RewriterInstaller(downloader: WeightsDownloader(tokenStore: tokens))
+        self.queue = GenerationQueue(store: store, engine: engine, models: modelSource, paths: paths)
         self.queuePaused = queue.isPaused
 
         let settingsURL = paths.settingsURL
@@ -276,11 +221,14 @@ public final class AppModel {
             return Double(s.engineIdleSeconds)
         }
 
+        // The engine's exit ends the warm leases (I5); removing a model it holds warm unloads it first.
+        modelSource.bind(engine: engine)
         self.engine.onStop = { [weak self] _ in
             Task { @MainActor in
                 self?.syncEngineState()
             }
         }
+        modelSource.setQueuedJobCounter { [weak self] ids in self?.queuedJobCount(readingStoreModels: ids) ?? 0 }
 
         // First-launch automatic QDS import when qis.db is empty and QDS playground data exists.
         var initialToast: String?
@@ -388,19 +336,7 @@ public final class AppModel {
     // MARK: - Lifecycle
 
     public func shutdownOnQuit() {
-        installTask?.cancel()
-        installer.cancel()
-        rewriterInstallTask?.cancel()
-        rewriterInstaller.cancel()
-        for task in upscalerInstallTasks.values {
-            task.cancel()
-        }
-        upscalerInstallTasks.removeAll()
-        for dl in upscalerDownloaders.values {
-            dl.cancel()
-        }
-        upscalerDownloaders.removeAll()
-        downloader.cancel()
+        models.cancel()
         engine.stop(reason: .requested)
     }
 
@@ -425,37 +361,9 @@ public final class AppModel {
         queuePaused = queue.isPaused
     }
 
+    /// Re-reads the store (installs, catalogue cache) for the Models rows and the composer's installed state.
     public func refreshWeightsAndDisk() {
-        var map: [String: ResolvedWeights] = [:]
-        var cacheMap: [String: Bool] = [:]
-        for model in Catalogue.models where model.status != .retired {
-            map[model.id] = WeightsResolver.resolve(model: model, settings: settings)
-            cacheMap[model.id] = SourceCacheCleaner.hasOriginalWeights(for: model, settings: settings)
-        }
-        weightsByModelID = map
-        sourceCachePresentByModelID = cacheMap
-        var upMap: [String: Bool] = [:]
-        var upBytesMap: [String: Int64] = [:]
-        for upscaler in Upscalers.all {
-            let installed = Upscalers.isInstalled(upscaler, in: settings.modelsDirectoryURL)
-            upMap[upscaler.id] = installed
-            upBytesMap[upscaler.id] = installed ? Upscalers.installedSizeBytes(upscaler, in: settings.modelsDirectoryURL) : 0
-        }
-        upscalerInstalledByID = upMap
-        upscalerInstalledBytesByID = upBytesMap
-        rewriterInstalled = Rewriter.isInstalled(in: settings.modelsDirectoryURL)
-        rewriterInstalledBytes = rewriterInstalled ? Rewriter.installedSizeBytes(in: settings.modelsDirectoryURL) : 0
-        freeDiskGB = Int(SystemHardware.freeDiskBytes(at: settings.modelsDirectoryURL) / 1_000_000_000)
-    }
-
-    private static func freeDiskSpaceGB(at url: URL) -> Int {
-        let target = FileManager.default.fileExists(atPath: url.path) ? url : url.deletingLastPathComponent()
-        guard let values = try? target.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]),
-              let bytes = values.volumeAvailableCapacityForImportantUsage
-        else {
-            return 0
-        }
-        return Int(bytes / 1_000_000_000)
+        Task { await modelSource.reload() }
     }
 
     func syncEngineState() {
@@ -706,7 +614,6 @@ public final class AppModel {
     enum ModelInstallState: Equatable {
         case loaded
         case onDisk
-        case needsUpdate
         case notDownloaded
         case comingSoon
     }
@@ -718,19 +625,21 @@ public final class AppModel {
         if loadedModelID == model.id && engine.isRunning {
             return .loaded
         }
-        if let resolved = weightsByModelID[model.id] {
-            if resolved.allFilesPresent {
-                return .onDisk
-            }
-            if resolved.needsUpdate {
-                return .needsUpdate
-            }
+        if let need = modelNeed(for: model), modelSource.isInstalled(need) {
+            return .onDisk
         }
         return .notDownloaded
     }
 
+    /// The bits of the precision installed for `model` (8, 6 or 4); nil when it is not installed.
     func installedBits(for model: ModelEntry) -> Int? {
-        weightsByModelID[model.id]?.installedBits
+        guard let need = modelNeed(for: model), let v = modelSource.installedVariant(for: need) else { return nil }
+        switch v {
+        case .q8: return 8
+        case .q6: return 6
+        case .q4: return 4
+        default: return nil
+        }
     }
 
     func modelPickerLabel(for model: ModelEntry) -> String {
@@ -835,9 +744,8 @@ public final class AppModel {
         if composerEnhance {
             composerEnhance = false
         } else {
-            refreshWeightsAndDisk()
             if !rewriterInstalled {
-                openRewriterInstallSheet(pendingAction: .enableEnhance)
+                openModelsForRewriter()
             } else {
                 composerEnhance = true
             }
@@ -1163,17 +1071,8 @@ public final class AppModel {
             return err
         }
         let state = installState(for: selectedModel)
-        if state == .needsUpdate {
-            if installProgress?.modelID == selectedModel.id {
-                return "Updating…"
-            }
-            return "Update \(selectedModel.label)…"
-        }
         if state == .notDownloaded {
-            if installProgress?.modelID == selectedModel.id {
-                return "Installing…"
-            }
-            return "Download \(selectedModel.label)…"
+            return "Get \(selectedModel.label)…"
         }
         if !composerReferenceFilenames.isEmpty {
             switch Catalogue.referenceImageBehavior(for: selectedModel) {
@@ -1195,12 +1094,8 @@ public final class AppModel {
     public func submitGenerate() {
         let model = selectedModel
         let state = installState(for: model)
-        if state == .needsUpdate {
-            openInstallSheet(for: model, replacingBits: installedBits(for: model))
-            return
-        }
         if state == .notDownloaded {
-            openInstallSheet(for: model)
+            openModels(forMissing: model)
             return
         }
 
@@ -1239,9 +1134,8 @@ public final class AppModel {
         let ideogramNeedsRewrite = model.family == .ideogram4 && !IdeogramCaptionHelper.isValidCaptionJSON(trimmed)
         let wantsEnhance = ideogramNeedsRewrite || (model.family != .ideogram4 && composerEnhance)
         if wantsEnhance {
-            refreshWeightsAndDisk()
             if !rewriterInstalled {
-                openRewriterInstallSheet(pendingAction: ideogramNeedsRewrite ? .submitIdeogramGenerate : .enableEnhance)
+                openModelsForRewriter(requestedBy: ideogramNeedsRewrite ? "\(model.label)" : "Enhance")
                 return
             }
         }
@@ -1426,6 +1320,10 @@ public final class AppModel {
         closeUpscalePopover()
 
         let entry = Upscalers.entry(for: model)
+        guard isUpscalerInstalled(entry) else {
+            openModels(forUpscaler: entry)
+            return nil
+        }
         let genID = UUID().uuidString.lowercased()
         let params = GenerationParams(
             upscaleScale: scale,
@@ -1566,7 +1464,7 @@ public final class AppModel {
         let sourceGen = item.generation
         let resolvedModel = Catalogue.resolveForHistory(modelID: sourceGen.modelID)
         if installState(for: resolvedModel) == .notDownloaded {
-            openInstallSheet(for: resolvedModel)
+            openModels(forMissing: resolvedModel)
             return nil
         }
 
@@ -1807,435 +1705,75 @@ public final class AppModel {
         }
     }
 
-    // MARK: - Model Installation & Removal
+    // MARK: - Models (the shared store and its sheet)
 
-    public func openInstallSheet(for model: ModelEntry, replacingBits: Int? = nil) {
-        showModelMenu = false
-        showSettingsPopover = false
-        showQueuePopover = false
-        installError = nil
-        resetInstallAccess()
-        refreshTokenState()
-        installSheetReplacingBits = replacingBits
-        installSheetModel = model
+    /// The store models a composer action needs for `model` (Fibo 2: the dev or the edit-turbo model of the current variant).
+    func modelNeed(for model: ModelEntry) -> ModelNeed? {
+        let variant: String? = model.family == .fibo2 ? fibo2Variant : nil
+        return ModelNeed.generation(model, variant: variant)
     }
 
-    public func closeInstallSheet() {
-        installSheetModel = nil
-        installSheetReplacingBits = nil
-        installError = nil
-        resetInstallAccess()
+    /// Opens the Models sheet. `focus` names the row a composer action needs, and why (the sheet's reason banner).
+    public func openModels(focus: ModelsFocus? = nil) {
+        models.focus = focus
+        if let focus { models.applyFocus(focus) }
+        showModels = true
+        Task { await modelSource.refreshCatalogue() }
     }
 
-    private func resetInstallAccess() {
-        accessState = .unchecked
-        accessGate = nil
-        tokenField = ""
-        tokenOutlined = false
+    public func closeModels() {
+        showModels = false
+        models.focus = nil
     }
 
-    // MARK: - Hugging Face access token
-
-    /// Re-reads whether the token store holds a token (call when the UI that shows it appears).
-    public func refreshTokenState() {
-        tokenIsSet = tokens.read().map { !$0.isEmpty } ?? false
+    /// "<Family> needs <model>." for a model the sheet should offer.
+    private func focus(for need: ModelNeed, requestedBy label: String) -> ModelsFocus {
+        let rowTitle = modelSource.row(for: need)?.title ?? need.title
+        return ModelsFocus(target: need.focusTarget, reason: "\(label) needs \(rowTitle).")
     }
 
-    /// Saves a token to the store; an empty (or whitespace-only) one clears it. Returns false when the store refused it.
-    @discardableResult
-    public func saveToken(_ raw: String) -> Bool {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        var ok = true
-        if trimmed.isEmpty {
-            tokens.clear()
-        } else {
-            ok = tokens.write(trimmed)
+    /// Opens the Models sheet on the model `model` is missing.
+    public func openModels(forMissing model: ModelEntry) {
+        guard let need = modelNeed(for: model) else { openModels(); return }
+        openModels(focus: focus(for: need, requestedBy: model.label))
+    }
+
+    /// Opens the Models sheet on the Gemma rewriter (Enhance, Ideogram captions).
+    public func openModelsForRewriter(requestedBy label: String = "Enhance") {
+        openModels(focus: focus(for: .rewriter, requestedBy: label))
+    }
+
+    /// Opens the Models sheet on an upscaler.
+    public func openModels(forUpscaler entry: UpscalerEntry) {
+        openModels(focus: focus(for: .upscaler(entry), requestedBy: "Upscale"))
+    }
+
+    public var rewriterInstalled: Bool { modelSource.isInstalled(.rewriter) }
+
+    /// The download in progress, for the status bar (shown while the sheet is closed).
+    var activeDownload: (row: ModelRow, progress: DownloadProgress)? {
+        for row in models.rows {
+            if case .downloading(let p)? = models.activities[row.id] { return (row, p) }
         }
-        refreshTokenState()
-        tokenAccess = .unchecked
-        if accessState == .noToken || accessState == .tokenInvalid || accessState == .ok { accessState = .unchecked }
-        return ok
+        return nil
     }
 
-    /// Install sheet "Check access": saves a typed token, then probes every gate of the sheet's model (nothing is downloaded).
-    public func checkAccess() async {
-        guard let model = installSheetModel, !model.gates.isEmpty else { return }
-        _ = await probeGates(of: model)
-    }
+    /// Free space on the store's volume, in GB (status bar).
+    var freeDiskGB: Int { Int(models.effectiveFreeBytes / 1_000_000_000) }
 
-    /// Saves the typed token, probes the model's gates in order and records the outcome. True: every gate resolves.
-    private func probeGates(of model: ModelEntry) async -> Bool {
-        if !tokenField.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            if saveToken(tokenField) { tokenField = "" } else { accessState = .unexpected(status: 0, host: "Keychain"); return false }
-        }
-        guard let token = downloader.resolveToken() else {
-            accessState = .noToken
-            accessGate = model.gates.first
-            tokenOutlined = true
-            return false
-        }
-        tokenOutlined = false
-        accessState = .checking
-        accessGate = nil
-        let result = await HFAccess.checkAll(
-            gates: model.gates, token: token, baseURL: accessBaseURL, sessionConfiguration: accessSessionConfiguration
-        )
-        accessState = result.state
-        accessGate = result.gate
-        if result.state == .ok {
-            tokenAccess = .ok
-        } else if result.state == .tokenInvalid {
-            tokenAccess = .tokenInvalid
-        }
-        return result.state == .ok
-    }
+    func isUpscalerInstalled(_ entry: UpscalerEntry) -> Bool { modelSource.isInstalled(.upscaler(entry)) }
 
-    /// Resolves once the running install task (if any) finished; for tests.
-    func waitForInstall() async {
-        await installTask?.value
-    }
-
-    public func hideInstallSheetToBackground() {
-        installSheetModel = nil
-    }
-
-    public func startInstall(model: ModelEntry, bits: Int, replacingBits: Int? = nil) {
-        guard installTask == nil else {
-            showToast("Another installation is already running")
-            return
-        }
-        installError = nil
-        let currentSettings = settings
-        installTask = Task { [weak self] in
-            guard let self else { return }
-            // Licence-gated models: prove access first. Nothing is downloaded unless every gate resolves.
-            if !model.gates.isEmpty {
-                guard await self.probeGates(of: model) else {
-                    self.installTask = nil
-                    return
-                }
+    /// Queued or running jobs that read any of the store models (the remove dialog says how many will ask again).
+    func queuedJobCount(readingStoreModels ids: [String]) -> Int {
+        activeGenerations.filter { gen in
+            if gen.kind == "upscale" {
+                let key = gen.params.upscaleModel ?? gen.modelID
+                return Upscalers.entry(forAnyID: key).map { ids.contains($0.storeModelId) } ?? false
             }
-            do {
-                let info = try await installer.install(
-                    model: model,
-                    bits: bits,
-                    settings: currentSettings,
-                    replacingBits: replacingBits
-                ) { prog in
-                    Task { @MainActor in
-                        self.installProgress = prog
-                    }
-                }
-                self.installProgress = nil
-                self.installTask = nil
-                if self.installSheetModel?.id == model.id {
-                    self.installSheetModel = nil
-                    self.installSheetReplacingBits = nil
-                }
-                self.refreshWeightsAndDisk()
-                self.showToast("\(model.label) (\(info.bits) bits) installed", duration: 3.0)
-            } catch ModelInstallError.cancelled {
-                self.installProgress = nil
-                self.installTask = nil
-                self.refreshWeightsAndDisk()
-                self.showToast("Installation cancelled")
-            } catch {
-                self.installProgress = nil
-                self.installTask = nil
-                self.installError = error.localizedDescription
-                self.refreshWeightsAndDisk()
-                self.showToast(error.localizedDescription, duration: 4.0)
-            }
-        }
-    }
-
-    public func cancelInstall() {
-        installer.cancel()
-        installTask?.cancel()
-    }
-
-    // MARK: - Rewriter Component Installation & Removal
-
-    public func openRewriterInstallSheet(pendingAction: RewriterPendingAction? = nil) {
-        showModelMenu = false
-        showSettingsPopover = false
-        showQueuePopover = false
-        rewriterInstallError = nil
-        rewriterPendingAction = pendingAction
-        showRewriterInstallSheet = true
-    }
-
-    public func closeRewriterInstallSheet() {
-        showRewriterInstallSheet = false
-        rewriterInstallError = nil
-        rewriterPendingAction = nil
-    }
-
-    public func startRewriterInstall() {
-        guard rewriterInstallTask == nil else {
-            showToast("Rewriter installation is already running")
-            return
-        }
-        rewriterInstallError = nil
-        let currentSettings = settings
-        let pending = rewriterPendingAction
-        rewriterInstallTask = Task { [weak self] in
-            guard let self else { return }
-            do {
-                _ = try await rewriterInstaller.install(settings: currentSettings) { prog in
-                    Task { @MainActor in
-                        self.rewriterInstallProgress = prog
-                    }
-                }
-                self.rewriterInstallProgress = nil
-                self.rewriterInstallTask = nil
-                self.showRewriterInstallSheet = false
-                self.rewriterPendingAction = nil
-                self.refreshWeightsAndDisk()
-                self.showToast("Gemma 4 E4B installed", duration: 3.0)
-                switch pending {
-                case .enableEnhance:
-                    self.composerEnhance = true
-                case .submitIdeogramGenerate:
-                    self.submitGenerate()
-                case .none:
-                    break
-                }
-            } catch RewriterInstallError.cancelled {
-                self.rewriterInstallProgress = nil
-                self.rewriterInstallTask = nil
-                self.refreshWeightsAndDisk()
-                self.showToast("Rewriter installation cancelled")
-            } catch {
-                self.rewriterInstallProgress = nil
-                self.rewriterInstallTask = nil
-                self.rewriterInstallError = error.localizedDescription
-                self.refreshWeightsAndDisk()
-                self.showToast(error.localizedDescription, duration: 4.0)
-            }
-        }
-    }
-
-    public func cancelRewriterInstall() {
-        rewriterInstaller.cancel()
-        rewriterInstallTask?.cancel()
-    }
-
-    public func confirmRemoveRewriter() {
-        refreshWeightsAndDisk()
-        guard rewriterInstalled else { return }
-        confirmRemoveRewriterAlert = true
-    }
-
-    public func performRemoveRewriter() {
-        confirmRemoveRewriterAlert = false
-        Task { @MainActor in
-            if engine.isRunning && !engine.isBusy {
-                try? await engine.unload()
-                syncEngineState()
-            }
-            let bytesBefore = Rewriter.installedSizeBytes(in: settings.modelsDirectoryURL)
-            do {
-                try Rewriter.remove(in: settings.modelsDirectoryURL)
-                composerEnhance = false
-                refreshWeightsAndDisk()
-                let gb = String(format: "%.1f GB", Double(bytesBefore) / 1_000_000_000.0)
-                showToast("Removed Gemma 4 E4B · \(gb) freed", duration: 3.0)
-            } catch {
-                showToast("Could not remove Gemma 4 E4B: \(error.localizedDescription)", duration: 4.0)
-            }
-        }
-    }
-
-    public func confirmRemoveModel(_ model: ModelEntry) {
-        guard let installed = weightsByModelID[model.id]?.installed else { return }
-        showModelMenu = false
-        modelPendingRemove = (model: model, bits: installed.bits, bytes: installed.totalBytes)
-    }
-
-    public func performRemoveModel(_ item: (model: ModelEntry, bits: Int, bytes: Int64)) {
-        modelPendingRemove = nil
-        Task { @MainActor in
-            if loadedModelID == item.model.id && engine.isRunning {
-                try? await engine.unload()
-                syncEngineState()
-            }
-            do {
-                let freed = try WeightsResolver.removeInstalled(model: item.model, modelsDirectory: settings.modelsDirectoryURL)
-                refreshWeightsAndDisk()
-                let gb = String(format: "%.1f GB", Double(freed) / 1_000_000_000.0)
-                showToast("Removed \(item.model.label) · \(gb) freed", duration: 3.0)
-            } catch {
-                showToast("Could not remove \(item.model.label): \(error.localizedDescription)", duration: 4.0)
-            }
-        }
-    }
-
-    // MARK: - Delete Original Weights (Source Cache)
-
-    public func canDeleteOriginalWeights(for model: ModelEntry) -> Bool {
-        let isInstalled = weightsByModelID[model.id]?.isInstalled == true
-        let hasCache = sourceCachePresentByModelID[model.id] == true
-        return SourceCacheCleaner.canShowDeleteMenuItem(isInstalled: isInstalled, hasSourceCacheRepos: hasCache)
-    }
-
-    public func confirmDeleteOriginalWeights(_ model: ModelEntry) {
-        showModelMenu = false
-        guard let cacheURL = settings.sourceCacheDirectoryURL else {
-            showToast("No source cache directory configured", duration: 3.0)
-            return
-        }
-        do {
-            let plan = try SourceCacheCleaner.planDeletion(for: model, in: cacheURL)
-            guard plan.hasReposToDelete else {
-                refreshWeightsAndDisk()
-                return
-            }
-            originalWeightsPendingDelete = (model: model, plan: plan)
-        } catch {
-            showToast(error.localizedDescription, duration: 4.5)
-        }
-    }
-
-    public func performDeleteOriginalWeights(_ item: (model: ModelEntry, plan: OriginalWeightsPlan)) {
-        originalWeightsPendingDelete = nil
-        guard let cacheURL = settings.sourceCacheDirectoryURL else { return }
-        do {
-            let result = try SourceCacheCleaner.deleteOriginalWeights(for: item.model, in: cacheURL)
-            refreshWeightsAndDisk()
-            let freedText = Self.formatByteSize(result.freedBytes)
-            showToast("Deleted original weights for \(item.model.label) · \(freedText) freed", duration: 3.5)
-        } catch {
-            refreshWeightsAndDisk()
-            showToast("Could not delete original weights: \(error.localizedDescription)", duration: 4.5)
-        }
-    }
-
-    public static func formatByteSize(_ bytes: Int64) -> String {
-        if bytes >= 1_000_000_000 {
-            return InstallModelSheet.formatGB(bytes)
-        }
-        if bytes >= 1_000_000 {
-            return Upscalers.formatMB(bytes)
-        }
-        if bytes >= 1_000 {
-            return "\(Int((Double(bytes) / 1_000.0).rounded())) KB"
-        }
-        return "\(bytes) B"
-    }
-
-    public static func formatRepoList(_ repoIDs: [String]) -> String {
-        switch repoIDs.count {
-        case 0: return ""
-        case 1: return repoIDs[0]
-        case 2: return "\(repoIDs[0]) and \(repoIDs[1])"
-        default: return repoIDs.dropLast().joined(separator: ", ") + ", and " + repoIDs.last!
-        }
-    }
-
-    // MARK: - Upscaler Management (Settings)
-
-    public func upscalerSettingsState(for entry: UpscalerEntry) -> UpscalerSettingsState {
-        let installed = upscalerInstalledByID[entry.id] ?? false
-        let bytes = upscalerInstalledBytesByID[entry.id] ?? 0
-        let rawProgress = upscalerInstallProgressByID[entry.id]
-        let isInstalling = rawProgress != nil
-        let fraction: Double? = rawProgress.flatMap { $0 >= 0 ? $0 : nil }
-        return UpscalerSettingsState(
-            entry: entry,
-            isInstalled: installed,
-            installedBytes: bytes,
-            isInstalling: isInstalling,
-            progressFraction: fraction
-        )
-    }
-
-    public func startUpscalerInstall(_ entry: UpscalerEntry) {
-        guard upscalerInstallTasks[entry.id] == nil else { return }
-        upscalerInstallErrorByID.removeValue(forKey: entry.id)
-        upscalerInstallProgressByID[entry.id] = -1.0
-
-        let currentSettings = settings
-        let dl = upscalerDownloaderFactory()
-        upscalerDownloaders[entry.id] = dl
-
-        upscalerInstallTasks[entry.id] = Task { [weak self] in
-            guard let self else { return }
-            do {
-                _ = try await Upscalers.ensureInstalled(entry, settings: currentSettings, downloader: dl) { prog in
-                    let total = prog.totalBytes ?? entry.sizeBytes
-                    let frac: Double = total > 0
-                        ? min(1.0, max(0.0, Double(prog.bytesDownloaded) / Double(total)))
-                        : -1.0
-                    Task { @MainActor in
-                        if self.upscalerInstallProgressByID[entry.id] != nil {
-                            self.upscalerInstallProgressByID[entry.id] = frac
-                        }
-                    }
-                }
-                self.upscalerInstallProgressByID.removeValue(forKey: entry.id)
-                self.upscalerInstallTasks.removeValue(forKey: entry.id)
-                self.upscalerDownloaders.removeValue(forKey: entry.id)
-                self.refreshWeightsAndDisk()
-                self.showToast("\(entry.label) upscaler installed", duration: 3.0)
-            } catch WeightsDownloadError.cancelled {
-                self.upscalerInstallProgressByID.removeValue(forKey: entry.id)
-                self.upscalerInstallTasks.removeValue(forKey: entry.id)
-                self.upscalerDownloaders.removeValue(forKey: entry.id)
-                self.refreshWeightsAndDisk()
-                self.showToast("\(entry.label) upscaler download cancelled")
-            } catch is CancellationError {
-                self.upscalerInstallProgressByID.removeValue(forKey: entry.id)
-                self.upscalerInstallTasks.removeValue(forKey: entry.id)
-                self.upscalerDownloaders.removeValue(forKey: entry.id)
-                self.refreshWeightsAndDisk()
-            } catch {
-                self.upscalerInstallProgressByID.removeValue(forKey: entry.id)
-                self.upscalerInstallTasks.removeValue(forKey: entry.id)
-                self.upscalerDownloaders.removeValue(forKey: entry.id)
-                self.upscalerInstallErrorByID[entry.id] = error.localizedDescription
-                self.refreshWeightsAndDisk()
-                self.showToast("Could not install \(entry.label) upscaler: \(error.localizedDescription)", duration: 4.0)
-            }
-        }
-    }
-
-    public func cancelUpscalerInstall(_ entry: UpscalerEntry) {
-        upscalerDownloaders[entry.id]?.cancel()
-        upscalerInstallTasks[entry.id]?.cancel()
-    }
-
-    public func confirmRemoveUpscaler(_ entry: UpscalerEntry) {
-        refreshWeightsAndDisk()
-        guard upscalerInstalledByID[entry.id] == true else { return }
-        let bytes = upscalerInstalledBytesByID[entry.id] ?? entry.sizeBytes
-        upscalerPendingRemove = (entry: entry, bytes: bytes)
-    }
-
-    public func performRemoveUpscaler(_ item: (entry: UpscalerEntry, bytes: Int64)) {
-        upscalerPendingRemove = nil
-        do {
-            let freed = try Upscalers.remove(item.entry, in: settings.modelsDirectoryURL)
-            refreshWeightsAndDisk()
-            let mb = Upscalers.formatMB(freed > 0 ? freed : item.bytes)
-            showToast("Removed \(item.entry.label) upscaler · \(mb) freed", duration: 3.0)
-        } catch {
-            refreshWeightsAndDisk()
-            showToast("Could not remove \(item.entry.label) upscaler: \(error.localizedDescription)", duration: 4.0)
-        }
-    }
-
-    public func chooseModelsDirectoryAndSave() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.canCreateDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.directoryURL = settings.modelsDirectoryURL
-        if panel.runModal() == .OK, let url = panel.url {
-            settings.modelsDirectory = url.path
-            saveSettings()
-        }
+            guard let model = Catalogue.model(id: gen.modelID),
+                  let need = ModelNeed.generation(model, variant: gen.params.variant) else { return false }
+            return !Set(need.modelIds).isDisjoint(with: ids)
+        }.count
     }
 
     // MARK: - Settings & Import

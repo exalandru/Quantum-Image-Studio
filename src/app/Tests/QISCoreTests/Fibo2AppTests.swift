@@ -10,11 +10,6 @@ final class Fibo2AppTests: XCTestCase {
         let fibo = try XCTUnwrap(Catalogue.model(id: "fibo-2"))
         XCTAssertEqual(fibo.label, "Fibo 2.0")
         XCTAssertEqual(fibo.status, .available)
-        XCTAssertEqual(fibo.hfRepoID, "briaai/Fibo-2.0-dev")
-        XCTAssertEqual(fibo.companionRepoID, "briaai/Fibo-2.0-edit-turbo")
-        XCTAssertTrue(fibo.requiresCompanion)
-        XCTAssertEqual(fibo.allowedPrecisions, [8, 6, 4])
-        XCTAssertEqual(fibo.licenceName, "CC BY-NC 4.0")
         XCTAssertEqual(fibo.capabilities.variants, ["dev", "turbo"])
         XCTAssertEqual(fibo.capabilities.defaultVariant, "dev")
         XCTAssertEqual(fibo.capabilities.maxReferenceImages, 5)
@@ -35,7 +30,7 @@ final class Fibo2AppTests: XCTestCase {
             Catalogue.referenceImageHint(for: fibo, count: 6).contains("at most 5")
         )
 
-        let weights = ResolvedWeightPaths(converted: URL(fileURLWithPath: "/models/fibo-2/q8"))
+        let weights = TestWeights.sample()
         let target = [EngineGenerateImageTarget(seed: 42, out: "/tmp/fibo2.png")]
 
         // Dev defaults: 50 steps, guidance 5.0
@@ -115,7 +110,6 @@ final class Fibo2AppTests: XCTestCase {
     }
 
     func testFibo2InstallRecommendationRows() throws {
-        let fibo = try XCTUnwrap(Catalogue.model(id: "fibo-2"))
         let table = try FootprintTable.loadBundled()
 
         // All three precisions present and estimated (~, measured == false)
@@ -127,19 +121,16 @@ final class Fibo2AppTests: XCTestCase {
         }
 
         // Recommendation rows across RAM tiers
-        let rec96 = InstallRecommendation.evaluate(model: fibo, footprints: table, physicalMemoryGB: 96.0)
-        XCTAssertEqual(rec96.recommendedBits, 8)
-        XCTAssertFalse(rec96.isFourBitFallback)
-        XCTAssertTrue(rec96.options.contains(where: { $0.bits == 8 }))
-        XCTAssertTrue(rec96.options.contains(where: { $0.bits == 6 }))
-
-        let rec18 = InstallRecommendation.evaluate(model: fibo, footprints: table, physicalMemoryGB: 18.0)
-        XCTAssertEqual(rec18.recommendedBits, 4)
-        XCTAssertTrue(rec18.isFourBitFallback)
+        let rec96 = PrecisionRecommendation.recommendedBits(storeModel: "fibo-2-dev", offered: [8, 6, 4], physicalMemoryGB: 96, footprints: table)
+        XCTAssertEqual(rec96, 8)
+        let rec18 = PrecisionRecommendation.recommendedBits(storeModel: "fibo-2-edit-turbo", offered: [8, 6, 4], physicalMemoryGB: 18, footprints: table)
+        XCTAssertEqual(rec18, 4)
+        XCTAssertEqual(PrecisionRecommendation.footprintKey(forStoreModel: "fibo-2-edit-turbo"), "fibo-2", "both store models share the Fibo 2.0 footprint")
     }
 
     @MainActor
-    func testEnhanceNotLockedForFibo2AndTargetTable() throws {
+    func testEnhanceNotLockedForFibo2AndTargetTable() async throws {
+        let env = try await TestStoreEnv.make(); defer { env.cleanUp() }
         let fibo = try XCTUnwrap(Catalogue.model(id: "fibo-2"))
         let ideogram = try XCTUnwrap(Catalogue.model(id: "ideogram-4"))
         // Ideogram is the only family with Enhance locked on; Fibo 2.0 plain text is a trained path
@@ -155,7 +146,7 @@ final class Fibo2AppTests: XCTestCase {
 
         let paths = Paths(root: tempRoot)
         try paths.ensureDirectories()
-        let app = AppModel(paths: paths)
+        let app = AppModel(paths: paths, modelSource: env.source)
         app.selectModel("fibo-2")
         XCTAssertFalse(app.isEnhanceLockedForSelectedModel, "Enhance must NOT be locked for Fibo 2.0")
         XCTAssertEqual(app.selectedVariant, "dev")

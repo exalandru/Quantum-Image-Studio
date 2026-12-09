@@ -13,9 +13,7 @@ final class AnimaOrientationPreviewTests: XCTestCase {
         let anima = try XCTUnwrap(Catalogue.model(id: "anima"))
         XCTAssertNil(Catalogue.model(id: "anima-turbo"))
         XCTAssertEqual(Catalogue.model(forQDSModelID: "anima-turbo")?.id, "anima")
-        XCTAssertEqual(anima.status, .available)
-        XCTAssertEqual(anima.allowedPrecisions, [8, 6])
-        XCTAssertFalse(anima.allowedPrecisions.contains(4))
+        XCTAssertEqual(anima.status, .planned, "Anima is converted on this Mac; the Models sheet cannot drive that yet")
         XCTAssertEqual(anima.capabilities.variants, ["aesthetic", "turbo"])
         XCTAssertEqual(anima.capabilities.defaultVariant, "aesthetic")
         XCTAssertEqual(anima.capabilities.sizeRules.minDimension, 512)
@@ -23,9 +21,6 @@ final class AnimaOrientationPreviewTests: XCTestCase {
         XCTAssertEqual(anima.capabilities.sizeRules.multiple, 16)
         XCTAssertTrue(anima.capabilities.supportsNegativePrompt)
         XCTAssertTrue(anima.capabilities.supportsGuidance)
-        XCTAssertEqual(anima.hfRepoID, "circlestone-labs/Anima")
-        XCTAssertEqual(anima.companionRepoID, "circlestone-labs/Anima-Base-v1.0-Diffusers")
-        XCTAssertTrue(anima.requiresCompanion)
 
         // Footprints table has 8 and 6 (both measured overnight 2026-11-28), never 4
         let table = try FootprintTable.loadBundled()
@@ -35,30 +30,22 @@ final class AnimaOrientationPreviewTests: XCTestCase {
         XCTAssertTrue(fp6.measured)
         XCTAssertNil(table.footprint(modelID: "anima", bits: 4))
 
-        // Recommendation table across EVERY RAM tier (including tiny RAM): 4 bits is NEVER offered
+        // Recommendation across EVERY RAM tier: 4 bits is NEVER recommended (no 4-bit footprint, the converter refuses it)
         for ramGB in [8.0, 12.0, 14.0, 16.0, 24.0, 32.0, 48.0, 64.0, 96.0, 128.0] {
-            let rec = InstallRecommendation.evaluate(
-                model: anima,
-                footprints: table,
-                physicalMemoryGB: ramGB
-            )
-            XCTAssertNotEqual(rec.recommendedBits, 4, "Anima must never recommend 4 bits at \(ramGB) GB")
-            XCTAssertFalse(rec.options.contains(where: { $0.bits == 4 }), "Anima must never show 4-bit option at \(ramGB) GB")
-            XCTAssertFalse(rec.isFourBitFallback)
+            let bits = PrecisionRecommendation.recommendedBits(storeModel: "anima", offered: [8, 6, 4], physicalMemoryGB: ramGB, footprints: table)
+            XCTAssertNotEqual(bits, 4, "Anima must never recommend 4 bits at \(ramGB) GB")
             if ramGB >= 16.0 {
-                // 7.13 + 8 = 15.13 <= 16 -> 8 bits fits even on 16 GB Mac!
-                XCTAssertEqual(rec.recommendedBits, 8, "Expected 8 bits for Anima at \(ramGB) GB")
+                // 7.19 + 8 = 15.19 <= 16 -> 8 bits fits even on a 16 GB Mac
+                XCTAssertEqual(bits, 8, "Expected 8 bits for Anima at \(ramGB) GB")
             } else if ramGB <= 14.0 {
-                // 6.65 + 8 = 14.65 > 14 -> does not fit (never falls back to 4 bits!)
-                XCTAssertNil(rec.recommendedBits, "Expected does-not-fit for Anima at \(ramGB) GB")
-                XCTAssertEqual(rec.minimumMacMemoryGB, 16)
+                XCTAssertNil(bits, "Expected does-not-fit for Anima at \(ramGB) GB")
             }
         }
     }
 
     func testAnimaBuildGenerateRequestAndVariantValidation() throws {
-        let anima = try XCTUnwrap(Catalogue.model(id: "anima"))
-        let weights = ResolvedWeightPaths(converted: URL(fileURLWithPath: "/models/anima/q8"))
+        let anima = try XCTUnwrap(Catalogue.model(id: "anima")).runnableCopy
+        let weights = TestWeights.sample()
         let target = [EngineGenerateImageTarget(seed: 42, out: "/tmp/anima.png")]
 
         // Aesthetic defaults
@@ -140,13 +127,19 @@ final class AnimaOrientationPreviewTests: XCTestCase {
     // MARK: - 2. Variant Defaults & Round-Trip Through Params + Reuse
 
     @MainActor
-    func testAnimaVariantDefaultsAndReuseSettingsRoundTrip() throws {
+    func testAnimaVariantDefaultsAndReuseSettingsRoundTrip() async throws {
+        let env = try await TestStoreEnv.make(); defer { env.cleanUp() }
         let tmp = FileManager.default.temporaryDirectory
             .appendingPathComponent("qis-a1-test-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tmp) }
-        let app = AppModel(paths: Paths(root: tmp))
+        let app = AppModel(paths: Paths(root: tmp), modelSource: env.source)
 
+        // Anima is `planned` (not selectable) until the Models sheet can install a local conversion: select it directly
+        XCTAssertEqual(Catalogue.model(id: "anima")?.status, .planned)
         app.selectModel("anima")
+        XCTAssertEqual(app.selectedModelID, "krea-2-turbo", "a planned model cannot be selected")
+        app.selectedModelID = "anima"
+        app.setAnimaVariant("aesthetic")
         XCTAssertEqual(app.animaVariant, "aesthetic")
         XCTAssertEqual(app.steps, 30)
         XCTAssertEqual(app.guidance, 4.5)
@@ -186,36 +179,7 @@ final class AnimaOrientationPreviewTests: XCTestCase {
             createdAt: 100
         )
         app.reuseSettings(from: gen)
-        XCTAssertEqual(app.selectedModelID, "anima")
-        XCTAssertEqual(app.animaVariant, "turbo")
-        XCTAssertEqual(app.steps, 12)
-        XCTAssertEqual(app.guidance, 1.5)
-        XCTAssertEqual(app.negativePrompt, "fog")
-        XCTAssertEqual(app.aspect, "16:9")
-        XCTAssertEqual(app.orientation, .portrait)
-        XCTAssertEqual(app.displayAspectLabel(app.aspect), "9:16")
-
-        // Old generation without stored aspect/orientation derives them from width/height
-        let legacyGen = Generation(
-            id: "g2",
-            projectID: "p1",
-            groupID: "g2",
-            prompt: "legacy portrait",
-            modelID: "anima-turbo",
-            kind: "txt2img",
-            n: 1,
-            width: 1088,
-            height: 1920,
-            steps: 10,
-            params: GenerationParams(),
-            seeds: [1],
-            createdAt: 90
-        )
-        app.reuseSettings(from: legacyGen)
-        XCTAssertEqual(app.selectedModelID, "anima")
-        XCTAssertEqual(app.animaVariant, "turbo")
-        XCTAssertEqual(app.aspect, "16:9")
-        XCTAssertEqual(app.orientation, .portrait)
+        XCTAssertEqual(app.toast, "Anima is not available yet — choose an available model in the composer", "a planned model is not reused")
     }
 
     // MARK: - 3. Size Table (every aspect x orientation x MP incl. Auto & Anima cap)

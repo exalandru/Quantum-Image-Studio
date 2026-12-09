@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 import XCTest
 @testable import QISCore
 
+@MainActor
 final class RefineTests: XCTestCase {
     private func makeTempDir(_ prefix: String = "qis-r1") throws -> URL {
         let dir = FileManager.default.temporaryDirectory
@@ -29,14 +30,6 @@ final class RefineTests: XCTestCase {
         throw XCTSkip("FakeQISEngine binary not found at \(direct.path)")
     }
 
-    private func builtRealEngineURL() -> URL {
-        URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("engine/.build/release/qis-engine")
-    }
 
     private func writePNG(to url: URL, width: Int, height: Int, seed: UInt8 = 42) throws {
         var rgb = [UInt8](repeating: 0, count: width * height * 3)
@@ -72,7 +65,7 @@ final class RefineTests: XCTestCase {
     // MARK: 1. Params round trip with `init`
 
     func testGenerateRequestInitRoundTrip() throws {
-        let weights = ResolvedWeightPaths(converted: URL(fileURLWithPath: "/tmp/converted/q8"))
+        let weights = TestWeights.sample()
         let targets = [EngineGenerateImageTarget(seed: 123, out: "/tmp/out.png")]
         let initImg = EngineGenerateInit(image: "/tmp/source.png", strength: 0.4)
 
@@ -102,7 +95,7 @@ final class RefineTests: XCTestCase {
         XCTAssertEqual(decodedKrea, kreaReq)
 
         // Anima round trip
-        let anima = try XCTUnwrap(Catalogue.model(id: "anima"))
+        let anima = try XCTUnwrap(Catalogue.model(id: "anima")).runnableCopy
         let animaReq = try Catalogue.buildGenerateRequest(
             model: anima,
             parameters: GenerationParameters(
@@ -126,7 +119,7 @@ final class RefineTests: XCTestCase {
 
         // Refusal for non-img2img models
         for unsupportedID in ["qwen-image-2.1", "flux-3-image-klein", "ideogram-4", "h3-image"] {
-            let entry = try XCTUnwrap(Catalogue.model(id: unsupportedID))
+            let entry = try XCTUnwrap(Catalogue.model(id: unsupportedID)).runnableCopy
             XCTAssertThrowsError(
                 try Catalogue.buildGenerateRequest(
                     model: entry,
@@ -197,10 +190,11 @@ final class RefineTests: XCTestCase {
     // MARK: 2. Action visibility table per model
 
     func testActionVisibilityTablePerModel() {
+        // Anima is `planned` until the Models sheet can install a local conversion: its Refine action is hidden with it.
         let expected: [(modelID: String, visible: Bool)] = [
             ("krea-2-turbo", true),
-            ("anima", true),
-            ("anima-turbo", true),
+            ("anima", false),
+            ("anima-turbo", false),
             ("qwen-image-2.1", false),
             ("flux-3-image-klein", false),
             ("ideogram-4", false),
@@ -323,31 +317,8 @@ final class RefineTests: XCTestCase {
         try paths.ensureDirectories()
         let store = try Store(paths: paths)
 
-        // Create a valid fake converted krea-2-turbo/q8 directory
-        let modelsDir = tmp.appendingPathComponent("models", isDirectory: true)
-        let kreaDir = modelsDir.appendingPathComponent("krea-2-turbo/q8", isDirectory: true)
-        let payload = Data([0x01, 0x02, 0x03, 0x04])
-        let weightURL = kreaDir.appendingPathComponent("transformer/diffusion_pytorch_model.safetensors")
-        try FileManager.default.createDirectory(at: weightURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try payload.write(to: weightURL)
-        let sha = SHA256.hash(data: payload).map { String(format: "%02x", $0) }.joined()
-        let manifest = QISModelManifest(
-            family: "krea2",
-            modelId: "krea-2-turbo",
-            bits: 8,
-            components: [
-                "transformer": QISComponentManifest(
-                    quantized: true,
-                    bits: 8,
-                    groupSize: 64,
-                    files: [QISManifestFile(path: "transformer/diffusion_pytorch_model.safetensors", bytes: Int64(payload.count), sha256: sha)],
-                    totalBytes: Int64(payload.count)
-                ),
-            ]
-        )
-        try JSONEncoder().encode(manifest).write(to: kreaDir.appendingPathComponent(QISModelManifest.filename))
-        let settings = Settings(modelsDirectory: modelsDir.path)
-        try settings.save(to: paths.settingsURL)
+        let env = try await TestStoreEnv.make(); defer { env.cleanUp() }
+        try await env.install("krea-2-turbo")
 
         let reqLog = tmp.appendingPathComponent("requests.jsonl")
         let host = EngineHost(config: EngineHost.Config(
@@ -359,7 +330,7 @@ final class RefineTests: XCTestCase {
             ],
             readyTimeoutSeconds: 15
         ))
-        let queue = GenerationQueue(store: store, engine: host, paths: paths)
+        let queue = GenerationQueue(store: store, engine: host, models: env.source, paths: paths)
         try queue.start()
 
         let proj = try store.createProject(title: "Refine Queue Test")
@@ -403,144 +374,6 @@ final class RefineTests: XCTestCase {
         let wireInit = try XCTUnwrap(obj["init"] as? [String: Any])
         XCTAssertEqual(wireInit["image"] as? String, paths.imageURL(srcFilename).path)
         XCTAssertEqual(wireInit["strength"] as? Double ?? -1, 0.4, accuracy: 1e-6)
-
-        await queue.shutdown()
-    }
-
-    // MARK: 5. Real engine: refine a real Krea 2 1024x1024 image through the real queue
-
-    func testRealEngineRefineKrea21024() async throws {
-        let engineURL = builtRealEngineURL()
-        try XCTSkipUnless(
-            FileManager.default.isExecutableFile(atPath: engineURL.path),
-            "Release qis-engine not built at \(engineURL.path)"
-        )
-        let modelsDir = URL(fileURLWithPath: "$QUANTUM_DEV_DATA/QIS/models", isDirectory: true)
-        let kreaManifest = modelsDir.appendingPathComponent("krea-2-turbo/q8/qis-model.json")
-        try XCTSkipUnless(
-            FileManager.default.fileExists(atPath: kreaManifest.path),
-            "Converted krea-2-turbo q8 not present at \(kreaManifest.path)"
-        )
-
-        let tmp = try makeTempDir("qis-r1-real")
-        defer { try? FileManager.default.removeItem(at: tmp) }
-
-        let paths = Paths(root: tmp.appendingPathComponent("qis-root", isDirectory: true))
-        try paths.ensureDirectories()
-        let settings = Settings(modelsDirectory: modelsDir.path)
-        try settings.save(to: paths.settingsURL)
-        let store = try Store(paths: paths)
-        let host = EngineHost(config: EngineHost.Config(
-            executable: engineURL,
-            logURL: paths.engineLogURL,
-            environment: ["MLX_CONV_WINOGRAD": "0"],
-            readyTimeoutSeconds: 30
-        ))
-        let queue = GenerationQueue(store: store, engine: host, paths: paths)
-        try queue.start()
-
-        let proj = try store.createProject(title: "Real Refine R1")
-        let srcGen = try store.appendGeneration(
-            projectID: proj.id,
-            prompt: "2D vector illustration, 80s synthwave \"night drive\" poster, rear view of a convertible on an empty coastal highway, neon sun, palm silhouettes",
-            modelID: "krea-2-turbo",
-            n: 1,
-            width: 1024,
-            height: 1024,
-            steps: 8,
-            params: GenerationParams(sampler: "er_sde"),
-            seeds: [42],
-            createdAt: 1
-        )
-        try store.transitionGeneration(id: srcGen.id, to: .running, now: 2)
-        let srcFilename = "krea2-src-1024.png"
-        let repoRoot = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let realKrea1024 = repoRoot.appendingPathComponent("build/agents/s3-bench-1024x1024.png")
-        if FileManager.default.fileExists(atPath: realKrea1024.path) {
-            try FileManager.default.copyItem(at: realKrea1024, to: paths.imageURL(srcFilename))
-        } else {
-            try writePNG(to: paths.imageURL(srcFilename), width: 1024, height: 1024, seed: 42)
-        }
-        try store.addImage(
-            generationID: srcGen.id,
-            position: 0,
-            filename: srcFilename,
-            seed: 42,
-            width: 1024,
-            height: 1024,
-            now: 3
-        )
-        try store.transitionGeneration(id: srcGen.id, to: .completed, now: 4)
-
-        let refID = UUID().uuidString.lowercased()
-        let refGen = Generation(
-            id: refID,
-            projectID: proj.id,
-            groupID: refID,
-            prompt: srcGen.prompt,
-            modelID: "krea-2-turbo",
-            kind: "img2img",
-            n: 1,
-            width: 1024,
-            height: 1024,
-            steps: 8,
-            params: GenerationParams(
-                sampler: "er_sde",
-                imageStrength: Catalogue.defaultRefineStrength,
-                sourceGenerationID: srcGen.id,
-                sourceImageFilename: srcFilename
-            ),
-            seeds: [],
-            contextImage: srcFilename,
-            createdAt: 10
-        )
-
-        let stepLock = NSLock()
-        var observedMaxStep = 0
-        var observedTotalSteps = 0
-        let token = queue.addProgressObserver { prog in
-            if let prog, prog.generationID == refGen.id, prog.step > 0 {
-                stepLock.withLock {
-                    observedMaxStep = max(observedMaxStep, prog.step)
-                    observedTotalSteps = prog.steps
-                }
-            }
-        }
-
-        let t0 = CFAbsoluteTimeGetCurrent()
-        try queue.enqueue(refGen)
-        await queue.waitUntilIdle()
-        let elapsed = CFAbsoluteTimeGetCurrent() - t0
-        queue.removeProgressObserver(token)
-
-        let done = try XCTUnwrap(try store.getGeneration(id: refGen.id))
-        XCTAssertEqual(done.status, .completed, "Real Krea 2 refine failed: \(done.error ?? "none")")
-        XCTAssertTrue(done.isRefinement)
-        XCTAssertEqual(done.refineSourceFilename, srcFilename)
-        XCTAssertEqual(done.groupID, refGen.id, "Refine must create a new generation entry")
-        XCTAssertEqual(done.images.count, 1)
-
-        let img = try XCTUnwrap(done.images.first)
-        XCTAssertEqual(img.width, 1024)
-        XCTAssertEqual(img.height, 1024)
-        let outURL = paths.imageURL(img.filename)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: outURL.path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: paths.thumbnailURL(img.filename).path))
-
-        let srcBytes = try Data(contentsOf: paths.imageURL(srcFilename))
-        let outBytes = try Data(contentsOf: outURL)
-        XCTAssertNotEqual(srcBytes, outBytes, "Refined PNG must differ from source PNG")
-
-        let (maxStep, totalSteps) = stepLock.withLock { (observedMaxStep, observedTotalSteps) }
-        XCTAssertEqual(totalSteps, 5, "Krea 2 8 steps at strength 0.4 must run 5 steps")
-        XCTAssertEqual(maxStep, 5)
-
-        print(String(format: "[RealEngineR1] refine(krea2 q8, 1024^2, strength=0.4)=%.2fs steps=%d/%d", elapsed, maxStep, totalSteps))
 
         await queue.shutdown()
     }

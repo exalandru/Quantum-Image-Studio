@@ -11,7 +11,7 @@ struct UpscalePopoverView: View {
     }
 
     private var isInstalled: Bool {
-        app.upscalerInstalledByID[selectedEntry.id] ?? false
+        app.isUpscalerInstalled(selectedEntry)
     }
 
     private var validationError: String? {
@@ -68,7 +68,7 @@ struct UpscalePopoverView: View {
                     Text(
                         isInstalled
                             ? selectedEntry.detailSubtitle
-                            : "First use downloads \(selectedEntry.sizeMB) MB."
+                            : "Not installed · Upscale opens Models… (\(selectedEntry.sizeMB) MB)."
                     )
                     .font(Theme.fontXS())
                     .foregroundStyle(Theme.muted)

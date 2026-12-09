@@ -1,0 +1,31 @@
+{
+  "cmd" : "generate",
+  "family" : "h3image",
+  "steps" : null,
+  "weights" : {
+    "models" : [
+      {
+        "bits" : 8,
+        "files" : {
+          "tokenizer\/tokenizer.json" : "<blob>",
+          "transformer\/diffusion_pytorch_model-00001-of-00002.safetensors" : "<blob>",
+          "transformer\/diffusion_pytorch_model-00002-of-00002.safetensors" : "<blob>",
+          "vae\/diffusion_pytorch_model.safetensors" : "<blob>"
+        },
+        "groupSize" : 64,
+        "modelId" : "minimax-h3-image",
+        "variant" : "q8"
+      },
+      {
+        "bits" : 8,
+        "files" : {
+          "text_encoder\/config.json" : "<blob>",
+          "text_encoder\/model.safetensors" : "<blob>"
+        },
+        "groupSize" : 64,
+        "modelId" : "qwen3-vl-32b-text-encoder",
+        "variant" : "q8"
+      }
+    ]
+  }
+}

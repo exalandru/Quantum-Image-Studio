@@ -10,9 +10,6 @@ final class MossAppTests: XCTestCase {
         let moss = try XCTUnwrap(Catalogue.model(id: "moss-image"))
         XCTAssertEqual(moss.label, "MOSS-Image")
         XCTAssertEqual(moss.status, .available)
-        XCTAssertEqual(moss.hfRepoID, "OpenMOSS-Team/MOSS-Image-SFT")
-        XCTAssertEqual(moss.allowedPrecisions, [8, 6, 4])
-        XCTAssertEqual(moss.licenceName, "Apache-2.0")
         XCTAssertTrue(moss.capabilities.supportsNegativePrompt)
         XCTAssertTrue(moss.capabilities.supportsGuidance)
         XCTAssertFalse(moss.capabilities.supportsImageToImage)
@@ -22,7 +19,7 @@ final class MossAppTests: XCTestCase {
         XCTAssertEqual(moss.capabilities.stepsMax, 218)
         XCTAssertEqual(moss.capabilities.defaultGuidance, 3.0)
 
-        let weights = ResolvedWeightPaths(converted: URL(fileURLWithPath: "/models/moss-image/q8"))
+        let weights = TestWeights.sample()
         let target = [EngineGenerateImageTarget(seed: 42, out: "/tmp/moss.png")]
 
         // Defaults: 50 steps, guidance 3.0
@@ -62,7 +59,6 @@ final class MossAppTests: XCTestCase {
     }
 
     func testMossInstallRecommendationRows() throws {
-        let moss = try XCTUnwrap(Catalogue.model(id: "moss-image"))
         let table = try FootprintTable.loadBundled()
 
         // All three precisions present and estimated (~, measured == false)
@@ -74,22 +70,17 @@ final class MossAppTests: XCTestCase {
         }
 
         // Recommendation rows across RAM tiers
-        let rec96 = InstallRecommendation.evaluate(model: moss, footprints: table, physicalMemoryGB: 96.0)
-        XCTAssertEqual(rec96.recommendedBits, 8)
-        XCTAssertFalse(rec96.isFourBitFallback)
-        XCTAssertTrue(rec96.options.contains(where: { $0.bits == 8 }))
-        XCTAssertTrue(rec96.options.contains(where: { $0.bits == 6 }))
-
-        let rec20 = InstallRecommendation.evaluate(model: moss, footprints: table, physicalMemoryGB: 20.0)
-        XCTAssertEqual(rec20.recommendedBits, 4)
-        XCTAssertTrue(rec20.isFourBitFallback)
-
-        let rec16 = InstallRecommendation.evaluate(model: moss, footprints: table, physicalMemoryGB: 16.0)
-        XCTAssertNil(rec16.recommendedBits)
+        let rec96 = PrecisionRecommendation.recommendedBits(storeModel: "moss-image-sft", offered: [8, 6, 4], physicalMemoryGB: 96, footprints: table)
+        XCTAssertEqual(rec96, 8)
+        let rec20 = PrecisionRecommendation.recommendedBits(storeModel: "moss-image-sft", offered: [8, 6, 4], physicalMemoryGB: 20, footprints: table)
+        XCTAssertEqual(rec20, 4)
+        let rec16 = PrecisionRecommendation.recommendedBits(storeModel: "moss-image-sft", offered: [8, 6, 4], physicalMemoryGB: 16, footprints: table)
+        XCTAssertNil(rec16)
     }
 
     @MainActor
-    func testMossPickerLineAndEnhanceNotLocked() throws {
+    func testMossPickerLineAndEnhanceNotLocked() async throws {
+        let env = try await TestStoreEnv.make(); defer { env.cleanUp() }
         let moss = try XCTUnwrap(Catalogue.model(id: "moss-image"))
         let tempRoot = FileManager.default.temporaryDirectory
             .appendingPathComponent("qis-moss-app-\(UUID().uuidString)", isDirectory: true)
@@ -98,7 +89,7 @@ final class MossAppTests: XCTestCase {
 
         let paths = Paths(root: tempRoot)
         try paths.ensureDirectories()
-        let app = AppModel(paths: paths)
+        let app = AppModel(paths: paths, modelSource: env.source)
         let pickerLine = app.modelDescription(moss)
         XCTAssertTrue(pickerLine.contains("English"), "Picker line must mention English text: \(pickerLine)")
         XCTAssertTrue(pickerLine.contains("Chinese"), "Picker line must mention Chinese text: \(pickerLine)")

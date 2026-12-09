@@ -1,0 +1,112 @@
+import CryptoKit
+import Foundation
+import QuantumModels
+import QuantumStore
+import XCTest
+@testable import QISCore
+
+/// A sample `weights` value for request-building tests (one tiny model, logical path → absolute path).
+enum TestWeights {
+    static func sample(_ modelId: String = "krea-2-turbo") -> EngineWeights {
+        EngineWeights(models: [EngineModelWeights(
+            modelId: modelId, variant: "q8", bits: 8, groupSize: 64,
+            files: ["transformer/diffusion_pytorch_model.safetensors": "/store/blobs/aa"])])
+    }
+}
+
+extension ModelEntry {
+    /// The entry as if runnable: FLUX, H3-Image and Anima are `planned` in the product, and the request builder refuses those.
+    var runnableCopy: ModelEntry { var m = self; m.status = .available; return m }
+}
+
+/// A temp store root, an in-memory catalogue with every model QIS lists in `quantum-requirements.json` (tiny files laid out
+/// as the published models are), and a `ModelSource` on them. Never the network, never the user's store.
+@MainActor
+final class TestStoreEnv {
+    let root: URL
+    let store: ModelStore
+    let transport: MemoryTransport
+    let catalogue: MemoryCatalogue
+    let source: ModelSource
+
+    static let bundle = "com.exalandru.qis"
+
+    /// Deterministic bytes that differ per tag.
+    static func data(_ tag: String, _ count: Int = 2048) -> Data {
+        var d = Data(); var i = 0
+        while d.count < count { d.append(contentsOf: SHA256.hash(data: Data("\(tag)#\(i)".utf8))); i += 1 }
+        return d.prefix(count)
+    }
+
+    private static func license(_ id: String) -> License {
+        License(id: id, name: id, acceptance: .none, contentFilter: .none)
+    }
+
+    /// The files of one image model: the layout the engine reads (PROTOCOL.md "Logical paths each family reads").
+    private static func imageFiles(_ id: String, extra: [(String, String)] = []) -> [MemoryCatalogue.File] {
+        var specs: [(String, String)] = [
+            ("text_encoder", "text_encoder/model.safetensors"),
+            ("tokenizer", "tokenizer/tokenizer.json"),
+            ("tokenizer", "tokenizer/tokenizer_config.json"),
+            ("transformer", "transformer/diffusion_pytorch_model-00001-of-00002.safetensors"),
+            ("transformer", "transformer/diffusion_pytorch_model-00002-of-00002.safetensors"),
+            ("vae", "vae/diffusion_pytorch_model.safetensors"),
+        ]
+        specs += extra.map { ($0.0, $0.1) }
+        var files = specs.map { MemoryCatalogue.File(remote: "\(id)/\($0.1)", logical: $0.1, component: $0.0, data: data("\(id):\($0.1)")) }
+        files.append(MemoryCatalogue.File(remote: "\(id)/LICENSE", logical: "LICENSE", component: nil, data: data("\(id):LICENSE")))
+        return files
+    }
+
+    static func make(freeBytes: Int64 = 1 << 40) async throws -> TestStoreEnv {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("qis-store-\(UUID().uuidString)", isDirectory: true)
+        let transport = MemoryTransport()
+        let cat = MemoryCatalogue(transport: transport)
+        func image(_ id: String, _ name: String, release: Int = 1, extra: [(String, String)] = []) throws {
+            try cat.add(modelId: id, displayName: name, license: license("lic-\(id)"), release: release,
+                        variants: [.init(variant: .q8, files: imageFiles(id, extra: extra))])
+        }
+        try image("krea-2-turbo", "Krea 2 Turbo")
+        try image("qwen-image-2.1", "Qwen-Image 2.1")
+        try image("ideogram-4", "Ideogram 4", extra: [("unconditional_transformer", "unconditional_transformer/diffusion_pytorch_model-00001-of-00002.safetensors")])
+        try image("fibo-2-dev", "Fibo 2.0 Dev")
+        try image("fibo-2-edit-turbo", "Fibo 2.0 Edit Turbo")
+        try image("moss-image-sft", "MOSS-Image SFT", release: 2)
+        for (id, name) in [("realesrgan-x4plus", "Real-ESRGAN x4plus"), ("realesrgan-x4plus-anime-6b", "Real-ESRGAN x4plus anime 6B")] {
+            try cat.add(modelId: id, displayName: name, license: license("bsd-3"), release: 2, variants: [.init(variant: .native, files: [
+                .init(remote: "\(id)/model/model.safetensors", logical: "model/model.safetensors", component: "model", data: data("\(id):model")),
+            ])])
+        }
+        try cat.add(modelId: "gemma-4-e4b-it", displayName: "Gemma 4 E4B", license: license("apache-2.0"), release: 2, variants: [.init(variant: .q8, files: [
+            .init(remote: "gemma/model/config.json", logical: "model/config.json", component: "model", data: data("gemma-4-e4b-it:model/config.json")),
+            .init(remote: "gemma/model/model.safetensors", logical: "model/model.safetensors", component: "model", data: data("gemma-4-e4b-it:model/model.safetensors")),
+            .init(remote: "gemma/tokenizer/tokenizer.json", logical: "tokenizer/tokenizer.json", component: "tokenizer", data: data("gemma-4-e4b-it:tokenizer/tokenizer.json")),
+            .init(remote: "gemma/tokenizer/tokenizer_config.json", logical: "tokenizer/tokenizer_config.json", component: "tokenizer", data: data("gemma-4-e4b-it:tokenizer/tokenizer_config.json")),
+        ])])
+        try cat.publish()
+        let store = ModelStore(layout: StoreLayout(root: root), bundleId: bundle)
+        let source = ModelSource(store: store, transport: transport, physicalMemoryGB: 96, freeSpace: { _ in freeBytes })
+        let env = TestStoreEnv(root: root, store: store, transport: transport, catalogue: cat, source: source)
+        try await store.open()
+        await source.refreshCatalogue()
+        return env
+    }
+
+    private init(root: URL, store: ModelStore, transport: MemoryTransport, catalogue: MemoryCatalogue, source: ModelSource) {
+        self.root = root; self.store = store; self.transport = transport; self.catalogue = catalogue; self.source = source
+    }
+
+    /// Installs the Models row holding `modelId` through the sheet's own controller (`select`, `get`), as the user does.
+    func install(_ modelId: String, _ variant: Variant? = nil, file: StaticString = #filePath, line: UInt = #line) async throws {
+        let models = source.models
+        let row = try XCTUnwrap(models.rows.first { $0.modelIds.contains(modelId) }, "no Models row for \(modelId)", file: file, line: line)
+        models.select(row.id, variant ?? row.variants.first ?? .native)
+        models.get(row.id)
+        await models.waitForInstall()
+        await source.reload()
+        XCTAssertNotNil(source.models.row(row.id)?.installedVariant, "\(modelId) did not install: \(String(describing: source.models.activities[row.id]))", file: file, line: line)
+    }
+
+    /// Every file the model's manifest lists is under the store root.
+    func cleanUp() { try? FileManager.default.removeItem(at: root) }
+}

@@ -1,0 +1,20 @@
+{
+  "cmd" : "rewrite",
+  "target" : "ideogram4",
+  "weights" : {
+    "models" : [
+      {
+        "bits" : 6,
+        "files" : {
+          "model\/config.json" : "<blob>",
+          "model\/model.safetensors" : "<blob>",
+          "tokenizer\/tokenizer_config.json" : "<blob>",
+          "tokenizer\/tokenizer.json" : "<blob>"
+        },
+        "groupSize" : 64,
+        "modelId" : "gemma-4-e4b-it",
+        "variant" : "q8"
+      }
+    ]
+  }
+}

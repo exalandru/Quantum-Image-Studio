@@ -12,9 +12,17 @@ let package = Package(
         .executable(name: "QIS", targets: ["QIS"]),
         .executable(name: "qis-verify", targets: ["QISVerify"]),
     ],
+    dependencies: [
+        // The shared model store client and the in-app Models sheet (AppModels, ModelsSheet); QIS is an app of the suite. Consumed by path in development.
+        .package(path: "../../../QuantumKit"),
+    ],
     targets: [
         .target(
             name: "QISCore",
+            dependencies: [
+                .product(name: "QuantumStore", package: "QuantumKit"),
+                .product(name: "QuantumModels", package: "QuantumKit"),
+            ],
             path: "Sources/QISCore",
             resources: [
                 .process("Resources"),
@@ -23,7 +31,12 @@ let package = Package(
         ),
         .target(
             name: "QISUI",
-            dependencies: ["QISCore"],
+            dependencies: [
+                "QISCore",
+                .product(name: "QuantumStore", package: "QuantumKit"),
+                .product(name: "QuantumModels", package: "QuantumKit"),
+                .product(name: "QuantumUI", package: "QuantumKit"),
+            ],
             path: "Sources/QISUI",
             swiftSettings: swift5
         ),
@@ -46,7 +59,11 @@ let package = Package(
         ),
         .testTarget(
             name: "QISCoreTests",
-            dependencies: ["QISCore", "QISUI", "FakeQISEngine"],
+            dependencies: [
+                "QISCore", "QISUI", "FakeQISEngine",
+                .product(name: "QuantumStore", package: "QuantumKit"),
+                .product(name: "QuantumModels", package: "QuantumKit"),
+            ],
             path: "Tests/QISCoreTests",
             swiftSettings: swift5
         ),

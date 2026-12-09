@@ -55,10 +55,6 @@ final class PathsAndSettingsTests: XCTestCase {
 
         let url = root.appendingPathComponent("settings.json")
         let loaded = try Settings.load(from: url)
-        XCTAssertEqual(loaded.modelsDirectory, Settings.defaultModelsDirectory)
-        XCTAssertTrue(loaded.modelsDirectory.hasSuffix("Library/Application Support/com.exalandru.qis/models"))
-        XCTAssertNil(loaded.sourceCacheDirectory)
-        XCTAssertNil(loaded.h3TextEncoderDirectory)
         XCTAssertEqual(loaded.engineIdleSeconds, 300)
         XCTAssertFalse(loaded.queuePaused)
         XCTAssertTrue(loaded.unknownFields.isEmpty)
@@ -86,15 +82,14 @@ final class PathsAndSettingsTests: XCTestCase {
         var settings = try Settings.load(from: url)
         XCTAssertEqual(settings.engineIdleSeconds, 120)
         // Missing known keys fall back to defaults
-        XCTAssertEqual(settings.modelsDirectory, Settings.defaultModelsDirectory)
-        XCTAssertNil(settings.h3TextEncoderDirectory)
+        // The retired model-folder keys are dropped on load, not carried as unknown fields
+        XCTAssertNil(settings.unknownFields["modelsDirectory"])
+        XCTAssertNil(settings.unknownFields["sourceCacheDirectory"])
         XCTAssertEqual(settings.unknownFields["futureFlag"], .bool(true))
         XCTAssertEqual(settings.unknownFields["futureNote"], .string("keep-me"))
 
         // Modify known fields and rewrite
         settings.engineIdleSeconds = 600
-        settings.modelsDirectory = "/tmp/custom-models"
-        settings.sourceCacheDirectory = "/tmp/hf-cache"
         settings.queuePaused = true
         settings.projectWorkspaces["proj-1"] = "Gallery"
         settings.projectWorkspaces["proj-2"] = "Light Table"
@@ -107,8 +102,9 @@ final class PathsAndSettingsTests: XCTestCase {
         // Reload and verify both updated known fields and preserved unknown fields
         let reloaded = try Settings.load(from: url)
         XCTAssertEqual(reloaded.engineIdleSeconds, 600)
-        XCTAssertEqual(reloaded.modelsDirectory, "/tmp/custom-models")
-        XCTAssertEqual(reloaded.sourceCacheDirectory, "/tmp/hf-cache")
+        let written = try String(contentsOf: url, encoding: .utf8)
+        XCTAssertFalse(written.contains("modelsDirectory"), "a retired key is not written back")
+        XCTAssertFalse(written.contains("sourceCacheDirectory"))
         XCTAssertTrue(reloaded.queuePaused)
         XCTAssertEqual(reloaded.projectWorkspaces, ["proj-1": "Gallery", "proj-2": "Light Table"])
         XCTAssertEqual(reloaded.unknownFields["futureFlag"], .bool(true))
