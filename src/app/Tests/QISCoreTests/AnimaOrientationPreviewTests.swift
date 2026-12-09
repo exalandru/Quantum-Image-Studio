@@ -13,7 +13,7 @@ final class AnimaOrientationPreviewTests: XCTestCase {
         let anima = try XCTUnwrap(Catalogue.model(id: "anima"))
         XCTAssertNil(Catalogue.model(id: "anima-turbo"))
         XCTAssertEqual(Catalogue.model(forQDSModelID: "anima-turbo")?.id, "anima")
-        XCTAssertEqual(anima.status, .planned, "Anima is converted on this Mac; the Models sheet cannot drive that yet")
+        XCTAssertEqual(anima.status, .available, "Anima is converted on this Mac by the Models sheet (A1c)")
         XCTAssertEqual(anima.capabilities.variants, ["aesthetic", "turbo"])
         XCTAssertEqual(anima.capabilities.defaultVariant, "aesthetic")
         XCTAssertEqual(anima.capabilities.sizeRules.minDimension, 512)
@@ -134,11 +134,9 @@ final class AnimaOrientationPreviewTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tmp) }
         let app = AppModel(paths: Paths(root: tmp), modelSource: env.source)
 
-        // Anima is `planned` (not selectable) until the Models sheet can install a local conversion: select it directly
-        XCTAssertEqual(Catalogue.model(id: "anima")?.status, .planned)
+        XCTAssertEqual(Catalogue.model(id: "anima")?.status, .available)
         app.selectModel("anima")
-        XCTAssertEqual(app.selectedModelID, "krea-2-turbo", "a planned model cannot be selected")
-        app.selectedModelID = "anima"
+        XCTAssertEqual(app.selectedModelID, "anima")
         app.setAnimaVariant("aesthetic")
         XCTAssertEqual(app.animaVariant, "aesthetic")
         XCTAssertEqual(app.steps, 30)
@@ -179,7 +177,10 @@ final class AnimaOrientationPreviewTests: XCTestCase {
             createdAt: 100
         )
         app.reuseSettings(from: gen)
-        XCTAssertEqual(app.toast, "Anima is not available yet — choose an available model in the composer", "a planned model is not reused")
+        XCTAssertEqual(app.selectedModelID, "anima")
+        XCTAssertEqual(app.animaVariant, "turbo")
+        XCTAssertEqual(app.steps, 12)
+        XCTAssertEqual(app.guidance, 1.5)
     }
 
     // MARK: - 3. Size Table (every aspect x orientation x MP incl. Auto & Anima cap)

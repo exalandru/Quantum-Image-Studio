@@ -185,15 +185,23 @@ public final class ModelSource {
     /// Queued jobs that read the given store models (the remove dialog says how many will ask again). Set by the queue's owner.
     public func setQueuedJobCounter(_ count: @escaping @MainActor ([String]) -> Int) { queuedJobs.count = count }
 
+    /// The engine host the on-device conversions run on (set by `bind(engine:)`).
+    public nonisolated let conversionEngine: ConversionEngineLink
+
+    /// `animaSource`: the upstream files of the Anima conversion (the pinned ones; a test passes tiny pinned files).
     public init(store: ModelStore, transport: any BlobTransport, requirements: AppRequirements = ModelSource.bundledRequirements(),
+                animaSource: UpstreamSource = .anima,
                 physicalMemoryGB: Double = SystemHardware.physicalMemoryGB(),
                 freeSpace: @escaping @Sendable (URL) -> Int64 = { VolumeInfo.read(at: AppModels.existingAncestor($0)).freeBytes ?? 0 }) {
         let counter = QueuedJobCounter()
+        let link = ConversionEngineLink()
+        self.conversionEngine = link
         self.queuedJobs = counter
         self.models = AppModels(app: .qis, requirements: requirements, store: store, transport: transport,
                                 recommend: { ModelSource.recommendedVariant($0, physicalMemoryGB: physicalMemoryGB) },
                                 freeSpace: freeSpace,
-                                jobsUsing: { ids in counter.count(ids) })
+                                jobsUsing: { ids in counter.count(ids) },
+                                localConverters: [AnimaConverter(source: animaSource, transport: transport, engine: link)])
         // Removing or switching a model in the sheet: the warm engine lets go of it first (it unloads, its lease ends), then GC runs.
         self.models.willRelease = { [weak self] ids in await self?.letGo(ids) }
     }
@@ -201,6 +209,7 @@ public final class ModelSource {
     /// Ties the warm leases to the engine: its exit (quit, idle stop, crash) ends them, and removing a model it holds warm unloads it first.
     public func bind(engine: EngineHost) {
         let resident = self.resident
+        conversionEngine.set(engine)
         engine.addStopObserver { _ in Task { await resident.releaseAll() } }
         engineUnload = { [weak engine] in _ = try? await engine?.unload() }
     }

@@ -224,6 +224,7 @@ Thread.detachNewThread {
             }
 
         case "cancel":
+            appendRequestLog(line)
             let targetID = obj["id"] as? String
             cond.lock()
             if mode != "ignore_cancel", busy, activeID == targetID {
@@ -416,6 +417,9 @@ while true {
             emit(["event": "error", "id": id, "code": "invalid", "message": "convert supports h3image and anima only"])
         } else if upstreamFiles.isEmpty || obj["variant"] != nil {
             emit(["event": "error", "id": id, "code": "invalid", "message": "convert needs weights.files and takes no variant"])
+        } else if let missing = upstreamFiles.sorted(by: { $0.key < $1.key }).first(where: { !fm.fileExists(atPath: $0.value) }) {
+            // A1a contract: a file that is not on disk is `weights`, naming the logical path.
+            emit(["event": "error", "id": id, "code": "weights", "message": "missing upstream file \(missing.key)"])
         } else {
             try? fm.removeItem(at: partialURL)
             try? fm.createDirectory(at: partialURL, withIntermediateDirectories: true)
@@ -476,7 +480,7 @@ while true {
                     try? fm.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
                     try? payload.write(to: fileURL)
                     let digest = SHA256.hash(data: payload).map { String(format: "%02x", $0) }.joined()
-                    let sha = (convertMode == "corrupt_sha" && compName == "transformer")
+                    let sha = (convertMode == "corrupt_sha" && compName.hasPrefix("transformer"))
                         ? String(repeating: "0", count: 64)
                         : digest
                     let sz = Int64(payload.count)
@@ -493,9 +497,11 @@ while true {
                     compManifests[compName] = cObj
                 }
                 let manifestObj: [String: Any] = [
-                    "formatVersion": 1,
+                    "formatVersion": 2,
                     "family": family,
                     "modelId": (obj["modelId"] as? String) ?? family,
+                    "sourceRepo": (obj["sourceRepo"] as? String) ?? "",
+                    "sourceRevision": (obj["sourceRevision"] as? String) ?? "",
                     "bits": bits,
                     "groupSize": 64,
                     "predicateVersion": 1,

@@ -190,11 +190,11 @@ final class RefineTests: XCTestCase {
     // MARK: 2. Action visibility table per model
 
     func testActionVisibilityTablePerModel() {
-        // Anima is `planned` until the Models sheet can install a local conversion: its Refine action is hidden with it.
+        // Anima is available (converted on this Mac) and takes an init image; H3-Image is still planned.
         let expected: [(modelID: String, visible: Bool)] = [
             ("krea-2-turbo", true),
-            ("anima", false),
-            ("anima-turbo", false),
+            ("anima", true),
+            ("anima-turbo", true),
             ("qwen-image-2.1", false),
             ("flux-3-image-klein", false),
             ("ideogram-4", false),

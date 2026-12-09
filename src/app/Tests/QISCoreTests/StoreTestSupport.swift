@@ -32,7 +32,7 @@ final class TestStoreEnv {
     static let bundle = "com.exalandru.qis"
 
     /// Deterministic bytes that differ per tag.
-    static func data(_ tag: String, _ count: Int = 2048) -> Data {
+    nonisolated static func data(_ tag: String, _ count: Int = 2048) -> Data {
         var d = Data(); var i = 0
         while d.count < count { d.append(contentsOf: SHA256.hash(data: Data("\(tag)#\(i)".utf8))); i += 1 }
         return d.prefix(count)
@@ -57,6 +57,35 @@ final class TestStoreEnv {
         files.append(MemoryCatalogue.File(remote: "\(id)/LICENSE", logical: "LICENSE", component: nil, data: data("\(id):LICENSE")))
         return files
     }
+
+    /// Tiny stand-ins for Anima's upstream files: the real paths and repos, small bytes, their real SHA-256 (so the download is
+    /// checked exactly as the pinned one is). Served by the in-memory transport at the real URLs; nothing leaves the machine.
+    static let animaSource: UpstreamSource = {
+        let main = "up/anima", base = "up/anima-base", rev = String(repeating: "a", count: 40), baseRev = String(repeating: "b", count: 40)
+        func f(_ repo: String, _ r: String, _ path: String, _ size: Int) -> UpstreamFile {
+            let d = data("upstream:\(path)", size)
+            return UpstreamFile(repo: repo, revision: r, path: path, bytes: Int64(d.count), sha256: SHA256.hash(data: d).map { String(format: "%02x", $0) }.joined())
+        }
+        return UpstreamSource(
+            repo: main, revision: rev, pageURL: URL(string: "https://example.test/anima")!,
+            files: [
+                f(main, rev, "LICENSE.md", 700),
+                f(main, rev, "split_files/diffusion_models/anima-aesthetic-v1.1.safetensors", 96 * 1024),
+                f(main, rev, "split_files/diffusion_models/anima-turbo-v1.0.safetensors", 96 * 1024),
+                f(main, rev, "split_files/text_encoders/qwen_3_06b_base.safetensors", 48 * 1024),
+                f(base, baseRev, "vae/config.json", 300),
+                f(base, baseRev, "vae/diffusion_pytorch_model.safetensors", 24 * 1024),
+                f(base, baseRev, "tokenizer/tokenizer.json", 8 * 1024),
+                f(base, baseRev, "tokenizer/tokenizer_config.json", 200),
+                f(base, baseRev, "tokenizer/chat_template.jinja", 200),
+                f(base, baseRev, "t5_tokenizer/tokenizer.json", 4 * 1024),
+                f(base, baseRev, "t5_tokenizer/tokenizer_config.json", 200),
+            ],
+            licensePath: "LICENSE.md", companions: [(base, baseRev)])
+    }()
+
+    /// The bytes served for an upstream file of `animaSource`.
+    static func upstreamData(_ file: UpstreamFile) -> Data { data("upstream:\(file.path)", Int(file.bytes)) }
 
     static func make(freeBytes: Int64 = 1 << 40) async throws -> TestStoreEnv {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("qis-store-\(UUID().uuidString)", isDirectory: true)
@@ -84,8 +113,9 @@ final class TestStoreEnv {
             .init(remote: "gemma/tokenizer/tokenizer_config.json", logical: "tokenizer/tokenizer_config.json", component: "tokenizer", data: data("gemma-4-e4b-it:tokenizer/tokenizer_config.json")),
         ])])
         try cat.publish()
+        for file in animaSource.files { transport.register(try file.url().absoluteString, upstreamData(file)) }
         let store = ModelStore(layout: StoreLayout(root: root), bundleId: bundle)
-        let source = ModelSource(store: store, transport: transport, physicalMemoryGB: 96, freeSpace: { _ in freeBytes })
+        let source = ModelSource(store: store, transport: transport, animaSource: animaSource, physicalMemoryGB: 96, freeSpace: { _ in freeBytes })
         let env = TestStoreEnv(root: root, store: store, transport: transport, catalogue: cat, source: source)
         try await store.open()
         await source.refreshCatalogue()

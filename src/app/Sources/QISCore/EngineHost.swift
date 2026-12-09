@@ -250,6 +250,9 @@ public struct EngineConvertRequest: Codable, Equatable, Sendable {
     public var weights: EngineConvertWeights
     public var bits: Int
     public var out: String
+    /// Recorded in the converter's `qis-model.json` (optional on the wire).
+    public var sourceRepo: String?
+    public var sourceRevision: String?
 
     public init(
         id: String,
@@ -257,7 +260,9 @@ public struct EngineConvertRequest: Codable, Equatable, Sendable {
         modelId: String,
         weights: EngineConvertWeights,
         bits: Int,
-        out: String
+        out: String,
+        sourceRepo: String? = nil,
+        sourceRevision: String? = nil
     ) {
         self.cmd = "convert"
         self.id = id
@@ -266,6 +271,8 @@ public struct EngineConvertRequest: Codable, Equatable, Sendable {
         self.weights = weights
         self.bits = bits
         self.out = out
+        self.sourceRepo = sourceRepo
+        self.sourceRevision = sourceRevision
     }
 
     public func toJSONData() throws -> Data {

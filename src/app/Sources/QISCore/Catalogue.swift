@@ -19,7 +19,7 @@ public enum ModelStatus: String, Codable, Equatable, Sendable {
     /// Runnable by the native engine today.
     case available
     /// Not runnable yet, shown as "coming soon" (history preserved). FLUX.3 klein waits for its publication in the store;
-    /// H3-Image and Anima need the on-device conversion flow in the Models sheet.
+    /// H3-Image waits for its on-device conversion (its tokenizer cannot be shared with the published text encoder, A1c STOP).
     case planned
     /// Retired from QDS (history preserved, never runnable).
     case retired
@@ -549,7 +549,7 @@ public enum Catalogue {
             label: "Anima",
             subtitle: "Circlestone Labs · Aesthetic & Turbo 2B Cosmos DiT · max 1536 px",
             family: .anima,
-            status: .planned,
+            status: .available,
             capabilities: ModelCapabilities(
                 supportsNegativePrompt: true,
                 supportsGuidance: true,

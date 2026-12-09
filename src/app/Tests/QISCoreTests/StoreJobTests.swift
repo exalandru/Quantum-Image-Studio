@@ -144,20 +144,21 @@ final class StoreJobTests: XCTestCase {
         let r = ModelSource.bundledRequirements()
         XCTAssertEqual(r.schema, "quantum-requirements/1")
         XCTAssertEqual(r.models.map(\.modelId), [
-            "krea-2-turbo", "qwen-image-2.1", "ideogram-4", "fibo-2-dev", "fibo-2-edit-turbo", "moss-image-sft",
+            "krea-2-turbo", "qwen-image-2.1", "ideogram-4", "anima", "fibo-2-dev", "fibo-2-edit-turbo", "moss-image-sft",
             "realesrgan-x4plus", "realesrgan-x4plus-anime-6b", "gemma-4-e4b-it",
         ])
         XCTAssertTrue(r.models.allSatisfy(\.optional), "every QIS model is optional")
-        XCTAssertEqual(r.models.map(\.section), Array(repeating: "Image models", count: 6) + ["Upscale", "Upscale", "Enhance"])
-        XCTAssertEqual(r.models.filter { $0.section == "Image models" }.compactMap(\.sectionHint), Array(repeating: "install the ones you create with", count: 6))
+        XCTAssertEqual(r.models.map(\.section), Array(repeating: "Image models", count: 7) + ["Upscale", "Upscale", "Enhance"])
+        XCTAssertEqual(r.models.filter { $0.section == "Image models" }.compactMap(\.sectionHint), Array(repeating: "install the ones you create with", count: 7))
         XCTAssertEqual(r.models.filter { $0.group == "Fibo 2" }.map(\.modelId), ["fibo-2-dev", "fibo-2-edit-turbo"], "one Models row for both Fibo models")
         let byId = Dictionary(uniqueKeysWithValues: r.models.map { ($0.modelId, $0) })
-        for id in ["krea-2-turbo", "qwen-image-2.1", "ideogram-4", "fibo-2-dev", "fibo-2-edit-turbo"] { XCTAssertEqual(byId[id]?.minRelease, 1, id) }
+        for id in ["krea-2-turbo", "qwen-image-2.1", "ideogram-4", "anima", "fibo-2-dev", "fibo-2-edit-turbo"] { XCTAssertEqual(byId[id]?.minRelease, 1, id) }
         for id in ["moss-image-sft", "gemma-4-e4b-it", "realesrgan-x4plus", "realesrgan-x4plus-anime-6b"] { XCTAssertEqual(byId[id]?.minRelease, 2, id) }
         XCTAssertEqual(byId["gemma-4-e4b-it"]?.defaultVariant, .q8, "D14: Gemma defaults to q8")
         XCTAssertEqual(byId["realesrgan-x4plus"]?.defaultVariant, .native)
         XCTAssertNil(byId["flux-3-image-klein"], "FLUX is not in the live catalogue: adding its row is the only change when it is published")
-        XCTAssertNil(byId["minimax-h3-image"], "H3-Image and Anima wait for the local-conversion hook (REPORT: STOP)")
+        XCTAssertNil(byId["minimax-h3-image"], "H3-Image waits for the tokenizer decision (A1c STOP: its tokenizer_config.json differs from the published encoder's)")
+        XCTAssertEqual(byId["anima"]?.defaultVariant, .q8)
         XCTAssertNil(byId["realesr-general-x4v3"], "realesr-general-* are Upscaler's, not Image Studio's")
         XCTAssertEqual(SuiteApp.qis.bundleId, "com.exalandru.qis")
     }
@@ -168,7 +169,7 @@ final class StoreJobTests: XCTestCase {
         XCTAssertEqual(models.requirementKey, "com.exalandru.qis")
         XCTAssertEqual(models.sections.map(\.title), ["Image models", "Upscale", "Enhance"])
         XCTAssertEqual(models.sections[0].hint, "install the ones you create with")
-        XCTAssertEqual(models.rows.map(\.id), ["krea-2-turbo", "qwen-image-2.1", "ideogram-4", "Fibo 2", "moss-image-sft", "realesrgan-x4plus", "realesrgan-x4plus-anime-6b", "gemma-4-e4b-it"])
+        XCTAssertEqual(models.rows.map(\.id), ["krea-2-turbo", "qwen-image-2.1", "ideogram-4", "anima", "Fibo 2", "moss-image-sft", "realesrgan-x4plus", "realesrgan-x4plus-anime-6b", "gemma-4-e4b-it"])
         let fibo = try XCTUnwrap(models.row("Fibo 2"))
         XCTAssertEqual(fibo.modelIds, ["fibo-2-dev", "fibo-2-edit-turbo"])
         XCTAssertFalse(fibo.isRequired); XCTAssertEqual(fibo.variants, [.q8])
@@ -569,10 +570,12 @@ final class StoreJobTests: XCTestCase {
         let rig = try makeRig(try await TestStoreEnv.make())
         defer { rig.env.cleanUp() }
         let out = tmp.appendingPathComponent("conv-out")
+        let upstream = ["transformer_diffusers/diffusion_pytorch_model-00001-of-00012.safetensors": tmp.appendingPathComponent("dl-1"),
+                        "vae_diffusers/diffusion_pytorch_model.safetensors": tmp.appendingPathComponent("dl-v")]
+        for (_, u) in upstream { try Data("x".utf8).write(to: u) }   // the engine refuses a file that is not on disk (`weights`)
         let req = EngineConvertRequest(
             id: "c1", family: "h3image", modelId: "minimax-h3-image",
-            weights: EngineConvertWeights(files: ["transformer_diffusers/diffusion_pytorch_model-00001-of-00012.safetensors": "/store/tmp/dl/1",
-                                                  "vae_diffusers/diffusion_pytorch_model.safetensors": "/store/tmp/dl/v"]),
+            weights: EngineConvertWeights(files: upstream.mapValues(\.path)),
             bits: 8, out: out.path)
         let json = try JSONSerialization.jsonObject(with: try req.toJSONData()) as? [String: Any]
         XCTAssertEqual(json?["cmd"] as? String, "convert")
@@ -599,9 +602,8 @@ final class StoreJobTests: XCTestCase {
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
         let enumerator = try XCTUnwrap(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
         var checked = 0
-        // The single file allowed to name an upstream Hugging Face URL is the H3 / Anima download. It does not exist yet
-        // (the flow is blocked, REPORT: STOP), so the allow-list is empty and the gate is: none.
-        let allowed: Set<String> = []
+        // The single file allowed to name an upstream Hugging Face URL is the pinned upstream download (Anima, later H3-Image).
+        let allowed: Set<String> = ["UpstreamDownload.swift"]
         let forbidden = ["huggingface.co", "hf.co/", "hf-mirror", "modelsDirectory", "sourceCacheDirectory", "h3TextEncoderDirectory",
                          "models/rewriter", "upscalers/", ".downloads", "KeychainTokenStore", "HF_TOKEN", "Authorization"]
         for case let url as URL in enumerator where url.pathExtension == "swift" {

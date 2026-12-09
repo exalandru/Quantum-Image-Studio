@@ -38,7 +38,7 @@ Free disk space for the model plus its download (see below) is needed while inst
 
 ## Models and licences
 
-Each model keeps its own licence; QIS shows it on the install sheet. Check it before commercial use.
+Each model keeps its own licence; QIS shows it in the Models sheet and asks you to accept click-through licences before it installs or converts a model. Check it before commercial use.
 
 | Model | Maker | Licence |
 |---|---|---|
@@ -64,15 +64,19 @@ QIS itself is Apache-2.0 (see [LICENSE](LICENSE)).
 
 ## First run: installing a model
 
-QIS ships no model weights. Pick a model in the picker and choose **Install**. The install sheet recommends a precision
-for your Mac. QIS then:
+QIS ships no model weights. Open **Models…** in the toolbar: the sheet lists the models QIS uses, shows each one's licence and
+size, and installs them into the shared Quantum model store (other Quantum apps use the same copy). Most models are published
+ready to use (q8, q6 or q4) and are downloaded as they are.
 
-1. downloads the official weights from Hugging Face into `<models>/.downloads/`,
-2. converts them on your Mac to a quantized MLX format (q8, q6 or q4),
-3. verifies the result and **deletes the originals**.
+**Anima** is converted on your Mac. Choose **Get**, accept its licence (CircleStone Labs Non-Commercial), and QIS then:
 
-Afterwards only the converted model stays on disk. The Enhance rewriter and the upscalers install the same way, from
-Settings or the first time you use them.
+1. downloads the pinned original files from Hugging Face (about 9.8 GB; every file is checked against its pinned SHA-256),
+2. converts them on your Mac to a quantized MLX format (q8 or q6): both the Aesthetic and the Turbo transformer, the text
+   encoder, the VAE and the tokenizers become one model, and the composer's Aesthetic / Turbo switch picks between them,
+3. registers the result in the model store and **deletes the originals** (also when you cancel or the conversion fails).
+
+Afterwards only the converted model stays on disk. Cancel works during the download and during the conversion.
+H3-Image will be converted the same way; its row is not in the Models sheet yet.
 
 ## Where your data lives
 
@@ -82,11 +86,10 @@ Everything is under `~/Library/Application Support/com.exalandru.qis/`:
 |---|---|
 | `qis.db` | projects, prompts, generation history |
 | `images/`, `thumbnails/` | generated images and their thumbnails |
-| `models/` | converted models (location changeable in Settings) |
 | `settings.json` | preferences |
 | `logs/engine.log` | engine log |
 
-Set `QIS_DATA_ROOT` to use another root. The only network traffic is model downloads from Hugging Face.
+Set `QIS_DATA_ROOT` to use another root. Models live in the shared model store (`$QUANTUM_DEV_DATA/QuantumStore` in development, or `QP_STORE_ROOT`), not in this folder. The only network traffic is model downloads from Hugging Face.
 
 ## Importing a Quantum Diffusion Server library
 
