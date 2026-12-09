@@ -166,4 +166,28 @@ public struct Qwen3TextConfig: Sendable, Equatable {
         mropeSection: [24, 20, 20],
         roundNormBeforeWeight: true
     )
+
+    /// Ideogram 4.6 dev conditioner: the Qwen3-VL-8B language tower only (`text_encoder/config.json`: 36 x 4096, 32 heads, 8 KV heads,
+    /// head_dim 128, intermediate 12288, rope theta 5e6, interleaved mRoPE [24, 20, 20], rms eps 1e-6, vocab 151 936). The reference runs
+    /// HF `Qwen3VLTextModel` layers directly and taps 13 layer outputs, so the final norm, `lm_head` and the vision tower (27 blocks, never
+    /// run for generation, plan I-D3) are not loaded. Differs from `qwen21` in the two HF numerics: `Qwen3VLTextRMSNorm` rounds to the input
+    /// dtype before the weight multiply (`modeling_qwen3_vl.py`), and `Qwen3VLTextRotaryEmbedding` returns `cos/sin.to(x.dtype)`.
+    public static let ideogram46 = Qwen3TextConfig(
+        vocabSize: 151_936,
+        hiddenSize: 4096,
+        numHiddenLayers: 36,
+        numAttentionHeads: 32,
+        numKeyValueHeads: 8,
+        intermediateSize: 12288,
+        ropeTheta: 5_000_000.0,
+        rmsNormEps: 1e-6,
+        headDim: 128,
+        useFP8Linear: false,
+        loadFinalNorm: false,
+        ropeOutputFloat32: false,
+        loadVisionTower: false,
+        visionConfig: nil,
+        mropeSection: [24, 20, 20],
+        roundNormBeforeWeight: true
+    )
 }

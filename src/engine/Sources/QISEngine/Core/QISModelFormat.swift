@@ -5,6 +5,7 @@ import MLX
 public enum QISModelFamily: String, Codable, CaseIterable, Sendable {
     case krea2 = "krea2"
     case ideogram4 = "ideogram4"
+    case ideogram46 = "ideogram46"
     case h3image = "h3image"
     case qwen21 = "qwen21"
     case flux3 = "flux3"
@@ -42,7 +43,7 @@ public enum QISQuantizationPredicate {
         switch family {
         case .anima:
             return AnimaConstants.allowedQuantizationBits
-        case .krea2, .ideogram4, .h3image, .qwen21, .flux3, .fibo2, .moss:
+        case .krea2, .ideogram4, .ideogram46, .h3image, .qwen21, .flux3, .fibo2, .moss:
             return supportedBits
         }
     }
@@ -140,6 +141,24 @@ public enum QISQuantizationPredicate {
                 // and `pdd_proj_out` unquantized.
                 return key.hasPrefix("transformer_blocks.")
                     || key.hasPrefix("token_refiner.refiner_blocks.")
+
+            case .ideogram46:
+                // Ideogram 4 exclusions plus the reference path (plan I-D2): `reference_latent_indicator.` is an Embedding(2, 4608) with a
+                // `.weight` key and 4608 % 64 == 0, so without this entry it would be quantized and the lookup would break;
+                // `ref_latent_proj.` (512 -> 4608, 4.7 MB in bf16) stays bf16. Attention is already fused (`attention.qkv`, `attention.o`).
+                let excluded = [
+                    "embed_image_indicator.",
+                    "reference_latent_indicator.",
+                    "ref_latent_proj.",
+                    "input_proj.",
+                    "t_embedding.",
+                    "adaln_proj.",
+                    "final_layer.",
+                ]
+                if excluded.contains(where: { key.hasPrefix($0) }) {
+                    return false
+                }
+                return true
 
             case .ideogram4:
                 // Keep embedding table (`embed_image_indicator.`), input proj (`input_proj.`),

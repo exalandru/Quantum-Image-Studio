@@ -61,6 +61,8 @@ public enum LatentPreview {
         switch family {
         case .krea2: return krea2
         case .ideogram4: return ideogram4
+        // Same VAE latent statistics as Ideogram 4; map not refitted on 4.6 outputs (refit with `fit_latent_rgb.py` on 4.6 goldens).
+        case .ideogram46: return ideogram4
         case .h3image: return h3image
         case .qwen21: return qwen21
         case .flux3: return flux3

@@ -1,0 +1,37 @@
+{
+  "cmd": "generate",
+  "family": "ideogram46",
+  "height": 1024,
+  "id": "golden-ideogram46",
+  "images": [
+    {
+      "out": "/tmp/qis-golden.png",
+      "seed": 42
+    }
+  ],
+  "preset": "V4_6_TURBO_12",
+  "prompt": "a red ceramic mug",
+  "weights": {
+    "models": [
+      {
+        "bits": 8,
+        "files": {
+          "text_encoder/model-00001-of-00002.safetensors": "$STORE/blobs/8411a7d054e07531911758ac81022e8bdd71fb8a51ad0be31f0cc550a8ec99d6",
+          "text_encoder/model-00002-of-00002.safetensors": "$STORE/blobs/9e7d331b2bb9b6f6cc88da0dedf838c6652db6837fbb43c59a88fdf0deeaaf9a",
+          "text_encoder/model.safetensors.index.json": "$STORE/blobs/6e71ad344e942e7869677a23027fc2bb08c52aefed92bc408322dab66dab1355",
+          "tokenizer/chat_template.jinja": "$STORE/blobs/03551972f81c7b8fe8e7f32f661dabbf6eaff8d8345329e6daa8f9d22a49e163",
+          "tokenizer/tokenizer.json": "$STORE/blobs/c53555e9aa9ba5c2e293926f679918b51c5e306444e8b60ec32de83821ea6884",
+          "tokenizer/tokenizer_config.json": "$STORE/blobs/f2b24d0fbbe3b58b8cb77d9794b48bbf63f439023728e65ad32867855db3a582",
+          "transformer/diffusion_pytorch_model-00001-of-00002.safetensors": "$STORE/blobs/5c317796db6cfc05c80ac6e0b1947b5fdabbb538e5d1bf0819e816d8ede3fae9",
+          "transformer/diffusion_pytorch_model-00002-of-00002.safetensors": "$STORE/blobs/89d817d3e8b88b6dde45e841874e72b90408bc53c1571e95fef7400d535898eb",
+          "transformer/diffusion_pytorch_model.safetensors.index.json": "$STORE/blobs/5b0c34a5a8e389fa7110c012545dd817fe1005d5d2258684c4f6459925d2dac0",
+          "vae/diffusion_pytorch_model.safetensors": "$STORE/blobs/aceee4274df8848b597534e8d76d0217577a62267e37546fa46df834360e456b"
+        },
+        "groupSize": 64,
+        "modelId": "ideogram-4.6-dev",
+        "variant": "q8"
+      }
+    ]
+  },
+  "width": 1024
+}

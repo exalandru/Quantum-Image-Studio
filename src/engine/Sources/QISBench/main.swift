@@ -8,6 +8,8 @@ private let defaultKrea2SnapshotPath =
 private let defaultIdeogram4SnapshotPath =
     "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--ideogram-ai--ideogram-4-fp8/snapshots/ee79a7237b519f1402ceacf952f30c8a31ec5073"
 
+private let defaultIdeogram46SnapshotPath = "$QUANTUM_DEV_DATA/Ideogram46/Ideogram-4.6-dev"
+
 private let defaultH3ImageSnapshotPath =
     "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--MiniMaxAI--MiniMax-H3-Image/snapshots/8ced60068623def5b74b4d10558117cb61d6482d"
 
@@ -33,9 +35,10 @@ private func printUsage() {
     print(
         """
         Usage:
-          qis-bench convert <krea2|ideogram4|h3image|qwen21|flux3|anima|fibo2|moss> --bits 8|6|4 --out /path/dir [--snapshot /path] [--text-encoder /path] [--companion /path]
+          qis-bench convert <krea2|ideogram4|ideogram46|h3image|qwen21|flux3|anima|fibo2|moss> --bits 8|6|4 --out /path/dir [--snapshot /path] [--text-encoder /path] [--companion /path]
           qis-bench krea2 --prompt "..." --width 1024 --height 1024 --steps 8 --seed 42 --scheduler er_sde --out /path/x.png [--init-image /path/in.png [--strength 0.4]] [--converted /path | --original --snapshot /path] [--save-latent /path.safetensors]
           qis-bench ideogram4 --prompt-file caption.json --width 1024 --height 1024 --preset V4_DEFAULT_20 --seed 42 --out /path/x.png [--converted /path | --original --snapshot /path] [--save-latent /path.safetensors]
+          qis-bench ideogram46 --prompt-file caption.json [--width 1024 --height 1024] [--preset V4_6_TURBO_12] --seed 42 --out /path/x.png --converted /path [--reference /path/ref.png ...] [--no-snapback]
           qis-bench h3image --prompt "..." --width 2048 --height 2048 --seed 42 --min-area 1024 --out /path/x.png [--converted /path | --original --snapshot /path --text-encoder /path] [--save-latent /path.safetensors]
           qis-bench qwen21 --prompt "..." [--negative-prompt "..."] --width 1024 --height 1024 --steps 40 --guidance 1.0 --seed 42 --out /path/x.png [--reference /path/ref.png ...] [--converted /path | --original --snapshot /path] [--save-latent /path.safetensors]
           qis-bench flux3 --prompt "..." --width 1024 --height 1024 --steps 16 --seed 42 --out /path/x.png [--reference /path/ref.png ...] [--converted /path | --original --snapshot /path] [--save-latent /path.safetensors]
@@ -69,7 +72,7 @@ private func benchStoreModel(_ path: String, _ family: QISModelFamily) throws ->
 
 private func runConvert(_ args: [String]) throws {
     guard args.count >= 2, let family = QISModelFamily(rawValue: args[1]) else {
-        fputs("Usage: qis-bench convert <krea2|ideogram4|h3image|qwen21|flux3|anima|fibo2|moss> --bits 8|6|4 --out /path/dir [--snapshot DIR] [--text-encoder DIR] [--companion DIR]\n", stderr)
+        fputs("Usage: qis-bench convert <krea2|ideogram4|ideogram46|h3image|qwen21|flux3|anima|fibo2|moss> --bits 8|6|4 --out /path/dir [--snapshot DIR] [--text-encoder DIR] [--companion DIR]\n", stderr)
         exit(2)
     }
 
@@ -119,6 +122,7 @@ private func runConvert(_ args: [String]) throws {
         switch family {
         case .krea2: return ProcessInfo.processInfo.environment["QIS_KREA2_SNAPSHOT"] ?? defaultKrea2SnapshotPath
         case .ideogram4: return ProcessInfo.processInfo.environment["QIS_IDEOGRAM4_SNAPSHOT"] ?? defaultIdeogram4SnapshotPath
+        case .ideogram46: return ProcessInfo.processInfo.environment["QIS_IDEOGRAM46_SNAPSHOT"] ?? defaultIdeogram46SnapshotPath
         case .h3image: return ProcessInfo.processInfo.environment["QIS_H3IMAGE_SNAPSHOT"] ?? defaultH3ImageSnapshotPath
         case .qwen21: return ProcessInfo.processInfo.environment["QIS_QWEN21_SNAPSHOT"] ?? defaultQwen21SnapshotPath
         case .flux3: return ProcessInfo.processInfo.environment["QIS_FLUX3_SNAPSHOT"] ?? defaultFlux3SnapshotPath
@@ -396,6 +400,98 @@ private func runIdeogram4(_ args: [String]) throws {
     print(String(format: "  decode:     %.3f s", metrics.decodeSeconds))
     print(String(format: "  total:      %.3f s", metrics.totalSeconds))
     print(String(format: "  peakMemory: %.2f GB (%lld bytes)", peakGB, Int64(metrics.peakMemoryBytes)))
+    print("  out:        \(outURL.path)")
+}
+
+private func runIdeogram46(_ args: [String]) throws {
+    var promptFile: String?
+    var promptText: String?
+    var width: Int?
+    var height: Int?
+    var preset = "V4_6_TURBO_12"
+    var seed: UInt64 = 42
+    var outPath: String?
+    var convertedPath: String?
+    var references: [URL] = []
+    var snapback = true
+
+    var i = 1
+    while i < args.count {
+        let flag = args[i]
+        if flag == "--no-snapback" {
+            snapback = false
+            i += 1
+            continue
+        }
+        guard i + 1 < args.count else {
+            fputs("Missing value for \(flag)\n", stderr)
+            printUsage()
+            exit(2)
+        }
+        let val = args[i + 1]
+        switch flag {
+        case "--prompt-file": promptFile = val
+        case "--prompt": promptText = val
+        case "--width":
+            guard let v = Int(val), v > 0 else { fputs("Invalid --width: \(val)\n", stderr); exit(2) }
+            width = v
+        case "--height":
+            guard let v = Int(val), v > 0 else { fputs("Invalid --height: \(val)\n", stderr); exit(2) }
+            height = v
+        case "--preset": preset = val
+        case "--seed":
+            guard let v = UInt64(val) else { fputs("Invalid --seed: \(val)\n", stderr); exit(2) }
+            seed = v
+        case "--out": outPath = val
+        case "--converted": convertedPath = val
+        case "--reference": references.append(URL(fileURLWithPath: val))
+        default:
+            fputs("Unknown option: \(flag)\n", stderr)
+            printUsage()
+            exit(2)
+        }
+        i += 2
+    }
+
+    let prompt: String
+    if let promptFile {
+        prompt = try String(contentsOfFile: promptFile, encoding: .utf8)
+    } else if let promptText {
+        prompt = promptText
+    } else {
+        fputs("Either --prompt-file or --prompt is required.\n", stderr)
+        printUsage()
+        exit(2)
+    }
+    guard let outPath, let convertedPath else {
+        fputs("--out and --converted are required (the engine reads the converted layout only).\n", stderr)
+        printUsage()
+        exit(2)
+    }
+
+    Memory.peakMemory = 0
+    let model = try benchStoreModel(convertedPath, .ideogram46)
+    let pipeline = Ideogram46Pipeline(converted: model)
+    let outURL = URL(fileURLWithPath: outPath)
+    let metrics = try pipeline.generate(
+        prompt: prompt,
+        width: width,
+        height: height,
+        preset: preset,
+        references: references,
+        snapback: snapback,
+        seeds: [seed]
+    ) { _, _, image, _ in
+        try writePNGImage(image, to: outURL)
+    }
+    let meanStep = metrics.stepSeconds.isEmpty ? 0.0 : metrics.stepSeconds.reduce(0, +) / Double(metrics.stepSeconds.count)
+    print("qis-bench ideogram46 (preset=\(preset), steps=\(metrics.stepSeconds.count), seed=\(seed), references=\(references.count), mode=q\(try model.bits(for: .transformer)))")
+    print(String(format: "  load:       %.3f s", metrics.loadSeconds))
+    print(String(format: "  encode:     %.3f s", metrics.encodeSeconds))
+    print(String(format: "  steps:      mean %.3f s", meanStep))
+    print(String(format: "  decode:     %.3f s", metrics.decodeSeconds))
+    print(String(format: "  total:      %.3f s", metrics.totalSeconds))
+    print(String(format: "  peakMemory: %.2f GB (%lld bytes)", Double(metrics.peakMemoryBytes) / 1e9, Int64(metrics.peakMemoryBytes)))
     print("  out:        \(outURL.path)")
 }
 
@@ -1048,6 +1144,7 @@ private func run() throws {
     case "convert": try runConvert(args)
     case "krea2": try runKrea2(args)
     case "ideogram4": try runIdeogram4(args)
+    case "ideogram46": try runIdeogram46(args)
     case "h3image": try runH3Image(args)
     case "qwen21": try runQwen21(args)
     case "flux3": try runFlux3(args)

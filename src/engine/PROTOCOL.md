@@ -30,21 +30,50 @@ line goes to stderr (the host redirects it to `logs/engine.log`).
 | Field | Type | Required | Notes |
 |---|---|---|---|
 | `id` | string | yes | Echoed on every event of this request. |
-| `family` | `"krea2"` \| `"ideogram4"` \| `"h3image"` \| `"qwen21"` \| `"flux3"` \| `"anima"` \| `"fibo2"` \| `"moss"` | yes | |
+| `family` | `"krea2"` \| `"ideogram4"` \| `"ideogram46"` \| `"h3image"` \| `"qwen21"` \| `"flux3"` \| `"anima"` \| `"fibo2"` \| `"moss"` | yes | |
 | `weights` | object | yes | Production: `{"models": [{modelId, variant, bits, groupSize, files}, ...]}`, files by logical path (see **`weights`: the job contract** below). The old `{"converted": <dir>}` form is refused with `code: "invalid"`. Original unquantized snapshots (`{"root": <snapshot dir>}`, H3 also `"textEncoder": <dir>`, Anima/Fibo 2.0 also optional `"companion": <dir>`) remain supported only for parity tests. Paths are absolute; the engine never downloads. |
-| `prompt` | string | yes | Ideogram 4 and Fibo 2.0: a JSON caption or plain text, as each pipeline accepts. MOSS-Image accepts natural language, tag sequences, and JSON layouts (English & Chinese text). |
-| `width`, `height` | int | yes | Validated per family (multiples, bounds; `qwen21` requires >= 32 and multiples of 32; `flux3` requires >= 16 and multiples of 16; `anima` requires 512..1536 and multiples of 16; `fibo2` and `moss` require 16..8192 and multiples of 16); invalid → `error` `code: "invalid"`. |
+| `prompt` | string | yes | Ideogram 4 and Fibo 2.0: a JSON caption or plain text, as each pipeline accepts. Ideogram 4.6: plain text, or a JSON caption (text-to-image schema, or the edit schema with one top-level `instruction_caption`) that passes `Ideogram46CaptionVerifier` (a JSON prompt with issues is `invalid`; a prompt that does not start with `{` is not checked). The prompt reaches the text encoder verbatim. MOSS-Image accepts natural language, tag sequences, and JSON layouts (English & Chinese text). |
+| `width`, `height` | int | yes | Validated per family (multiples, bounds; `qwen21` requires >= 32 and multiples of 32; `flux3` requires >= 16 and multiples of 16; `anima` requires 512..1536 and multiples of 16; `fibo2` and `moss` require 16..8192 and multiples of 16; `ideogram46` requires each side 256..8192, multiples of 16, at most 4096 × 4096 pixels in total and an aspect ratio of at most 6:1); invalid → `error` `code: "invalid"`. |
 | `images` | array of `{"seed": uint64, "out": string}` | yes | 1..16 entries. Seeds are always concrete (the app draws them). `out` is an absolute `.png` path, written atomically (`<out>.part` then rename). The prompt is encoded **once** for all entries. |
-| `steps` | int | no | Krea 2 (default 8), Qwen-Image 2.1 (default 40), FLUX 3 Image Klein (default 16), Anima (default 30 for `aesthetic`, 10 for `turbo`), Fibo 2.0 (default 50 for `dev`, 4 for `turbo`), or MOSS-Image (default 50; validated in `1...218` on its trained 1000-step snapped schedule). |
+| `steps` | int | no | Not accepted for `ideogram46` (the preset sets the 12 steps; `invalid`). Krea 2 (default 8), Qwen-Image 2.1 (default 40), FLUX 3 Image Klein (default 16), Anima (default 30 for `aesthetic`, 10 for `turbo`), Fibo 2.0 (default 50 for `dev`, 4 for `turbo`), or MOSS-Image (default 50; validated in `1...218` on its trained 1000-step snapped schedule). |
 | `sampler` | `"er_sde"` \| `"euler"` | no | Krea 2 only (default `er_sde`). |
-| `preset` | string | no | Ideogram 4 only (`V4_TURBO_12`, `V4_DEFAULT_20`, `V4_QUALITY_48`; default `V4_DEFAULT_20`). |
+| `preset` | string | no | Ideogram 4 (`V4_TURBO_12`, `V4_DEFAULT_20`, `V4_QUALITY_48`; default `V4_DEFAULT_20`) and Ideogram 4.6 (`V4_6_TURBO_12` only, which is also the default: 12 steps, CFG-free, mu 1.25, std 2.25, alpha 0.25). Other families ignore it. |
 | `variant` | `"aesthetic"` \| `"turbo"` (Anima), `"dev"` \| `"turbo"` (Fibo 2.0) | Anima & Fibo 2.0 (required) | Required for `anima` (`aesthetic` \| `turbo`) and `fibo2` (`dev` \| `turbo`), rejected for other families. Selects the default steps/guidance and, for Anima, which transformer of the one Anima model runs (`transformer_aesthetic/` or `transformer_turbo/`). Fibo 2.0 models carry a single `transformer/` (`fibo-2-dev`, `fibo-2-edit-turbo`); `variant` does not choose a component there. |
 | `minArea` | int | no | H3-Image only (default as the pipeline). |
-| `negativePrompt` | string | no | Qwen-Image 2.1, Anima, Fibo 2.0, and MOSS-Image only (rejected for other families). For `fibo2` `dev`, defaults to Bria's T2I/edit negative caption when omitted; ignored for `fibo2` `turbo`. For `moss`, defaults to `""` (empty negative prompt with chat template; negative CFG branch skips transformer layer 22). |
+| `negativePrompt` | string | no | Qwen-Image 2.1, Anima, Fibo 2.0, and MOSS-Image only (rejected for other families, `ideogram46` included: it has no unconditional branch). For `fibo2` `dev`, defaults to Bria's T2I/edit negative caption when omitted; ignored for `fibo2` `turbo`. For `moss`, defaults to `""` (empty negative prompt with chat template; negative CFG branch skips transformer layer 22). |
 | `guidance` | float | no | Qwen-Image 2.1, Anima, Fibo 2.0, and MOSS-Image only (rejected for other families; finite float >= 0; defaults: `1.0` for `qwen21`, `anima` `turbo`, and `fibo2` `turbo`; `3.0` for `moss`; `4.5` for `anima` `aesthetic`; `5.0` for `fibo2` `dev`). |
-| `init` | `{"image": string, "strength": float}` | no | Image-to-image initialization, supported for `krea2` and `anima` only (refused with `code: "invalid"` for `qwen21`, `flux3`, `ideogram4`, `h3image`, `fibo2`, and refused if combined with `references`). `image` is an absolute path to an existing PNG (resized with Lanczos-3 to `width × height` if dimensions differ and VAE-encoded once across batched seeds). `strength` is in `[0, 1]` and follows mflux `--image-strength` retention semantics: `0` starts from pure noise (all `steps` run); `strength > 0` starts at schedule index `start = max(1, floor(steps * strength))` with `(1 - sigma[start]) * clean + sigma[start] * noise`, running `actualSteps = steps - start` denoising steps (higher strength retains more of the input image; e.g. Krea 2 `steps: 8, strength: 0.4` → `start = 3`, 5 steps; Anima Turbo `steps: 10, strength: 0.4` → `start = 4`, 6 steps). `step` and `preview` events report `1..actualSteps` out of `actualSteps`. |
-| `references` | array of string | no | Reference-image editing, supported for `qwen21` (1..10 PNGs), `flux3` (1..10 PNGs), and `fibo2` (1..5 PNGs) only (refused with `code: "invalid"` for `krea2`, `anima`, `ideogram4`, `h3image`, if empty or exceeding the per-family limit, if any path is missing/non-absolute, or if combined with `init`). Combinable with batched `images` (seeds) and `preview: true`. Reference images are preprocessed and encoded once across all seeds in the batch. |
+| `init` | `{"image": string, "strength": float}` | no | Image-to-image initialization, supported for `krea2` and `anima` only (refused with `code: "invalid"` for `qwen21`, `flux3`, `ideogram4`, `ideogram46`, `h3image`, `fibo2`, and refused if combined with `references`). `image` is an absolute path to an existing PNG (resized with Lanczos-3 to `width × height` if dimensions differ and VAE-encoded once across batched seeds). `strength` is in `[0, 1]` and follows mflux `--image-strength` retention semantics: `0` starts from pure noise (all `steps` run); `strength > 0` starts at schedule index `start = max(1, floor(steps * strength))` with `(1 - sigma[start]) * clean + sigma[start] * noise`, running `actualSteps = steps - start` denoising steps (higher strength retains more of the input image; e.g. Krea 2 `steps: 8, strength: 0.4` → `start = 3`, 5 steps; Anima Turbo `steps: 10, strength: 0.4` → `start = 4`, 6 steps). `step` and `preview` events report `1..actualSteps` out of `actualSteps`. |
+| `references` | array of string | no | Reference-image editing, supported for `qwen21` (1..10 PNGs), `flux3` (1..10 PNGs), `fibo2` (1..5 PNGs), and `ideogram46` (no count limit: a **token budget**, see below) only (refused with `code: "invalid"` for `krea2`, `anima`, `ideogram4`, `h3image`, if empty or exceeding the per-family limit, if any path is missing/non-absolute, or if combined with `init`). Combinable with batched `images` (seeds) and `preview: true`. Reference images are preprocessed and encoded once across all seeds in the batch. |
 | `preview` | bool | no | Optional (default `false`). When `true`, after each denoising step the engine projects the predicted clean latent to latent-resolution RGB via a per-family linear map (no VAE decode), writes a small JPEG to a request-scoped temporary directory, and emits a `preview` event. The temporary directory is removed before the terminal event (`done` \| `cancelled` \| `error`). |
+
+`ideogram46` (Ideogram 4.6 dev, edit model; family code `Ideogram46*` in the engine, reference ideogram-oss/ideogram4.6 @ `8d4685de`):
+
+- One preset, `V4_6_TURBO_12`; 12 Euler steps, one transformer pass per step, no CFG, no negative prompt, no `guidance`, no `steps`.
+- Text-to-image without `references`; with `references` it edits. Each reference is read as RGB (alpha dropped), its sides snapped **down** to multiples of 32
+  (bicubic resize; larger than 4096 × 4096 pixels is scaled down first), VAE-encoded and grouped 4 × 4 into 512-dim tokens: **one reference token covers
+  32 × 32 pixels**. All references of one request share a budget of **20 480 tokens** (a 1024² image is 1 024 tokens, a 2048² image 4 096). Over budget,
+  or a snapped reference outside the output size rules (each side 256..8192, ≤ 4096² pixels, ≤ 6:1) → `error` `code: "invalid"` naming the sizes and
+  `exceeding max_reference_tokens=20480`, before any weight is loaded. The prompt of an edit has no assistant prefix in its chat template.
+- `width` and `height` are required by this protocol (the engine itself can derive them from the first reference). If the output has exactly the size of
+  the first reference, **snapback** (default on in the reference, plan I-D5) restores the unchanged pixels from that reference: Gaussian blur σ = 8,
+  change threshold 15, feather 60, Lab shade match, CPU only.
+- `images[].out` is written from the final 8-bit image (`round((x + 1) · 127.5)`), after snapback.
+- Weights: the converted layout only (`weights.models[]`); the upstream diffusers checkpoint is converted first (`qis-bench convert ideogram46`), which fuses
+  `attention.to_q/to_k/to_v` into `attention.qkv` (rows [q; k; v]) and renames `attention.to_out.0` to `attention.o`. `weights.root` is refused (`invalid`).
+- The vision tower of the text encoder is not loaded and not stored; the final norm is not loaded.
+
+Example (two references, batched seeds; `…` stands for the other shards):
+
+```json
+{"cmd":"generate","id":"g8","family":"ideogram46","prompt":"{\"instruction_caption\":{\"high_level_instruction\":\"Make the sky a deep purple sunset.\",\"content_change_instructions\":[{\"type\":\"recolor\",\"desc\":\"The sky becomes deep purple.\"}],\"content_that_stay_the_same\":[],\"style_change_instructions\":[],\"style_that_stay_the_same\":[]}}",
+ "width":1024,"height":768,"preset":"V4_6_TURBO_12","references":["/abs/photo.png","/abs/style.png"],"preview":true,
+ "images":[{"seed":1,"out":"/abs/1.png"},{"seed":2,"out":"/abs/2.png"}],
+ "weights":{"models":[{"modelId":"ideogram-4.6-dev","variant":"q8","bits":8,"groupSize":64,"files":{
+   "text_encoder/model-00001-of-00002.safetensors":"/store/blobs/…","text_encoder/model.safetensors.index.json":"…",
+   "tokenizer/tokenizer.json":"…","tokenizer/tokenizer_config.json":"…","tokenizer/chat_template.jinja":"…",
+   "transformer/diffusion_pytorch_model-00001-of-00002.safetensors":"…","transformer/diffusion_pytorch_model.safetensors.index.json":"…",
+   "vae/diffusion_pytorch_model.safetensors":"/store/blobs/…"}}]}}
+```
 
 `convert` fields (on-device conversion; `h3image` and `anima` only, every other family is published ready-made and is refused with `code: "invalid"`):
 
@@ -129,6 +158,7 @@ Logical paths each family reads (a model may hold more files, e.g. `config.json`
 |---|---|---|
 | `krea2` | `krea-2-turbo` | `text_encoder/*.safetensors`, `tokenizer/{tokenizer,tokenizer_config}.json`, `transformer/*.safetensors`, `vae/*.safetensors` |
 | `ideogram4` | `ideogram-4` | as `krea2`, plus `unconditional_transformer/*.safetensors` |
+| `ideogram46` | `ideogram-4.6-dev` | as `krea2` (no `unconditional_transformer/`; `text_encoder/` holds the language tower only, `language_model.*` keys; `transformer/` holds the fused `attention.qkv` / `attention.o` layout, `reference_latent_indicator` and `ref_latent_proj` in bf16) |
 | `qwen21` | `qwen-image-2.1` | as `krea2` (the text encoder includes the Qwen3-VL vision tower used for `references`) |
 | `flux3` | `flux-3-image-klein` | as `krea2` |
 | `fibo2` | `fibo-2-dev` or `fibo-2-edit-turbo` | as `krea2`; one `transformer/` per model, `dev` vs `turbo` comes from the request's `variant` |
@@ -238,6 +268,7 @@ What stays resident between requests of the same family (emits no `loading` on t
 |---|---|
 | `krea2` | `transformer` + `vae` |
 | `ideogram4` | `transformer` (cond + uncond) + `vae` |
+| `ideogram46` | `transformer` + `vae` (the text encoder is released after encoding; the references are encoded once per request) |
 | `qwen21` | `transformer` + `vae` |
 | `flux3` | `transformer` + `vae` |
 | `anima` | active variant's `transformer_aesthetic`/`transformer_turbo` + `vae` (switching `variant` swaps the DiT while keeping `vae` resident) |

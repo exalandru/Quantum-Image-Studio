@@ -200,15 +200,7 @@ public final class Ideogram4PromptEncoder {
             positionIds: pos2D,
             tapLayers: Self.tapLayers
         )
-        // mflux: mx.stack(selected, axis=0).transpose(1, 2, 3, 0).reshape(B, L, hidden * 13)
-        let stackedLayers = stacked(selected, axis: 0).transposed(1, 2, 3, 0)
-        let b = stackedLayers.dim(0)
-        let l = stackedLayers.dim(1)
-        let hidden = stackedLayers.dim(2)
-        let numLayers = stackedLayers.dim(3)
-        var embeds = stackedLayers.reshaped(b, l, hidden * numLayers)
-        embeds = embeds * attentionMask.expandedDimensions(axis: -1).asType(embeds.dtype)
-        return embeds.asType(.float32)
+        return IdeogramTextFeatures.stackTaps(selected, attentionMask: attentionMask)
     }
 
     /// Builds the unconditional branch inputs matching `Ideogram4PromptEncoder.negative_inputs`.

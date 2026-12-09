@@ -2,51 +2,11 @@ import Foundation
 import MLX
 import MLXNN
 
-// MARK: - Config
-
-/// Configuration matching `mflux/models/ideogram4/model/ideogram4_transformer/config.py`.
-public struct Ideogram4Config: Sendable, Equatable {
-    public let embDim: Int
-    public let numLayers: Int
-    public let numHeads: Int
-    public let intermediateSize: Int
-    public let adalnDim: Int
-    public let inChannels: Int
-    public let llmFeaturesDim: Int
-    public let ropeTheta: Int
-    public let mropeSection: [Int]
-    public let normEps: Float
-
-    public init(
-        embDim: Int = 4608,
-        numLayers: Int = 34,
-        numHeads: Int = 18,
-        intermediateSize: Int = 12288,
-        adalnDim: Int = 512,
-        inChannels: Int = 128,
-        llmFeaturesDim: Int = 4096 * 13,
-        ropeTheta: Int = 5_000_000,
-        mropeSection: [Int] = [24, 20, 20],
-        normEps: Float = 1e-5
-    ) {
-        self.embDim = embDim
-        self.numLayers = numLayers
-        self.numHeads = numHeads
-        self.intermediateSize = intermediateSize
-        self.adalnDim = adalnDim
-        self.inChannels = inChannels
-        self.llmFeaturesDim = llmFeaturesDim
-        self.ropeTheta = ropeTheta
-        self.mropeSection = mropeSection
-        self.normEps = normEps
-    }
-
-    public static let `default` = Ideogram4Config()
-}
+// Layers shared by the Ideogram 4 and Ideogram 4.6 transformers (identical blocks; 4.6 reads the fused attention layout).
 
 // MARK: - Linear wrapper (FP8 for original checkpoints, QuantizedLinear for converted checkpoints)
 
-final class Ideogram4Linear {
+final class IdeogramLinear {
     private enum Storage {
         case fp8(Fp8Linear)
         case quantized(QuantizedLinear)
@@ -103,7 +63,7 @@ final class Ideogram4Linear {
 
 // MARK: - Norms & Modulation (matching modulation.py)
 
-final class Ideogram4RMSNorm {
+final class IdeogramRMSNorm {
     let weight: MLXArray  // [dim], bf16
     let eps: Float
 
@@ -126,7 +86,7 @@ final class Ideogram4RMSNorm {
     }
 }
 
-final class Ideogram4LayerNormNoAffine {
+final class IdeogramLayerNormNoAffine {
     let eps: Float
 
     init(eps: Float = 1e-6) {
@@ -143,20 +103,20 @@ final class Ideogram4LayerNormNoAffine {
     }
 }
 
-final class Ideogram4EmbedScalar {
+final class IdeogramEmbedScalar {
     let dim: Int
     let rangeMin: Float
     let rangeMax: Float
-    let mlpIn: Ideogram4Linear
-    let mlpOut: Ideogram4Linear
+    let mlpIn: IdeogramLinear
+    let mlpOut: IdeogramLinear
     let sinusoidalFreq: MLXArray  // [dim/2], float32
 
     init(store: WeightStore, prefix: String, dim: Int, rangeMin: Float = 0.0, rangeMax: Float = 1.0) throws {
         self.dim = dim
         self.rangeMin = rangeMin
         self.rangeMax = rangeMax
-        self.mlpIn = try Ideogram4Linear(store: store, prefix: "\(prefix).mlp_in", inFeatures: dim, outFeatures: dim, bias: true)
-        self.mlpOut = try Ideogram4Linear(store: store, prefix: "\(prefix).mlp_out", inFeatures: dim, outFeatures: dim, bias: true)
+        self.mlpIn = try IdeogramLinear(store: store, prefix: "\(prefix).mlp_in", inFeatures: dim, outFeatures: dim, bias: true)
+        self.mlpOut = try IdeogramLinear(store: store, prefix: "\(prefix).mlp_out", inFeatures: dim, outFeatures: dim, bias: true)
 
         let half = dim / 2
         let freqStep = Float(Foundation.log(1e4) / Double(half - 1))
@@ -167,8 +127,8 @@ final class Ideogram4EmbedScalar {
         self.dim = dim
         self.rangeMin = rangeMin
         self.rangeMax = rangeMax
-        self.mlpIn = try Ideogram4Linear(quantizedStore: quantizedStore, prefix: "\(prefix).mlp_in", inFeatures: dim, outFeatures: dim, bias: true)
-        self.mlpOut = try Ideogram4Linear(quantizedStore: quantizedStore, prefix: "\(prefix).mlp_out", inFeatures: dim, outFeatures: dim, bias: true)
+        self.mlpIn = try IdeogramLinear(quantizedStore: quantizedStore, prefix: "\(prefix).mlp_in", inFeatures: dim, outFeatures: dim, bias: true)
+        self.mlpOut = try IdeogramLinear(quantizedStore: quantizedStore, prefix: "\(prefix).mlp_out", inFeatures: dim, outFeatures: dim, bias: true)
 
         let half = dim / 2
         let freqStep = Float(Foundation.log(1e4) / Double(half - 1))
@@ -191,21 +151,21 @@ final class Ideogram4EmbedScalar {
     }
 }
 
-final class Ideogram4FinalLayer {
-    let normFinal: Ideogram4LayerNormNoAffine
-    let linear: Ideogram4Linear
-    let adalnModulation: Ideogram4Linear
+final class IdeogramFinalLayer {
+    let normFinal: IdeogramLayerNormNoAffine
+    let linear: IdeogramLinear
+    let adalnModulation: IdeogramLinear
 
     init(store: WeightStore, prefix: String, hiddenSize: Int, outChannels: Int, adalnDim: Int) throws {
-        self.normFinal = Ideogram4LayerNormNoAffine(eps: 1e-6)
-        self.linear = try Ideogram4Linear(store: store, prefix: "\(prefix).linear", inFeatures: hiddenSize, outFeatures: outChannels, bias: true)
-        self.adalnModulation = try Ideogram4Linear(store: store, prefix: "\(prefix).adaln_modulation", inFeatures: adalnDim, outFeatures: hiddenSize, bias: true)
+        self.normFinal = IdeogramLayerNormNoAffine(eps: 1e-6)
+        self.linear = try IdeogramLinear(store: store, prefix: "\(prefix).linear", inFeatures: hiddenSize, outFeatures: outChannels, bias: true)
+        self.adalnModulation = try IdeogramLinear(store: store, prefix: "\(prefix).adaln_modulation", inFeatures: adalnDim, outFeatures: hiddenSize, bias: true)
     }
 
     init(quantizedStore: QuantizedWeightStore, prefix: String, hiddenSize: Int, outChannels: Int, adalnDim: Int) throws {
-        self.normFinal = Ideogram4LayerNormNoAffine(eps: 1e-6)
-        self.linear = try Ideogram4Linear(quantizedStore: quantizedStore, prefix: "\(prefix).linear", inFeatures: hiddenSize, outFeatures: outChannels, bias: true)
-        self.adalnModulation = try Ideogram4Linear(quantizedStore: quantizedStore, prefix: "\(prefix).adaln_modulation", inFeatures: adalnDim, outFeatures: hiddenSize, bias: true)
+        self.normFinal = IdeogramLayerNormNoAffine(eps: 1e-6)
+        self.linear = try IdeogramLinear(quantizedStore: quantizedStore, prefix: "\(prefix).linear", inFeatures: hiddenSize, outFeatures: outChannels, bias: true)
+        self.adalnModulation = try IdeogramLinear(quantizedStore: quantizedStore, prefix: "\(prefix).adaln_modulation", inFeatures: adalnDim, outFeatures: hiddenSize, bias: true)
     }
 
     func callAsFunction(_ x: MLXArray, c: MLXArray) -> MLXArray {
@@ -216,7 +176,7 @@ final class Ideogram4FinalLayer {
 
 // MARK: - MRoPE (matching rope_embedder.py)
 
-final class Ideogram4MRoPE {
+final class IdeogramMRoPE {
     let headDim: Int
     let invFreq: MLXArray       // [headDim / 2], float32
     let axisSelector: MLXArray  // [headDim / 2], int32
@@ -283,15 +243,15 @@ final class Ideogram4MRoPE {
 
 // MARK: - Attention, MLP, Block (matching attention.py, feed_forward.py, transformer_block.py)
 
-final class Ideogram4Attention {
+final class IdeogramAttention {
     let hiddenSize: Int
     let numHeads: Int
     let headDim: Int
     let scaling: Float
-    let qkv: Ideogram4Linear
-    let normQ: Ideogram4RMSNorm
-    let normK: Ideogram4RMSNorm
-    let o: Ideogram4Linear
+    let qkv: IdeogramLinear
+    let normQ: IdeogramRMSNorm
+    let normK: IdeogramRMSNorm
+    let o: IdeogramLinear
 
     init(store: WeightStore, prefix: String, hiddenSize: Int, numHeads: Int, eps: Float = 1e-5) throws {
         precondition(hiddenSize % numHeads == 0, "hiddenSize must be divisible by numHeads")
@@ -299,10 +259,10 @@ final class Ideogram4Attention {
         self.numHeads = numHeads
         self.headDim = hiddenSize / numHeads
         self.scaling = 1.0 / Float(self.headDim).squareRoot()
-        self.qkv = try Ideogram4Linear(store: store, prefix: "\(prefix).qkv", inFeatures: hiddenSize, outFeatures: hiddenSize * 3, bias: false)
-        self.normQ = try Ideogram4RMSNorm(store: store, key: "\(prefix).norm_q.weight", dim: self.headDim, eps: eps)
-        self.normK = try Ideogram4RMSNorm(store: store, key: "\(prefix).norm_k.weight", dim: self.headDim, eps: eps)
-        self.o = try Ideogram4Linear(store: store, prefix: "\(prefix).o", inFeatures: hiddenSize, outFeatures: hiddenSize, bias: false)
+        self.qkv = try IdeogramLinear(store: store, prefix: "\(prefix).qkv", inFeatures: hiddenSize, outFeatures: hiddenSize * 3, bias: false)
+        self.normQ = try IdeogramRMSNorm(store: store, key: "\(prefix).norm_q.weight", dim: self.headDim, eps: eps)
+        self.normK = try IdeogramRMSNorm(store: store, key: "\(prefix).norm_k.weight", dim: self.headDim, eps: eps)
+        self.o = try IdeogramLinear(store: store, prefix: "\(prefix).o", inFeatures: hiddenSize, outFeatures: hiddenSize, bias: false)
     }
 
     init(quantizedStore: QuantizedWeightStore, prefix: String, hiddenSize: Int, numHeads: Int, eps: Float = 1e-5) throws {
@@ -311,15 +271,15 @@ final class Ideogram4Attention {
         self.numHeads = numHeads
         self.headDim = hiddenSize / numHeads
         self.scaling = 1.0 / Float(self.headDim).squareRoot()
-        self.qkv = try Ideogram4Linear(quantizedStore: quantizedStore, prefix: "\(prefix).qkv", inFeatures: hiddenSize, outFeatures: hiddenSize * 3, bias: false)
-        self.normQ = try Ideogram4RMSNorm(quantizedStore: quantizedStore, key: "\(prefix).norm_q.weight", dim: self.headDim, eps: eps)
-        self.normK = try Ideogram4RMSNorm(quantizedStore: quantizedStore, key: "\(prefix).norm_k.weight", dim: self.headDim, eps: eps)
-        self.o = try Ideogram4Linear(quantizedStore: quantizedStore, prefix: "\(prefix).o", inFeatures: hiddenSize, outFeatures: hiddenSize, bias: false)
+        self.qkv = try IdeogramLinear(quantizedStore: quantizedStore, prefix: "\(prefix).qkv", inFeatures: hiddenSize, outFeatures: hiddenSize * 3, bias: false)
+        self.normQ = try IdeogramRMSNorm(quantizedStore: quantizedStore, key: "\(prefix).norm_q.weight", dim: self.headDim, eps: eps)
+        self.normK = try IdeogramRMSNorm(quantizedStore: quantizedStore, key: "\(prefix).norm_k.weight", dim: self.headDim, eps: eps)
+        self.o = try IdeogramLinear(quantizedStore: quantizedStore, prefix: "\(prefix).o", inFeatures: hiddenSize, outFeatures: hiddenSize, bias: false)
     }
 
     func callAsFunction(
         _ x: MLXArray,
-        segmentMask: MLXArray,
+        segmentMask: MLXArray?,
         cos: MLXArray,
         sin: MLXArray
     ) -> MLXArray {
@@ -331,14 +291,14 @@ final class Ideogram4Attention {
         var k = normK(qkvOut[0..., 0..., 1, 0..., 0...]).transposed(0, 2, 1, 3)
         let v = qkvOut[0..., 0..., 2, 0..., 0...].transposed(0, 2, 1, 3)
 
-        (q, k) = Ideogram4MRoPE.applyRotaryPosEmb(q: q, k: k, cos: cos, sin: sin)
+        (q, k) = IdeogramMRoPE.applyRotaryPosEmb(q: q, k: k, cos: cos, sin: sin)
 
         let attnOut = MLXFast.scaledDotProductAttention(
             queries: q.asType(.float32),
             keys: k.asType(.float32),
             values: v.asType(.float32),
             scale: scaling,
-            mask: .array(segmentMask)
+            mask: segmentMask.map { .array($0) } ?? .none
         )
         let merged = attnOut.asType(x.dtype)
             .transposed(0, 2, 1, 3)
@@ -347,21 +307,21 @@ final class Ideogram4Attention {
     }
 }
 
-final class Ideogram4MLP {
-    let w1: Ideogram4Linear
-    let w2: Ideogram4Linear
-    let w3: Ideogram4Linear
+final class IdeogramMLP {
+    let w1: IdeogramLinear
+    let w2: IdeogramLinear
+    let w3: IdeogramLinear
 
     init(store: WeightStore, prefix: String, dim: Int, hiddenDim: Int) throws {
-        self.w1 = try Ideogram4Linear(store: store, prefix: "\(prefix).w1", inFeatures: dim, outFeatures: hiddenDim, bias: false)
-        self.w2 = try Ideogram4Linear(store: store, prefix: "\(prefix).w2", inFeatures: hiddenDim, outFeatures: dim, bias: false)
-        self.w3 = try Ideogram4Linear(store: store, prefix: "\(prefix).w3", inFeatures: dim, outFeatures: hiddenDim, bias: false)
+        self.w1 = try IdeogramLinear(store: store, prefix: "\(prefix).w1", inFeatures: dim, outFeatures: hiddenDim, bias: false)
+        self.w2 = try IdeogramLinear(store: store, prefix: "\(prefix).w2", inFeatures: hiddenDim, outFeatures: dim, bias: false)
+        self.w3 = try IdeogramLinear(store: store, prefix: "\(prefix).w3", inFeatures: dim, outFeatures: hiddenDim, bias: false)
     }
 
     init(quantizedStore: QuantizedWeightStore, prefix: String, dim: Int, hiddenDim: Int) throws {
-        self.w1 = try Ideogram4Linear(quantizedStore: quantizedStore, prefix: "\(prefix).w1", inFeatures: dim, outFeatures: hiddenDim, bias: false)
-        self.w2 = try Ideogram4Linear(quantizedStore: quantizedStore, prefix: "\(prefix).w2", inFeatures: hiddenDim, outFeatures: dim, bias: false)
-        self.w3 = try Ideogram4Linear(quantizedStore: quantizedStore, prefix: "\(prefix).w3", inFeatures: dim, outFeatures: hiddenDim, bias: false)
+        self.w1 = try IdeogramLinear(quantizedStore: quantizedStore, prefix: "\(prefix).w1", inFeatures: dim, outFeatures: hiddenDim, bias: false)
+        self.w2 = try IdeogramLinear(quantizedStore: quantizedStore, prefix: "\(prefix).w2", inFeatures: hiddenDim, outFeatures: dim, bias: false)
+        self.w3 = try IdeogramLinear(quantizedStore: quantizedStore, prefix: "\(prefix).w3", inFeatures: dim, outFeatures: hiddenDim, bias: false)
     }
 
     func callAsFunction(_ x: MLXArray) -> MLXArray {
@@ -369,14 +329,14 @@ final class Ideogram4MLP {
     }
 }
 
-final class Ideogram4TransformerBlock {
-    let attention: Ideogram4Attention
-    let feedForward: Ideogram4MLP
-    let attentionNorm1: Ideogram4RMSNorm
-    let ffnNorm1: Ideogram4RMSNorm
-    let attentionNorm2: Ideogram4RMSNorm
-    let ffnNorm2: Ideogram4RMSNorm
-    let adalnModulation: Ideogram4Linear
+final class IdeogramTransformerBlock {
+    let attention: IdeogramAttention
+    let feedForward: IdeogramMLP
+    let attentionNorm1: IdeogramRMSNorm
+    let ffnNorm1: IdeogramRMSNorm
+    let attentionNorm2: IdeogramRMSNorm
+    let ffnNorm2: IdeogramRMSNorm
+    let adalnModulation: IdeogramLinear
 
     init(
         store: WeightStore,
@@ -387,13 +347,13 @@ final class Ideogram4TransformerBlock {
         normEps: Float,
         adalnDim: Int
     ) throws {
-        self.attention = try Ideogram4Attention(store: store, prefix: "\(prefix).attention", hiddenSize: hiddenSize, numHeads: numHeads, eps: 1e-5)
-        self.feedForward = try Ideogram4MLP(store: store, prefix: "\(prefix).feed_forward", dim: hiddenSize, hiddenDim: intermediateSize)
-        self.attentionNorm1 = try Ideogram4RMSNorm(store: store, key: "\(prefix).attention_norm1.weight", dim: hiddenSize, eps: normEps)
-        self.ffnNorm1 = try Ideogram4RMSNorm(store: store, key: "\(prefix).ffn_norm1.weight", dim: hiddenSize, eps: normEps)
-        self.attentionNorm2 = try Ideogram4RMSNorm(store: store, key: "\(prefix).attention_norm2.weight", dim: hiddenSize, eps: normEps)
-        self.ffnNorm2 = try Ideogram4RMSNorm(store: store, key: "\(prefix).ffn_norm2.weight", dim: hiddenSize, eps: normEps)
-        self.adalnModulation = try Ideogram4Linear(store: store, prefix: "\(prefix).adaln_modulation", inFeatures: adalnDim, outFeatures: 4 * hiddenSize, bias: true)
+        self.attention = try IdeogramAttention(store: store, prefix: "\(prefix).attention", hiddenSize: hiddenSize, numHeads: numHeads, eps: 1e-5)
+        self.feedForward = try IdeogramMLP(store: store, prefix: "\(prefix).feed_forward", dim: hiddenSize, hiddenDim: intermediateSize)
+        self.attentionNorm1 = try IdeogramRMSNorm(store: store, key: "\(prefix).attention_norm1.weight", dim: hiddenSize, eps: normEps)
+        self.ffnNorm1 = try IdeogramRMSNorm(store: store, key: "\(prefix).ffn_norm1.weight", dim: hiddenSize, eps: normEps)
+        self.attentionNorm2 = try IdeogramRMSNorm(store: store, key: "\(prefix).attention_norm2.weight", dim: hiddenSize, eps: normEps)
+        self.ffnNorm2 = try IdeogramRMSNorm(store: store, key: "\(prefix).ffn_norm2.weight", dim: hiddenSize, eps: normEps)
+        self.adalnModulation = try IdeogramLinear(store: store, prefix: "\(prefix).adaln_modulation", inFeatures: adalnDim, outFeatures: 4 * hiddenSize, bias: true)
     }
 
     init(
@@ -405,18 +365,18 @@ final class Ideogram4TransformerBlock {
         normEps: Float,
         adalnDim: Int
     ) throws {
-        self.attention = try Ideogram4Attention(quantizedStore: quantizedStore, prefix: "\(prefix).attention", hiddenSize: hiddenSize, numHeads: numHeads, eps: 1e-5)
-        self.feedForward = try Ideogram4MLP(quantizedStore: quantizedStore, prefix: "\(prefix).feed_forward", dim: hiddenSize, hiddenDim: intermediateSize)
-        self.attentionNorm1 = try Ideogram4RMSNorm(quantizedStore: quantizedStore, key: "\(prefix).attention_norm1.weight", dim: hiddenSize, eps: normEps)
-        self.ffnNorm1 = try Ideogram4RMSNorm(quantizedStore: quantizedStore, key: "\(prefix).ffn_norm1.weight", dim: hiddenSize, eps: normEps)
-        self.attentionNorm2 = try Ideogram4RMSNorm(quantizedStore: quantizedStore, key: "\(prefix).attention_norm2.weight", dim: hiddenSize, eps: normEps)
-        self.ffnNorm2 = try Ideogram4RMSNorm(quantizedStore: quantizedStore, key: "\(prefix).ffn_norm2.weight", dim: hiddenSize, eps: normEps)
-        self.adalnModulation = try Ideogram4Linear(quantizedStore: quantizedStore, prefix: "\(prefix).adaln_modulation", inFeatures: adalnDim, outFeatures: 4 * hiddenSize, bias: true)
+        self.attention = try IdeogramAttention(quantizedStore: quantizedStore, prefix: "\(prefix).attention", hiddenSize: hiddenSize, numHeads: numHeads, eps: 1e-5)
+        self.feedForward = try IdeogramMLP(quantizedStore: quantizedStore, prefix: "\(prefix).feed_forward", dim: hiddenSize, hiddenDim: intermediateSize)
+        self.attentionNorm1 = try IdeogramRMSNorm(quantizedStore: quantizedStore, key: "\(prefix).attention_norm1.weight", dim: hiddenSize, eps: normEps)
+        self.ffnNorm1 = try IdeogramRMSNorm(quantizedStore: quantizedStore, key: "\(prefix).ffn_norm1.weight", dim: hiddenSize, eps: normEps)
+        self.attentionNorm2 = try IdeogramRMSNorm(quantizedStore: quantizedStore, key: "\(prefix).attention_norm2.weight", dim: hiddenSize, eps: normEps)
+        self.ffnNorm2 = try IdeogramRMSNorm(quantizedStore: quantizedStore, key: "\(prefix).ffn_norm2.weight", dim: hiddenSize, eps: normEps)
+        self.adalnModulation = try IdeogramLinear(quantizedStore: quantizedStore, prefix: "\(prefix).adaln_modulation", inFeatures: adalnDim, outFeatures: 4 * hiddenSize, bias: true)
     }
 
     func callAsFunction(
         _ x: MLXArray,
-        segmentMask: MLXArray,
+        segmentMask: MLXArray?,
         cos: MLXArray,
         sin: MLXArray,
         adalnInput: MLXArray

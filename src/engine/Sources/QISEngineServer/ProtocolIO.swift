@@ -13,6 +13,7 @@ enum ProtocolErrorCode: String {
 enum EngineFamily: String, CaseIterable {
     case krea2 = "krea2"
     case ideogram4 = "ideogram4"
+    case ideogram46 = "ideogram46"
     case h3image = "h3image"
     case qwen21 = "qwen21"
     case flux3 = "flux3"
@@ -580,6 +581,33 @@ enum RequestValidator {
                 }
             }
 
+        case .ideogram46:
+            // Sizes (each side 256...8192, <= 4096 x 4096 pixels, ratio <= 6:1, multiples of 16) and the reference token budget are
+            // checked once the references are known, below. No `negativePrompt` / `guidance` (rejected above), no `init`, no `steps`
+            // (the preset sets 12).
+            if prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                throw RequestValidationError(id: id, code: .invalid, message: "ideogram46 prompt must not be empty")
+            }
+            do {
+                try Ideogram46Caption.validate(prompt)
+            } catch {
+                throw RequestValidationError(id: id, code: .invalid, message: "\(error)")
+            }
+            preset = Ideogram46SamplerPreset.defaultName
+            if let rawPreset = obj["preset"] {
+                guard let p = rawPreset as? String else {
+                    throw RequestValidationError(id: id, code: .invalid, message: "ideogram46 preset must be a string")
+                }
+                do {
+                    preset = try Ideogram46SamplerPreset.named(p).name
+                } catch {
+                    throw RequestValidationError(id: id, code: .invalid, message: "\(error)")
+                }
+            }
+            if obj["steps"] != nil {
+                throw RequestValidationError(id: id, code: .invalid, message: "'steps' is not supported for 'ideogram46' (the preset sets the 12 steps)")
+            }
+
         case .h3image:
             if width <= 0 || height <= 0 {
                 throw RequestValidationError(
@@ -799,11 +827,15 @@ enum RequestValidator {
                 maxRefs = Flux3Constants.maxReferenceImages
             case .fibo2:
                 maxRefs = Fibo2Constants.maxReferenceImages
+            case .ideogram46:
+                // No count limit: the model's limit is a token budget (20 480, checked below). The array bound is the number of
+                // smallest references (256 x 256 = 8 x 8 tokens) that fit in it.
+                maxRefs = Ideogram46Limits.default.maxReferenceTokens / 64
             case .krea2, .ideogram4, .h3image, .anima, .moss:
                 throw RequestValidationError(
                     id: id,
                     code: .invalid,
-                    message: "'references' (reference-image editing) is only supported for families 'qwen21', 'flux3', and 'fibo2', not '\(family.rawValue)'"
+                    message: "'references' (reference-image editing) is only supported for families 'qwen21', 'flux3', 'fibo2', and 'ideogram46', not '\(family.rawValue)'"
                 )
             }
             guard let refArray = rawRefs as? [Any] else {
@@ -837,6 +869,16 @@ enum RequestValidator {
                     )
                 }
                 references.append(URL(fileURLWithPath: path))
+            }
+        }
+
+        if family == .ideogram46 {
+            // Output size rules and the reference token budget, before anything is loaded.
+            do {
+                let sizes = try references.map { try Ideogram46ReferenceImages.pixelSize(of: $0) }
+                try Ideogram46Sizes.checkSizes(references: sizes, width: width, height: height)
+            } catch {
+                throw RequestValidationError(id: id, code: .invalid, message: "\(error)")
             }
         }
 
@@ -1157,6 +1199,14 @@ enum RequestValidator {
             for (label, path) in required where !fileExists(path) {
                 throw RequestValidationError(id: id, code: .weights, message: "missing krea2 \(label) weights: \(path)")
             }
+
+        case .ideogram46:
+            // The upstream checkpoint is diffusers-split (`to_q/to_k/to_v`); the engine reads the converted layout only.
+            throw RequestValidationError(
+                id: id,
+                code: .invalid,
+                message: "ideogram46 has no 'root' form: pass the converted model as weights.models (upstream files are converted first)"
+            )
 
         case .ideogram4:
             let paths = Ideogram4ModelPaths(snapshotRoot: rootURL)

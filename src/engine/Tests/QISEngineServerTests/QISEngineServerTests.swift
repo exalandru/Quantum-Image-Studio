@@ -271,7 +271,7 @@ final class QISEngineServerTests: XCTestCase {
         XCTAssertEqual(ready["protocol"] as? Int, 1)
         XCTAssertNotNil(ready["pid"] as? Int)
         let families = try XCTUnwrap(ready["families"] as? [String])
-        XCTAssertEqual(Set(families), Set(["krea2", "ideogram4", "h3image", "qwen21", "flux3", "anima", "fibo2", "moss"]))
+        XCTAssertEqual(Set(families), Set(["krea2", "ideogram4", "ideogram46", "h3image", "qwen21", "flux3", "anima", "fibo2", "moss"]))
 
         try engine.sendRaw("this is not json\n")
         let err = try XCTUnwrap(try engine.nextEvent(timeout: 5.0))
@@ -1163,7 +1163,7 @@ final class QISEngineServerTests: XCTestCase {
             .deletingLastPathComponent() // Tests
             .appendingPathComponent("QISEngineTests/Fixtures", isDirectory: true)
         let names = try FileManager.default.contentsOfDirectory(atPath: fixtures.path).filter { $0.hasSuffix(".json") }.sorted()
-        XCTAssertEqual(names.count, 13, "\(names)")
+        XCTAssertEqual(names.count, 14, "\(names)")
 
         let exe = try engineExecutableURL()
         let engine = try EngineProcess(executableURL: exe)
@@ -2426,6 +2426,87 @@ final class QISEngineServerTests: XCTestCase {
             XCTAssertEqual(ev["id"] as? String, "ok-refs-\(family)")
             XCTAssertEqual(ev["code"] as? String, "weights", "valid references for \(family) should pass validation")
         }
+
+        try engine.sendJSON(["cmd": "quit"])
+        XCTAssertEqual(engine.waitForExit(timeout: 5.0), 0)
+    }
+
+    /// `ideogram46`: size rules, the reference token budget, the single preset, and what it refuses (negative prompt, guidance, init,
+    /// steps, the `root` form). Everything is decided before a weight is read; a request that passes reaches the file check.
+    func testIdeogram46ProtocolValidation() throws {
+        let exe = try engineExecutableURL()
+        let engine = try EngineProcess(executableURL: exe)
+        defer { engine.terminateAndWait() }
+        let ready = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ready["event"] as? String, "ready")
+        XCTAssertTrue((ready["families"] as? [String] ?? []).contains("ideogram46"))
+
+        let missing = tempDir.appendingPathComponent("no-store").path
+        let jobWeights: [String: Any] = ["models": [[
+            "modelId": "ideogram-4.6-dev", "variant": "q8", "bits": 8, "groupSize": 64,
+            "files": [
+                "text_encoder/model.safetensors": missing + "/te", "tokenizer/tokenizer.json": missing + "/t1",
+                "tokenizer/tokenizer_config.json": missing + "/t2", "transformer/diffusion_pytorch_model.safetensors": missing + "/tr",
+                "vae/diffusion_pytorch_model.safetensors": missing + "/vae",
+            ],
+        ] as [String: Any]]]
+        let outPNG = tempDir.appendingPathComponent("out.png").path
+
+        // A 2048 x 2048 and a 256 x 256 PNG (a flat colour compresses to nothing).
+        func png(_ side: Int, _ name: String) throws -> String {
+            let url = tempDir.appendingPathComponent(name)
+            try writePNGImage(RGBImageU8(width: side, height: side, rgb: [UInt8](repeating: 120, count: side * side * 3)), to: url)
+            return url.path
+        }
+        let big = try png(2048, "ref2048.png")
+        let small = try png(256, "ref256.png")
+
+        func request(_ id: String, _ extra: [String: Any] = [:], width: Int = 1024, height: Int = 1024, weights: [String: Any]? = nil) -> [String: Any] {
+            var r: [String: Any] = [
+                "cmd": "generate", "id": id, "family": "ideogram46", "weights": weights ?? jobWeights, "prompt": "a red ceramic mug",
+                "width": width, "height": height, "images": [["seed": 1, "out": outPNG]],
+            ]
+            for (k, v) in extra { r[k] = v }
+            return r
+        }
+        func expect(_ id: String, _ code: String, contains: String? = nil, _ req: [String: Any]) throws {
+            try engine.sendJSON(req)
+            let ev = try XCTUnwrap(try engine.nextEvent(), id)
+            XCTAssertEqual(ev["event"] as? String, "error", "\(id): \(ev)")
+            XCTAssertEqual(ev["id"] as? String, id)
+            XCTAssertEqual(ev["code"] as? String, code, "\(id): \(ev)")
+            if let contains { XCTAssertTrue((ev["message"] as? String ?? "").contains(contains), "\(id): \(ev)") }
+        }
+
+        // refused: no negative prompt, no guidance (CFG-free), no init, no steps (the preset sets 12), no `root` form
+        try expect("neg", "invalid", contains: "negativePrompt", request("neg", ["negativePrompt": "blurry"]))
+        try expect("guid", "invalid", contains: "guidance", request("guid", ["guidance": 3.0]))
+        try expect("init", "invalid", contains: "init", request("init", ["init": ["image": small, "strength": 0.4]]))
+        try expect("steps", "invalid", contains: "steps", request("steps", ["steps": 20]))
+        try expect("root", "invalid", contains: "root", request("root", weights: ["root": tempDir.path]))
+        // preset: only V4_6_TURBO_12
+        try expect("preset-old", "invalid", contains: "V4_6_TURBO_12", request("preset-old", ["preset": "V4_TURBO_12"]))
+        try expect("preset-type", "invalid", request("preset-type", ["preset": 12]))
+        // sizes
+        try expect("not16", "invalid", contains: "multiples of 16", request("not16", width: 1000, height: 1024))
+        try expect("ratio", "invalid", contains: "aspect ratio", request("ratio", width: 8192, height: 1024))
+        try expect("side", "invalid", contains: "outside the sizes the model supports", request("side", width: 8208, height: 1024))
+        try expect("small", "invalid", request("small", width: 128, height: 1024))
+        // prompt: empty, and a JSON caption with schema issues
+        try expect("empty", "invalid", contains: "must not be empty", request("empty", ["prompt": "  "]))
+        try expect("caption", "invalid", contains: "caption verifier flagged", request("caption", ["prompt": #"{"high_level_description": 3}"#]))
+        // references: token budget (20 480), not a count
+        try expect("refs-empty", "invalid", request("refs-empty", ["references": []]))
+        try expect("refs-relative", "invalid", request("refs-relative", ["references": ["ref.png"]]))
+        try expect("refs-budget", "invalid", contains: "max_reference_tokens=20480", request("refs-budget", ["references": Array(repeating: big, count: 6)]))
+        try expect("refs-budget-count", "invalid", contains: "21504 tokens", request("refs-budget-count", ["references": Array(repeating: try png(1024, "ref1024.png"), count: 21)]))
+        // valid requests reach the file check: five 2048^2 references fill the budget exactly; twenty 256^2 are 1 280 tokens
+        try expect("refs-five", "weights", request("refs-five", ["references": Array(repeating: big, count: 5)]))
+        try expect("refs-many-small", "weights", request("refs-many-small", ["references": Array(repeating: small, count: 20), "preview": true]))
+        // omitted nothing: text to image, the default preset, a JSON caption that passes
+        try expect("t2i", "weights", request("t2i"))
+        try expect("preset-ok", "weights", request("preset-ok", ["preset": "V4_6_TURBO_12"]))
+        try expect("edit-size", "weights", request("edit-size", ["references": [small]], width: 256, height: 256))
 
         try engine.sendJSON(["cmd": "quit"])
         XCTAssertEqual(engine.waitForExit(timeout: 5.0), 0)

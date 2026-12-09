@@ -244,7 +244,7 @@ extension QISStoreModel {
     /// job's variant picks one).
     public static func requiredComponents(family: QISModelFamily, animaVariant: AnimaVariant? = nil) -> [QISComponentName] {
         switch family {
-        case .krea2, .qwen21, .flux3, .h3image, .fibo2, .moss:
+        case .krea2, .qwen21, .flux3, .h3image, .fibo2, .moss, .ideogram46:
             return [.textEncoder, .transformer, .vae]
         case .ideogram4:
             return [.textEncoder, .transformer, .unconditionalTransformer, .vae]

@@ -7,6 +7,7 @@ final class EngineRunner {
     private enum Resident {
         case krea2(weights: WeightsSpec, pipeline: Krea2Pipeline)
         case ideogram4(weights: WeightsSpec, pipeline: Ideogram4Pipeline)
+        case ideogram46(weights: WeightsSpec, pipeline: Ideogram46Pipeline)
         case h3image(weights: WeightsSpec, pipeline: H3ImagePipeline)
         case qwen21(weights: WeightsSpec, pipeline: Qwen21Pipeline)
         case flux3(weights: WeightsSpec, pipeline: Flux3Pipeline)
@@ -403,6 +404,24 @@ final class EngineRunner {
                     }
                 }
 
+            case .ideogram46:
+                let pipeline = try acquireIdeogram46(weights: req.weights)
+                try pipeline.generate(
+                    prompt: req.prompt,
+                    width: req.width,
+                    height: req.height,
+                    preset: req.preset,
+                    references: req.references,
+                    seeds: seeds,
+                    onPreview: onPreview,
+                    shouldCancel: shouldCancel,
+                    onEvent: onEvent
+                ) { index, seed, image, imageSeconds in
+                    try finishImage(index: index, seed: seed, seconds: imageSeconds) { partURL in
+                        try writePNGImage(image, to: partURL)
+                    }
+                }
+
             case .h3image:
                 let pipeline = try acquireH3Image(weights: req.weights)
                 try pipeline.generate(
@@ -603,6 +622,22 @@ final class EngineRunner {
             pipeline = Ideogram4Pipeline(paths: paths)
         }
         resident = .ideogram4(weights: weights, pipeline: pipeline)
+        return pipeline
+    }
+
+    private func acquireIdeogram46(weights: WeightsSpec) throws -> Ideogram46Pipeline {
+        if case .ideogram46(let existing, let pipeline) = resident, existing == weights {
+            return pipeline
+        }
+        if resident != nil {
+            resident = nil
+            Memory.clearCache()
+        }
+        guard case .models(let jobWeights) = weights else {
+            throw RequestValidationError(id: "", code: .invalid, message: "ideogram46 reads store models only")
+        }
+        let pipeline = Ideogram46Pipeline(converted: try QISStoreModel(family: .ideogram46, weights: jobWeights))
+        resident = .ideogram46(weights: weights, pipeline: pipeline)
         return pipeline
     }
 
