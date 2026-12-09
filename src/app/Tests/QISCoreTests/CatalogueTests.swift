@@ -4,11 +4,11 @@ import XCTest
 final class CatalogueTests: XCTestCase {
     func testCatalogueContainsExpectedModelsAndStatuses() {
         let availableIDs = Catalogue.models.filter { $0.status == .available }.map(\.id)
-        XCTAssertEqual(Set(availableIDs), ["krea-2-turbo", "qwen-image-2.1", "ideogram-4", "anima", "fibo-2", "moss-image"])
+        XCTAssertEqual(Set(availableIDs), ["krea-2-turbo", "qwen-image-2.1", "ideogram-4", "h3-image", "anima", "fibo-2", "moss-image"])
 
-        // FLUX waits for its store publication, H3-Image for its on-device conversion (A1c STOP); Anima converts on this Mac.
+        // FLUX waits for its store publication; H3-Image and Anima convert on this Mac (LocalConverter).
         let plannedIDs = Catalogue.models.filter { $0.status == .planned }.map(\.id)
-        XCTAssertEqual(Set(plannedIDs), ["flux-3-image-klein", "h3-image"])
+        XCTAssertEqual(Set(plannedIDs), ["flux-3-image-klein"])
         XCTAssertNil(Catalogue.model(id: "realesrgan-x4plus"))
         XCTAssertNil(Catalogue.model(id: "realesrgan-x4plus-anime"))
 

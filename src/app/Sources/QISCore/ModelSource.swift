@@ -56,6 +56,22 @@ public struct ModelNeed: Hashable, Sendable {
         }
     }
 
+    /// The logical paths each model of a job contributes (one place, brief A1d). H3-Image's text encoder is the published
+    /// `qwen3-vl-32b-text-encoder`: the converted H3 model leaves `text_encoder/` to it (its `from` component), and the encoder
+    /// model contributes `text_encoder/` only. The encoder's tokenizer is not sent: H3 ships its own `tokenizer/`
+    /// (A1c STOP, decision (a)); without this filter the two file maps would carry two `tokenizer/` sets.
+    static let excludedJobPrefixes: [String: [String]] = ["minimax-h3-image": ["text_encoder/"]]
+    static let includedJobPrefixes: [String: [String]] = ["qwen3-vl-32b-text-encoder": ["text_encoder/"]]
+
+    /// The job's `files` of one model: logical path → blob path, with the prefixes above applied.
+    public static func jobFiles(modelId: String, _ files: [String: String]) -> [String: String] {
+        files.filter { path, _ in
+            if let excluded = excludedJobPrefixes[modelId], excluded.contains(where: { path.hasPrefix($0) }) { return false }
+            if let included = includedJobPrefixes[modelId] { return included.contains { path.hasPrefix($0) } }
+            return true
+        }
+    }
+
     public static func upscaler(_ entry: UpscalerEntry) -> ModelNeed {
         ModelNeed(modelIds: [entry.storeModelId], title: entry.displayName)
     }
@@ -105,7 +121,7 @@ public final class JobLease: @unchecked Sendable {
             models.append(EngineModelWeights(
                 modelId: id, variant: r.manifest.variant.rawValue,
                 bits: q?.bits ?? 0, groupSize: q?.groupSize ?? 0,
-                files: r.allFiles.mapValues { $0.path }))
+                files: ModelNeed.jobFiles(modelId: id, r.allFiles.mapValues { $0.path })))
         }
         return EngineWeights(models: models)
     }
@@ -188,9 +204,9 @@ public final class ModelSource {
     /// The engine host the on-device conversions run on (set by `bind(engine:)`).
     public nonisolated let conversionEngine: ConversionEngineLink
 
-    /// `animaSource`: the upstream files of the Anima conversion (the pinned ones; a test passes tiny pinned files).
+    /// `animaSource` / `h3Source`: the upstream files of the conversions (the pinned ones; a test passes tiny pinned files).
     public init(store: ModelStore, transport: any BlobTransport, requirements: AppRequirements = ModelSource.bundledRequirements(),
-                animaSource: UpstreamSource = .anima,
+                animaSource: UpstreamSource = .anima, h3Source: UpstreamSource = .h3Image,
                 physicalMemoryGB: Double = SystemHardware.physicalMemoryGB(),
                 freeSpace: @escaping @Sendable (URL) -> Int64 = { VolumeInfo.read(at: AppModels.existingAncestor($0)).freeBytes ?? 0 }) {
         let counter = QueuedJobCounter()
@@ -201,7 +217,8 @@ public final class ModelSource {
                                 recommend: { ModelSource.recommendedVariant($0, physicalMemoryGB: physicalMemoryGB) },
                                 freeSpace: freeSpace,
                                 jobsUsing: { ids in counter.count(ids) },
-                                localConverters: [AnimaConverter(source: animaSource, transport: transport, engine: link)])
+                                localConverters: [AnimaConverter(source: animaSource, transport: transport, engine: link),
+                                                  H3ImageConverter(source: h3Source, transport: transport, engine: link)])
         // Removing or switching a model in the sheet: the warm engine lets go of it first (it unloads, its lease ends), then GC runs.
         self.models.willRelease = { [weak self] ids in await self?.letGo(ids) }
     }

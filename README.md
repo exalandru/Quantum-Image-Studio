@@ -76,7 +76,13 @@ ready to use (q8, q6 or q4) and are downloaded as they are.
 3. registers the result in the model store and **deletes the originals** (also when you cancel or the conversion fails).
 
 Afterwards only the converted model stays on disk. Cancel works during the download and during the conversion.
-H3-Image will be converted the same way; its row is not in the Models sheet yet.
+**H3-Image** is converted the same way. Choose **Get** on the H3-Image row, accept MiniMax's licence (Community License Agreement: it is limited to a territory that excludes the European Union, the United Kingdom, the Republic of Korea and the United States, see the licence), and QIS then:
+
+1. installs the published Qwen3-VL-32B text encoder at the same precision (a separate model in the store),
+2. downloads the pinned H3-Image transformer, VAE and tokenizer from Hugging Face (about 68.6 GB; every file is checked against its pinned SHA-256),
+3. converts them on your Mac (q8, q6 or q4) and registers the result, then deletes the originals (also when you cancel or the conversion fails).
+
+The converted H3-Image uses its own tokenizer; its text encoder is the installed published one.
 
 ## Where your data lives
 

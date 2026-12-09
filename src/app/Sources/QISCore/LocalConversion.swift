@@ -69,6 +69,187 @@ public enum LocalConversionFailure: Error, Equatable, LocalizedError {
     }
 }
 
+// MARK: - The install every conversion shares (Anima, H3-Image)
+
+/// What one converted model is: its pinned upstream, licence, engine family and the facts its manifest states.
+struct LocalConversionSpec {
+    let modelId: String
+    let displayName: String
+    /// The engine's family name (`anima`, `h3image`): the converter record must say the same.
+    let family: String
+    /// The key of the footprint table (`footprints.json`) the peak memory comes from.
+    let footprintKey: String
+    /// The release number of the local manifest (a local conversion has no catalogue release).
+    let release: Int
+    let source: UpstreamSource
+    let license: CatalogueLicense
+    /// Components the converter record must list (anything else is a refusal).
+    let requiredComponents: Set<String>
+    let footprints: FootprintTable
+    /// Bytes the converted model occupies for a variant (the row's size; the convert phase's progress total).
+    let producedBytes: @Sendable (Variant) -> Int64
+    /// The NOTICE file's text for a variant.
+    let notice: @Sendable (Variant) -> String
+}
+
+/// The one download → convert → manifest → register → clean-up path of every converted model (plan D12, brief A1c/A1d).
+enum LocalConversionPipeline {
+    /// `externalComponents` are components the model takes from an installed catalogue model (`from`, H3-Image's text encoder);
+    /// their files are not produced or stored again, only listed (QuantumStore checks them against that model).
+    static func install(
+        spec: LocalConversionSpec, variant: Variant, bits: Int,
+        transport: any BlobTransport, engine: ConversionEngineLink,
+        progress: @escaping @Sendable (ConversionProgress) -> Void, context: LocalConversionContext,
+        externalComponents: @Sendable (ModelStore) async throws -> [String: ComponentManifest]
+    ) async throws {
+        let source = spec.source
+        let layout = context.store.layout
+        let work = layout.tmpDir.appendingPathComponent("\(spec.modelId)-convert-\(UUID().uuidString)", isDirectory: true)
+        var originals: [String: VerifiedFile] = [:]
+        // Originals and the conversion's output are deleted whatever happens (done, failed, cancelled); QuantumKit's own
+        // clean-up of `makeWriter` files is the second line.
+        defer {
+            for (_, f) in originals { try? FileManager.default.removeItem(at: f.url) }
+            try? FileManager.default.removeItem(at: work)
+            try? FileManager.default.removeItem(at: URL(fileURLWithPath: work.path + ".partial", isDirectory: true))
+        }
+
+        // 1. Download, every file checked against its pinned size and sha256 while it arrives.
+        let total = source.downloadBytes
+        let counter = LockedCounter()
+        progress(ConversionProgress(phase: .downloading, doneBytes: 0, totalBytes: total))
+        for file in source.files {
+            try context.checkCancellation()
+            let writer = try context.makeWriter()
+            let verified = try await UpstreamDownloader.download(file, with: transport, into: writer) { n in
+                let done = counter.add(n)
+                if counter.shouldReport(done) { progress(ConversionProgress(phase: .downloading, doneBytes: done, totalBytes: total)) }
+            }
+            originals[file.path] = verified
+        }
+        progress(ConversionProgress(phase: .downloading, doneBytes: total, totalBytes: total))
+        try context.checkCancellation()
+
+        // 2. Convert on this Mac through the app's engine host.
+        guard let engine = engine.current else { throw LocalConversionFailure.engineUnavailable }
+        let producedEstimate = spec.producedBytes(variant)
+        let requestID = "convert-\(UUID().uuidString.prefix(8))"
+        let request = EngineConvertRequest(
+            id: requestID, family: spec.family, modelId: spec.modelId,
+            weights: EngineConvertWeights(files: Dictionary(uniqueKeysWithValues: source.engineFiles.compactMap { f in originals[f.path].map { (f.path, $0.url.path) } })),
+            bits: bits, out: work.path, sourceRepo: source.repo, sourceRevision: source.revision)
+        progress(ConversionProgress(phase: .converting, doneBytes: 0, totalBytes: producedEstimate))
+        let outcome: EngineConvertOutcome
+        do {
+            outcome = try await withTaskCancellationHandler {
+                try await engine.convert(request) { event in
+                    if case .convertProgress(_, _, _, _, let written) = event {
+                        progress(ConversionProgress(phase: .converting, doneBytes: min(written, producedEstimate), totalBytes: producedEstimate))
+                        // A cancel that arrived before the engine knew this request is ignored by it: say it again.
+                        if Task.isCancelled { engine.cancel(id: requestID) }
+                    }
+                }
+            } onCancel: {
+                engine.cancel(id: requestID)
+            }
+        } catch EngineHostError.busy {
+            throw LocalConversionFailure.engineBusy
+        }
+        switch outcome {
+        case .converted: break
+        case .cancelled: throw CancellationError()
+        case .error(_, let message): throw LocalConversionFailure.engine(message)
+        case .died(let message, _, _): throw LocalConversionFailure.engineDied(message)
+        }
+        try context.checkCancellation()
+
+        // The originals are no longer needed (they are not part of the model): free their bytes before the output is published.
+        for path in source.engineFiles.map(\.path) {
+            if let f = originals[path] { try? FileManager.default.removeItem(at: f.url); originals[path] = nil }
+        }
+
+        // 3. The converter's record → the store manifest; the produced files → verified files in tmp.
+        let record = try ConverterRecord.read(from: work)
+        try check(record, family: spec.family, bits: bits, modelId: spec.modelId, required: spec.requiredComponents)
+        var produced: [String: VerifiedFile] = [:]
+        var components: [String: ComponentManifest] = [:]
+        var precisions: [String: Precision] = [:]
+        var total2: Int64 = 0
+        for name in record.components.keys.sorted() {
+            let c = record.components[name]!
+            let prec = precision(component: name, quantized: c.quantized, bits: c.bits ?? record.bits)
+            precisions[name] = prec
+            var entries: [FileEntry] = []
+            for f in c.files {
+                try context.checkCancellation()
+                let src = work.appendingPathComponent(f.path)
+                guard FileManager.default.fileExists(atPath: src.path) else { throw LocalConversionFailure.record("\(f.path) is missing in the converter's output") }
+                // Into tmp/ (same volume, a rename): `verify` and the store's `put` only take files directly there.
+                let slot = try context.makeWriter(); slot.close()
+                guard rename(src.path, slot.url.path) == 0 else { throw LocalConversionFailure.record("could not move \(f.path)") }
+                produced[f.path] = try context.store.blobs.verify(file: slot.url, expectedBytes: f.bytes, expectedSHA256: f.sha256)
+                entries.append(FileEntry(path: f.path, bytes: f.bytes, sha256: f.sha256))
+                total2 += f.bytes
+            }
+            components[name] = ComponentManifest(precision: prec, files: entries)
+        }
+        for (name, external) in try await externalComponents(context.store) {
+            guard components[name] == nil else { throw LocalConversionFailure.record("\(name) is both produced and external") }
+            components[name] = external
+            precisions[name] = external.precision
+            total2 += external.files.reduce(0) { $0 + $1.bytes }
+        }
+
+        // LICENSE = the pinned upstream licence text (kept from the download); NOTICE = written here.
+        guard let licenseFile = originals[source.licensePath] else { throw LocalConversionFailure.record("the licence text was not downloaded") }
+        let noticeWriter = try context.makeWriter()
+        try noticeWriter.append(Data(spec.notice(variant).utf8))
+        let noticeFile = try noticeWriter.finish()
+        produced["LICENSE"] = licenseFile
+        produced["NOTICE"] = noticeFile
+        originals[source.licensePath] = nil   // published as a blob now; not ours to delete
+        let aux = ["LICENSE": AuxiliaryFile(bytes: licenseFile.bytes, sha256: licenseFile.sha256),
+                   "NOTICE": AuxiliaryFile(bytes: noticeFile.bytes, sha256: noticeFile.sha256)]
+        total2 += licenseFile.bytes + noticeFile.bytes
+
+        let peak = spec.footprints.footprint(modelID: spec.footprintKey, bits: bits)?.peakMemoryGB ?? 8
+        let license = spec.license
+        let manifest = ModelManifest(
+            modelId: spec.modelId, displayName: spec.displayName, variant: variant, release: spec.release, origin: .localConversion,
+            engine: Engine(family: record.family, formatVersion: record.formatVersion, predicateVersion: record.predicateVersion),
+            quantization: Quantization(recipe: "qis-\(record.family)-r\(record.predicateVersion)", bits: record.bits, groupSize: record.groupSize,
+                                       componentPrecision: precisions, keepBF16: []),
+            provenance: Provenance(sourceRepo: source.repo, sourceRevision: source.revision, converter: nil,
+                                   createdAt: ISO8601DateFormatter().string(from: Date())),
+            license: License(id: license.id, name: license.name ?? license.id, file: "LICENSE", notice: "NOTICE",
+                             acceptance: license.acceptance, restrictions: license.restrictions, label: license.label, contentFilter: .none),
+            requires: Requires(storeClient: 1, recommendedMemoryGB: Int((peak + spec.footprints.headroomGB).rounded(.up))),
+            components: components, files: aux, totalBytes: total2)
+        progress(ConversionProgress(phase: .converting, doneBytes: produced.values.reduce(0) { $0 + $1.bytes }, totalBytes: max(total2, 1)))
+        try context.checkCancellation()
+        try await context.register(manifest: manifest, files: produced)
+    }
+
+    /// The record must be this family, at the requested width, and list every required component.
+    static func check(_ record: ConverterRecord, family: String, bits: Int, modelId: String, required: Set<String>) throws {
+        guard record.family == family else { throw LocalConversionFailure.record("family \(record.family), expected \(family)") }
+        guard record.bits == bits else { throw LocalConversionFailure.record("\(record.bits)-bit output, \(bits) requested") }
+        let missing = required.subtracting(record.components.keys)
+        guard missing.isEmpty else { throw LocalConversionFailure.record("components missing: \(missing.sorted().joined(separator: ", "))") }
+    }
+
+    /// Quantised components carry their bits; tokenizers are not weights; the rest (VAE, text conditioner) stay bf16.
+    static func precision(component: String, quantized: Bool, bits: Int) -> Precision {
+        if quantized { return bits == 8 ? .q8 : bits == 6 ? .q6 : .q4 }
+        return component.contains("tokenizer") ? .none : .bf16
+    }
+
+    /// Bits of a variant (the engine's `convert` `bits`); nil for a variant that is not a quantisation.
+    static func bits(of variant: Variant) -> Int? {
+        switch variant { case .q8: 8; case .q6: 6; case .q4: 4; case .native: nil }
+    }
+}
+
 // MARK: - Anima
 
 /// Anima (CircleStone Labs): downloaded from its two pinned upstream repos and converted on this Mac into ONE store model that
@@ -80,6 +261,7 @@ public struct AnimaConverter: LocalConverter {
     public static let family = "anima"
     /// The release number of the local manifest (a local conversion has no catalogue release).
     public static let release = 1
+    static let requiredComponents: Set<String> = ["text_encoder", "text_conditioner", "transformer_aesthetic", "transformer_turbo", "vae", "tokenizer", "t5_tokenizer"]
 
     public let modelId = AnimaConverter.storeModelId
     public let displayName = "Anima"
@@ -117,7 +299,7 @@ public struct AnimaConverter: LocalConverter {
     /// (about 544 MB per bit: the quantised weights are ~4.78 G parameters, plus the scales and biases, over a fixed ~0.5 GB of
     /// unquantised text conditioner, VAE and tokenizers). The two licence files are included (a few KB).
     public func producedBytes(for variant: Variant) -> Int64 {
-        guard let bits = AnimaConverter.bits(of: variant) else { return 0 }
+        guard let bits = LocalConversionPipeline.bits(of: variant) else { return 0 }
         return Self.producedBytes(bits: bits, footprints: footprints)
     }
 
@@ -128,152 +310,40 @@ public struct AnimaConverter: LocalConverter {
         return max(0, hi.convertedBytes - Int64(8 - bits) * perBit)
     }
 
-    static func bits(of variant: Variant) -> Int? {
-        switch variant { case .q8: 8; case .q6: 6; case .q4: 4; case .native: nil }
-    }
-
     // Install
 
     public func install(variant: Variant, progress: @escaping @Sendable (ConversionProgress) -> Void,
                         context: LocalConversionContext) async throws {
-        guard let bits = Self.bits(of: variant), variants.contains(variant) else { throw LocalConversionFailure.engine("Anima has no \(variant.rawValue) variant.") }
-        let layout = context.store.layout
-        let work = layout.tmpDir.appendingPathComponent("anima-convert-\(UUID().uuidString)", isDirectory: true)
-        var originals: [String: VerifiedFile] = [:]
-        // Originals and the conversion's output are deleted whatever happens (done, failed, cancelled); QuantumKit's own
-        // clean-up of `makeWriter` files is the second line.
-        defer {
-            for (_, f) in originals { try? FileManager.default.removeItem(at: f.url) }
-            try? FileManager.default.removeItem(at: work)
-            try? FileManager.default.removeItem(at: URL(fileURLWithPath: work.path + ".partial", isDirectory: true))
+        guard let bits = LocalConversionPipeline.bits(of: variant), variants.contains(variant) else {
+            throw LocalConversionFailure.engine("Anima has no \(variant.rawValue) variant.")
         }
+        try await LocalConversionPipeline.install(
+            spec: spec(), variant: variant, bits: bits, transport: transport, engine: engine,
+            progress: progress, context: context, externalComponents: { _ in [:] })
+    }
 
-        // 1. Download, every file checked against its pinned size and sha256 while it arrives.
-        let total = source.downloadBytes
-        let counter = LockedCounter()
-        progress(ConversionProgress(phase: .downloading, doneBytes: 0, totalBytes: total))
-        for file in source.files {
-            try context.checkCancellation()
-            let writer = try context.makeWriter()
-            let verified = try await UpstreamDownloader.download(file, with: transport, into: writer) { n in
-                let done = counter.add(n)
-                if counter.shouldReport(done) { progress(ConversionProgress(phase: .downloading, doneBytes: done, totalBytes: total)) }
-            }
-            originals[file.path] = verified
-        }
-        progress(ConversionProgress(phase: .downloading, doneBytes: total, totalBytes: total))
-        try context.checkCancellation()
-
-        // 2. Convert on this Mac through the app's engine host.
-        guard let engine = engine.current else { throw LocalConversionFailure.engineUnavailable }
-        let producedEstimate = producedBytes(for: variant)
-        let requestID = "convert-\(UUID().uuidString.prefix(8))"
-        let request = EngineConvertRequest(
-            id: requestID, family: Self.family, modelId: modelId,
-            weights: EngineConvertWeights(files: Dictionary(uniqueKeysWithValues: source.engineFiles.compactMap { f in originals[f.path].map { (f.path, $0.url.path) } })),
-            bits: bits, out: work.path, sourceRepo: source.repo, sourceRevision: source.revision)
-        progress(ConversionProgress(phase: .converting, doneBytes: 0, totalBytes: producedEstimate))
-        let outcome: EngineConvertOutcome
-        do {
-            outcome = try await withTaskCancellationHandler {
-                try await engine.convert(request) { event in
-                    if case .convertProgress(_, _, _, _, let written) = event {
-                        progress(ConversionProgress(phase: .converting, doneBytes: min(written, producedEstimate), totalBytes: producedEstimate))
-                        // A cancel that arrived before the engine knew this request is ignored by it: say it again.
-                        if Task.isCancelled { engine.cancel(id: requestID) }
-                    }
-                }
-            } onCancel: {
-                engine.cancel(id: requestID)
-            }
-        } catch EngineHostError.busy {
-            throw LocalConversionFailure.engineBusy
-        }
-        switch outcome {
-        case .converted: break
-        case .cancelled: throw CancellationError()
-        case .error(_, let message): throw LocalConversionFailure.engine(message)
-        case .died(let message, _, _): throw LocalConversionFailure.engineDied(message)
-        }
-        try context.checkCancellation()
-
-        // The originals are no longer needed (they are not part of the model): free their ~9.8 GB before the output is published.
-        for path in source.engineFiles.map(\.path) {
-            if let f = originals[path] { try? FileManager.default.removeItem(at: f.url); originals[path] = nil }
-        }
-
-        // 3. The converter's record → the store manifest; the produced files → verified files in tmp.
-        let record = try ConverterRecord.read(from: work)
-        try Self.check(record, bits: bits, modelId: modelId)
-        var produced: [String: VerifiedFile] = [:]
-        var components: [String: ComponentManifest] = [:]
-        var precisions: [String: Precision] = [:]
-        var total2: Int64 = 0
-        for name in record.components.keys.sorted() {
-            let c = record.components[name]!
-            let precision = Self.precision(component: name, quantized: c.quantized, bits: c.bits ?? record.bits)
-            precisions[name] = precision
-            var entries: [FileEntry] = []
-            for f in c.files {
-                try context.checkCancellation()
-                let src = work.appendingPathComponent(f.path)
-                guard FileManager.default.fileExists(atPath: src.path) else { throw LocalConversionFailure.record("\(f.path) is missing in the converter's output") }
-                // Into tmp/ (same volume, a rename): `verify` and the store's `put` only take files directly there.
-                let slot = try context.makeWriter(); slot.close()
-                guard rename(src.path, slot.url.path) == 0 else { throw LocalConversionFailure.record("could not move \(f.path)") }
-                produced[f.path] = try context.store.blobs.verify(file: slot.url, expectedBytes: f.bytes, expectedSHA256: f.sha256)
-                entries.append(FileEntry(path: f.path, bytes: f.bytes, sha256: f.sha256))
-                total2 += f.bytes
-            }
-            components[name] = ComponentManifest(precision: precision, files: entries)
-        }
-
-        // LICENSE = the pinned upstream licence text (kept from the download); NOTICE = written here.
-        guard let licenseFile = originals[source.licensePath] else { throw LocalConversionFailure.record("the licence text was not downloaded") }
-        let noticeWriter = try context.makeWriter()
-        try noticeWriter.append(Data(notice(variant: variant).utf8))
-        let noticeFile = try noticeWriter.finish()
-        produced["LICENSE"] = licenseFile
-        produced["NOTICE"] = noticeFile
-        originals[source.licensePath] = nil   // published as a blob now; not ours to delete
-        let aux = ["LICENSE": AuxiliaryFile(bytes: licenseFile.bytes, sha256: licenseFile.sha256),
-                   "NOTICE": AuxiliaryFile(bytes: noticeFile.bytes, sha256: noticeFile.sha256)]
-        total2 += licenseFile.bytes + noticeFile.bytes
-
-        let peak = footprints.footprint(modelID: "anima", bits: bits)?.peakMemoryGB ?? 8
-        let manifest = ModelManifest(
-            modelId: modelId, displayName: displayName, variant: variant, release: Self.release, origin: .localConversion,
-            engine: Engine(family: record.family, formatVersion: record.formatVersion, predicateVersion: record.predicateVersion),
-            quantization: Quantization(recipe: "qis-\(record.family)-r\(record.predicateVersion)", bits: record.bits, groupSize: record.groupSize,
-                                       componentPrecision: precisions, keepBF16: []),
-            provenance: Provenance(sourceRepo: source.repo, sourceRevision: source.revision, converter: nil,
-                                   createdAt: ISO8601DateFormatter().string(from: Date())),
-            license: License(id: license.id, name: license.name ?? license.id, file: "LICENSE", notice: "NOTICE",
-                             acceptance: license.acceptance, restrictions: license.restrictions, label: license.label, contentFilter: .none),
-            requires: Requires(storeClient: 1, recommendedMemoryGB: Int((peak + footprints.headroomGB).rounded(.up))),
-            components: components, files: aux, totalBytes: total2)
-        progress(ConversionProgress(phase: .converting, doneBytes: produced.values.reduce(0) { $0 + $1.bytes }, totalBytes: max(total2, 1)))
-        try context.checkCancellation()
-        try await context.register(manifest: manifest, files: produced)
+    func spec() -> LocalConversionSpec {
+        LocalConversionSpec(
+            modelId: modelId, displayName: displayName, family: Self.family, footprintKey: "anima", release: Self.release,
+            source: source, license: license, requiredComponents: Self.requiredComponents, footprints: footprints,
+            producedBytes: { [footprints] v in
+                guard let bits = LocalConversionPipeline.bits(of: v) else { return 0 }
+                return Self.producedBytes(bits: bits, footprints: footprints)
+            },
+            notice: { [source] v in Self.notice(variant: v, source: source) })
     }
 
     // Record checks and the manifest's facts
 
     static func check(_ record: ConverterRecord, bits: Int, modelId: String) throws {
-        guard record.family == family else { throw LocalConversionFailure.record("family \(record.family), expected \(family)") }
-        guard record.bits == bits else { throw LocalConversionFailure.record("\(record.bits)-bit output, \(bits) requested") }
-        let need: Set<String> = ["text_encoder", "text_conditioner", "transformer_aesthetic", "transformer_turbo", "vae", "tokenizer", "t5_tokenizer"]
-        let missing = need.subtracting(record.components.keys)
-        guard missing.isEmpty else { throw LocalConversionFailure.record("components missing: \(missing.sorted().joined(separator: ", "))") }
+        try LocalConversionPipeline.check(record, family: family, bits: bits, modelId: modelId, required: requiredComponents)
     }
 
-    /// Quantised components carry their bits; tokenizers are not weights; the rest (VAE, text conditioner) stay bf16.
     static func precision(component: String, quantized: Bool, bits: Int) -> Precision {
-        if quantized { return bits == 8 ? .q8 : bits == 6 ? .q6 : .q4 }
-        return component.contains("tokenizer") ? .none : .bf16
+        LocalConversionPipeline.precision(component: component, quantized: quantized, bits: bits)
     }
 
-    func notice(variant: Variant) -> String {
+    static func notice(variant: Variant, source: UpstreamSource) -> String {
         var lines = [
             "Anima (\(variant.rawValue)) — converted to MLX and quantised on this Mac by Quantum Image Studio.",
             "",
@@ -287,6 +357,132 @@ public struct AnimaConverter: LocalConverter {
             "Source: \(source.repo) @ \(source.revision)",
         ]
         for c in source.companions { lines.append("Companion (VAE, tokenizers): \(c.repo) @ \(c.revision)") }
+        return lines.joined(separator: "\n") + "\n"
+    }
+}
+
+// MARK: - H3-Image
+
+/// H3-Image (MiniMax): transformer, VAE and tokenizer converted on this Mac from `MiniMaxAI/MiniMax-H3-Image`; the text encoder is
+/// the published `qwen3-vl-32b-text-encoder` at the SAME variant, declared as a `from` component of the local manifest and
+/// returned by `dependencies(for:)` (installed first, through the catalogue path). Variants q8, q6, q4 (the engine's H3 widths).
+/// The encoder's tokenizer is not used: H3 ships its own (`tokenizer/`, the A1c STOP decision (a)).
+public struct H3ImageConverter: LocalConverter {
+    public static let storeModelId = "minimax-h3-image"
+    public static let family = "h3image"
+    public static let release = 1
+    /// The published text encoder this model takes its `text_encoder` component from, and the release it must be at least.
+    public static let encoderModelId = "qwen3-vl-32b-text-encoder"
+    public static let encoderMinRelease = 2
+    static let requiredComponents: Set<String> = ["transformer", "vae", "tokenizer"]
+
+    public let modelId = H3ImageConverter.storeModelId
+    public let displayName = "H3-Image"
+    public let category: String? = "Image"
+    public let variants: [Variant] = [.q8, .q6, .q4]
+    public let license = CatalogueLicense(
+        id: "minimax-h3-image-community", name: "MiniMax-H3-Image Community License Agreement", acceptance: .clickThrough,
+        restrictions: H3ImageConverter.restrictions, label: "Territory-limited")
+    public var licenseURL: URL? { source.pageURL }
+
+    static let restrictions = [
+        "Use only inside the Applicable Territory: worldwide except the European Union, the United Kingdom, the Republic of Korea and the United States of America. Use, reproduction, modification, distribution and display outside it are not permitted (licence §V.4)",
+        "Commercial use whose annualised revenue exceeds US$1 million, or any hosted service for third parties, needs a separate written authorisation from MiniMax (§IV.1)",
+        "A commercial product must display \"MiniMax-H3-Image\" in its user interface (§IV.2)",
+    ]
+
+    let source: UpstreamSource
+    let transport: any BlobTransport
+    let engine: ConversionEngineLink
+    let footprints: FootprintTable
+
+    public init(source: UpstreamSource = .h3Image, transport: any BlobTransport, engine: ConversionEngineLink,
+                footprints: FootprintTable = .shared) {
+        self.source = source; self.transport = transport; self.engine = engine; self.footprints = footprints
+    }
+
+    // Sizes
+
+    /// The sum of the pinned upstream sizes (shards, VAE, tokenizer, licence): 68 637 916 237 B.
+    public func downloadBytes(for variant: Variant) -> Int64 { source.downloadBytes }
+
+    /// Bytes the converted H3 model occupies at the variant's width: the footprint table's `convertedBytes` (measured at 4 and 6
+    /// bits, estimated at 8) minus the published encoder's `text_encoder/` bytes at that width, because the table's figure
+    /// includes the encoder that the store installs separately (its 4- and 6-bit figures are consistent with transformer + VAE +
+    /// encoder, ~36.7 and ~51.2 GB; the 8-bit figure is an estimate). Unmeasured for the H3 part alone: see the report.
+    public func producedBytes(for variant: Variant) -> Int64 {
+        guard let bits = LocalConversionPipeline.bits(of: variant) else { return 0 }
+        return Self.producedBytes(bits: bits, footprints: footprints)
+    }
+
+    static func producedBytes(bits: Int, footprints: FootprintTable) -> Int64 {
+        guard let fp = footprints.footprint(modelID: "h3-image", bits: bits), let enc = textEncoderBytes(bits: bits) else { return 0 }
+        return max(0, fp.convertedBytes - enc)
+    }
+
+    /// `text_encoder/` bytes of the published encoder's manifest (release 2) at each width: q8 27 978 353 630, q6 21 761 608 286, q4 15 544 863 190.
+    static func textEncoderBytes(bits: Int) -> Int64? {
+        switch bits { case 8: 27_978_353_630; case 6: 21_761_608_286; case 4: 15_544_863_190; default: nil }
+    }
+
+    // Dependencies
+
+    /// The encoder at the same variant, installed first through the catalogue path (its licence is Apache-2.0, no click-through).
+    public func dependencies(for variant: Variant) -> [LocalConversionDependency] {
+        [LocalConversionDependency(modelId: Self.encoderModelId, variant: variant, minRelease: Self.encoderMinRelease)]
+    }
+
+    // Install
+
+    public func install(variant: Variant, progress: @escaping @Sendable (ConversionProgress) -> Void,
+                        context: LocalConversionContext) async throws {
+        guard let bits = LocalConversionPipeline.bits(of: variant), variants.contains(variant) else {
+            throw LocalConversionFailure.engine("H3-Image has no \(variant.rawValue) variant.")
+        }
+        let spec = LocalConversionSpec(
+            modelId: modelId, displayName: displayName, family: Self.family, footprintKey: "h3-image", release: Self.release,
+            source: source, license: license, requiredComponents: Self.requiredComponents, footprints: footprints,
+            producedBytes: { [footprints] v in
+                guard let bits = LocalConversionPipeline.bits(of: v) else { return 0 }
+                return Self.producedBytes(bits: bits, footprints: footprints)
+            },
+            notice: { [source] v in Self.notice(variant: v, source: source) })
+        try await LocalConversionPipeline.install(
+            spec: spec, variant: variant, bits: bits, transport: transport, engine: engine,
+            progress: progress, context: context,
+            externalComponents: { store in try await Self.textEncoderComponent(store: store, variant: variant) })
+    }
+
+    /// The `text_encoder` `from` component: the encoder's own component, as its installed manifest lists it (QuantumStore checks it).
+    static func textEncoderComponent(store: ModelStore, variant: Variant) async throws -> [String: ComponentManifest] {
+        let installs = try await store.installs()
+        guard let rec = installs.installed
+            .filter({ $0.modelId == encoderModelId && $0.variant == variant && $0.release >= encoderMinRelease })
+            .max(by: { $0.release < $1.release })
+        else { throw LocalConversionFailure.record("\(encoderModelId) (\(variant.rawValue)) is not installed") }
+        let url = store.layout.manifestURL(modelId: encoderModelId, variant: variant, release: rec.release)
+        let encoder = try ModelManifest.decode(from: Data(contentsOf: url))
+        guard let te = encoder.components["text_encoder"] else { throw LocalConversionFailure.record("\(encoderModelId) has no text_encoder") }
+        let from = ComponentSource(modelId: encoderModelId, variant: variant, release: rec.release)
+        // A local manifest has no remotes: the encoder's files are listed by path, bytes and sha256 only.
+        let files = te.files.map { FileEntry(path: $0.path, bytes: $0.bytes, sha256: $0.sha256) }
+        return ["text_encoder": ComponentManifest(precision: te.precision, files: files, from: from)]
+    }
+
+    // Record checks and the manifest's facts
+
+    static func notice(variant: Variant, source: UpstreamSource) -> String {
+        var lines = [
+            "H3-Image (\(variant.rawValue)) — converted to MLX and quantised on this Mac by Quantum Image Studio.",
+            "",
+            "MiniMax-H3-Image is licensed under the MiniMax-H3-Image Community License Agreement, Copyright © 2026 MiniMax.",
+            "All Rights Reserved. The file LICENSE is the upstream licence text. This copy is a modified version of the original",
+            "weights: the transformer was quantised to \(variant.rawValue == "q8" ? 8 : variant.rawValue == "q6" ? 6 : 4) bits and the files were re-written in MLX layout.",
+            "The text encoder is not part of this model: it is the published Qwen3-VL-32B text encoder (Apache-2.0), installed separately.",
+            "",
+            "Source: \(source.repo) @ \(source.revision)",
+        ]
+        for c in source.companions { lines.append("Companion: \(c.repo) @ \(c.revision)") }
         return lines.joined(separator: "\n") + "\n"
     }
 }

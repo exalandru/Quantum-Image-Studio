@@ -144,12 +144,13 @@ final class StoreJobTests: XCTestCase {
         let r = ModelSource.bundledRequirements()
         XCTAssertEqual(r.schema, "quantum-requirements/1")
         XCTAssertEqual(r.models.map(\.modelId), [
-            "krea-2-turbo", "qwen-image-2.1", "ideogram-4", "anima", "fibo-2-dev", "fibo-2-edit-turbo", "moss-image-sft",
+            "krea-2-turbo", "qwen-image-2.1", "ideogram-4", "minimax-h3-image", "qwen3-vl-32b-text-encoder", "anima", "fibo-2-dev", "fibo-2-edit-turbo", "moss-image-sft",
             "realesrgan-x4plus", "realesrgan-x4plus-anime-6b", "gemma-4-e4b-it",
         ])
         XCTAssertTrue(r.models.allSatisfy(\.optional), "every QIS model is optional")
-        XCTAssertEqual(r.models.map(\.section), Array(repeating: "Image models", count: 7) + ["Upscale", "Upscale", "Enhance"])
-        XCTAssertEqual(r.models.filter { $0.section == "Image models" }.compactMap(\.sectionHint), Array(repeating: "install the ones you create with", count: 7))
+        XCTAssertEqual(r.models.map(\.section), Array(repeating: "Image models", count: 9) + ["Upscale", "Upscale", "Enhance"])
+        XCTAssertEqual(r.models.filter { $0.section == "Image models" }.compactMap(\.sectionHint), Array(repeating: "install the ones you create with", count: 9))
+        XCTAssertEqual(r.models.filter { $0.group == "H3-Image" }.map(\.modelId), ["minimax-h3-image", "qwen3-vl-32b-text-encoder"], "one Models row for H3-Image and its encoder")
         XCTAssertEqual(r.models.filter { $0.group == "Fibo 2" }.map(\.modelId), ["fibo-2-dev", "fibo-2-edit-turbo"], "one Models row for both Fibo models")
         let byId = Dictionary(uniqueKeysWithValues: r.models.map { ($0.modelId, $0) })
         for id in ["krea-2-turbo", "qwen-image-2.1", "ideogram-4", "anima", "fibo-2-dev", "fibo-2-edit-turbo"] { XCTAssertEqual(byId[id]?.minRelease, 1, id) }
@@ -157,7 +158,8 @@ final class StoreJobTests: XCTestCase {
         XCTAssertEqual(byId["gemma-4-e4b-it"]?.defaultVariant, .q8, "D14: Gemma defaults to q8")
         XCTAssertEqual(byId["realesrgan-x4plus"]?.defaultVariant, .native)
         XCTAssertNil(byId["flux-3-image-klein"], "FLUX is not in the live catalogue: adding its row is the only change when it is published")
-        XCTAssertNil(byId["minimax-h3-image"], "H3-Image waits for the tokenizer decision (A1c STOP: its tokenizer_config.json differs from the published encoder's)")
+        XCTAssertEqual(byId["minimax-h3-image"]?.minRelease, 1, "H3-Image converts on this Mac (A1d)")
+        XCTAssertEqual(byId["qwen3-vl-32b-text-encoder"]?.minRelease, 2, "the published encoder it takes its text_encoder from (release 2)")
         XCTAssertEqual(byId["anima"]?.defaultVariant, .q8)
         XCTAssertNil(byId["realesr-general-x4v3"], "realesr-general-* are Upscaler's, not Image Studio's")
         XCTAssertEqual(SuiteApp.qis.bundleId, "com.exalandru.qis")
@@ -169,7 +171,7 @@ final class StoreJobTests: XCTestCase {
         XCTAssertEqual(models.requirementKey, "com.exalandru.qis")
         XCTAssertEqual(models.sections.map(\.title), ["Image models", "Upscale", "Enhance"])
         XCTAssertEqual(models.sections[0].hint, "install the ones you create with")
-        XCTAssertEqual(models.rows.map(\.id), ["krea-2-turbo", "qwen-image-2.1", "ideogram-4", "anima", "Fibo 2", "moss-image-sft", "realesrgan-x4plus", "realesrgan-x4plus-anime-6b", "gemma-4-e4b-it"])
+        XCTAssertEqual(models.rows.map(\.id), ["krea-2-turbo", "qwen-image-2.1", "ideogram-4", "H3-Image", "anima", "Fibo 2", "moss-image-sft", "realesrgan-x4plus", "realesrgan-x4plus-anime-6b", "gemma-4-e4b-it"])
         let fibo = try XCTUnwrap(models.row("Fibo 2"))
         XCTAssertEqual(fibo.modelIds, ["fibo-2-dev", "fibo-2-edit-turbo"])
         XCTAssertFalse(fibo.isRequired); XCTAssertEqual(fibo.variants, [.q8])
@@ -375,7 +377,8 @@ final class StoreJobTests: XCTestCase {
             let r = try await env.store.resolve(modelId: id, variant: .q8, app: TestStoreEnv.bundle)
             held.append(r)
             let q = r.manifest.quantization
-            models.append(EngineModelWeights(modelId: id, variant: "q8", bits: q?.bits ?? 0, groupSize: q?.groupSize ?? 0, files: r.allFiles.mapValues { $0.path }))
+            models.append(EngineModelWeights(modelId: id, variant: "q8", bits: q?.bits ?? 0, groupSize: q?.groupSize ?? 0,
+                                             files: ModelNeed.jobFiles(modelId: id, r.allFiles.mapValues { $0.path })))
         }
         return (EngineWeights(models: models), held)
     }
@@ -389,7 +392,8 @@ final class StoreJobTests: XCTestCase {
                   ("vae", "vae/diffusion_pytorch_model.safetensors"), ("tokenizer", "tokenizer/tokenizer.json")])
         // Stand-in for the published encoder model: its own store model (A1a merges the two file maps; paths do not collide)
         try await registerLocalConversion(env: env, modelId: "qwen3-vl-32b-text-encoder", family: "qwen3vl",
-                                          own: [("text_encoder", "text_encoder/model.safetensors"), ("text_encoder", "text_encoder/config.json")])
+                                          own: [("text_encoder", "text_encoder/model.safetensors"), ("text_encoder", "text_encoder/config.json"),
+                                                ("tokenizer", "tokenizer/tokenizer.json"), ("tokenizer", "tokenizer/tokenizer_config.json")])
         let h3 = try XCTUnwrap(Catalogue.model(id: "h3-image")).runnableCopy
         let need = try XCTUnwrap(ModelNeed.generation(h3, variant: nil))
         XCTAssertEqual(need.modelIds, ["minimax-h3-image", "qwen3-vl-32b-text-encoder"])
@@ -475,7 +479,10 @@ final class StoreJobTests: XCTestCase {
             XCTAssertEqual(error as? ModelSourceError, .notInstalled("Krea 2 Turbo"))
         }
         do { _ = try await env.source.acquire(ModelNeed(modelIds: ["minimax-h3-image"], title: "H3")); XCTFail("must throw") } catch {
-            XCTAssertEqual(error as? ModelSourceError, .notInCatalogue("H3"), "no Models row: not in the catalogue")
+            XCTAssertEqual(error as? ModelSourceError, .notInstalled("H3"), "the H3-Image row exists (A1d) and is not installed")
+        }
+        do { _ = try await env.source.acquire(ModelNeed(modelIds: ["flux-3-image-klein"], title: "FLUX")); XCTFail("must throw") } catch {
+            XCTAssertEqual(error as? ModelSourceError, .notInCatalogue("FLUX"), "no Models row: not in the catalogue")
         }
         let n = await storeLease(env); XCTAssertEqual(n, 0)
     }

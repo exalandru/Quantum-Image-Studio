@@ -19,7 +19,7 @@ public enum ModelStatus: String, Codable, Equatable, Sendable {
     /// Runnable by the native engine today.
     case available
     /// Not runnable yet, shown as "coming soon" (history preserved). FLUX.3 klein waits for its publication in the store;
-    /// H3-Image waits for its on-device conversion (its tokenizer cannot be shared with the published text encoder, A1c STOP).
+    /// H3-Image and Anima are converted on this Mac (`LocalConverter`), not planned.
     case planned
     /// Retired from QDS (history preserved, never runnable).
     case retired
@@ -525,7 +525,7 @@ public enum Catalogue {
             label: "H3-Image",
             subtitle: "MiniMax · text to image up to 16 MP · 33B image model + 32B text encoder",
             family: .h3image,
-            status: .planned,
+            status: .available,
             capabilities: ModelCapabilities(
                 supportsNegativePrompt: false,
                 stepsMin: 6,

@@ -190,7 +190,7 @@ final class RefineTests: XCTestCase {
     // MARK: 2. Action visibility table per model
 
     func testActionVisibilityTablePerModel() {
-        // Anima is available (converted on this Mac) and takes an init image; H3-Image is still planned.
+        // Anima is available (converted on this Mac) and takes an init image; H3-Image is available but takes none.
         let expected: [(modelID: String, visible: Bool)] = [
             ("krea-2-turbo", true),
             ("anima", true),

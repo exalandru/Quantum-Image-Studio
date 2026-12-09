@@ -29,6 +29,26 @@
       "role": "Typography and layout · structured JSON captions"
     },
     {
+      "modelId": "minimax-h3-image",
+      "minRelease": 1,
+      "defaultVariant": "q8",
+      "optional": true,
+      "section": "Image models",
+      "sectionHint": "install the ones you create with",
+      "group": "H3-Image",
+      "role": "Text to image up to 16 MP · 33B image model · converted on this Mac"
+    },
+    {
+      "modelId": "qwen3-vl-32b-text-encoder",
+      "minRelease": 2,
+      "defaultVariant": "q8",
+      "optional": true,
+      "section": "Image models",
+      "sectionHint": "install the ones you create with",
+      "group": "H3-Image",
+      "role": "Text encoder for H3-Image · 32B · published"
+    },
+    {
       "modelId": "anima",
       "minRelease": 1,
       "defaultVariant": "q8",

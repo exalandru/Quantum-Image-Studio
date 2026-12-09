@@ -15,7 +15,7 @@ enum TestWeights {
 }
 
 extension ModelEntry {
-    /// The entry as if runnable: FLUX, H3-Image and Anima are `planned` in the product, and the request builder refuses those.
+    /// The entry as if runnable: FLUX is `planned` in the product, and the request builder refuses it.
     var runnableCopy: ModelEntry { var m = self; m.status = .available; return m }
 }
 
@@ -84,8 +84,49 @@ final class TestStoreEnv {
             licensePath: "LICENSE.md", companions: [(base, baseRev)])
     }()
 
-    /// The bytes served for an upstream file of `animaSource`.
+    /// Tiny stand-ins for H3-Image's upstream files (two of its twelve shards; the real paths, repo and sizes' shape).
+    static let h3Source: UpstreamSource = {
+        let repo = "up/h3", rev = String(repeating: "c", count: 40)
+        func f(_ path: String, _ size: Int) -> UpstreamFile {
+            let d = data("upstream:\(path)", size)
+            return UpstreamFile(repo: repo, revision: rev, path: path, bytes: Int64(d.count), sha256: SHA256.hash(data: d).map { String(format: "%02x", $0) }.joined())
+        }
+        return UpstreamSource(
+            repo: repo, revision: rev, pageURL: URL(string: "https://example.test/h3")!,
+            files: [
+                f("LICENSE", 900),
+                f("transformer_diffusers/diffusion_pytorch_model-00001-of-00002.safetensors", 48 * 1024),
+                f("transformer_diffusers/diffusion_pytorch_model-00002-of-00002.safetensors", 48 * 1024),
+                f("vae_diffusers/config.json", 300),
+                f("vae_diffusers/diffusion_pytorch_model.safetensors", 24 * 1024),
+                f("tokenizer/tokenizer.json", 8 * 1024),
+                f("tokenizer/tokenizer_config.json", 200),
+                f("tokenizer/vocab.json", 4 * 1024),
+                f("tokenizer/merges.txt", 4 * 1024),
+            ],
+            licensePath: "LICENSE")
+    }()
+
+    /// The bytes served for an upstream file of `animaSource` / `h3Source`.
     static func upstreamData(_ file: UpstreamFile) -> Data { data("upstream:\(file.path)", Int(file.bytes)) }
+
+    /// The published Qwen3-VL-32B text encoder (catalogue release 2) in q8, q6 and q4, laid out as the published one is: its
+    /// `text_encoder/` component and its own `tokenizer/` (which H3-Image must not take, A1d).
+    static func addEncoder(to cat: MemoryCatalogue) throws {
+        let id = "qwen3-vl-32b-text-encoder"
+        var variants: [MemoryCatalogue.VariantSpec] = []
+        for v in [Variant.q8, .q6, .q4] {
+            let specs: [(String, String)] = [
+                ("text_encoder", "text_encoder/config.json"), ("text_encoder", "text_encoder/model-00001-of-00002.safetensors"),
+                ("text_encoder", "text_encoder/model.safetensors.index.json"),
+                ("tokenizer", "tokenizer/merges.txt"), ("tokenizer", "tokenizer/tokenizer.json"),
+                ("tokenizer", "tokenizer/tokenizer_config.json"), ("tokenizer", "tokenizer/vocab.json"),
+            ]
+            let files = specs.map { MemoryCatalogue.File(remote: "\(id)/\(v.rawValue)/\($0.1)", logical: $0.1, component: $0.0, data: data("\(id)/\(v.rawValue):\($0.1)")) }
+            variants.append(MemoryCatalogue.VariantSpec(variant: v, files: files))
+        }
+        _ = try cat.add(modelId: id, displayName: "Qwen3-VL-32B Text Encoder", license: License(id: "apache-2.0", name: "Apache License 2.0", acceptance: .none, contentFilter: .none), release: 2, variants: variants)
+    }
 
     static func make(freeBytes: Int64 = 1 << 40) async throws -> TestStoreEnv {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("qis-store-\(UUID().uuidString)", isDirectory: true)
@@ -112,10 +153,12 @@ final class TestStoreEnv {
             .init(remote: "gemma/tokenizer/tokenizer.json", logical: "tokenizer/tokenizer.json", component: "tokenizer", data: data("gemma-4-e4b-it:tokenizer/tokenizer.json")),
             .init(remote: "gemma/tokenizer/tokenizer_config.json", logical: "tokenizer/tokenizer_config.json", component: "tokenizer", data: data("gemma-4-e4b-it:tokenizer/tokenizer_config.json")),
         ])])
+        try addEncoder(to: cat)
         try cat.publish()
         for file in animaSource.files { transport.register(try file.url().absoluteString, upstreamData(file)) }
+        for file in h3Source.files { transport.register(try file.url().absoluteString, upstreamData(file)) }
         let store = ModelStore(layout: StoreLayout(root: root), bundleId: bundle)
-        let source = ModelSource(store: store, transport: transport, animaSource: animaSource, physicalMemoryGB: 96, freeSpace: { _ in freeBytes })
+        let source = ModelSource(store: store, transport: transport, animaSource: animaSource, h3Source: h3Source, physicalMemoryGB: 96, freeSpace: { _ in freeBytes })
         let env = TestStoreEnv(root: root, store: store, transport: transport, catalogue: cat, source: source)
         try await store.open()
         await source.refreshCatalogue()

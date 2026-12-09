@@ -3,7 +3,7 @@ import QuantumStore
 
 // MARK: - The one file that names Hugging Face (plan D12, brief A1c)
 //
-// The model store installs published models; the models QIS converts itself (Anima, later H3-Image) are the only thing the app
+// The model store installs published models; the models QIS converts itself (Anima, H3-Image) are the only thing the app
 // downloads. Every upstream pin lives here, in this one file: repo, commit, path, size and sha256 of each file (from the
 // Hugging Face API, `?blobs=true`; the small files that are not LFS objects were hashed once from their pinned bytes).
 // The grep gate in `StoreJobTests` allows `huggingface.co` in this file only.
@@ -52,6 +52,45 @@ public struct UpstreamSource: Sendable, Hashable {
     public var downloadBytes: Int64 { files.reduce(0) { $0 + $1.bytes } }
     /// What the converter reads (everything but the licence text).
     public var engineFiles: [UpstreamFile] { files.filter { $0.path != licensePath } }
+
+    private static let h3Repo = "MiniMaxAI/MiniMax-H3-Image"
+    private static let h3Revision = "8ced60068623def5b74b4d10558117cb61d6482d"
+
+    private static func h3(_ path: String, _ bytes: Int64, _ sha256: String) -> UpstreamFile {
+        UpstreamFile(repo: h3Repo, revision: h3Revision, path: path, bytes: bytes, sha256: sha256)
+    }
+
+    /// H3-Image: the transformer (12 shards), the VAE and the tokenizer from `MiniMaxAI/MiniMax-H3-Image`, plus its licence.
+    /// The text encoder is not here: it is the published `qwen3-vl-32b-text-encoder` (a `from` component, A1d). The tokenizer is
+    /// H3's own (its `tokenizer_config.json` differs from the published encoder's, A1c STOP). Three of its four files are
+    /// byte-identical to `Qwen/Qwen3-VL-32B-Instruct` (equal git blob ids, not downloaded again: sha256 from the published encoder
+    /// manifest); `tokenizer_config.json`, `vae_diffusers/config.json` and the licence were hashed from their fetched bytes.
+    /// Shards 66 289 430 576 B + VAE 2 336 973 400 B.
+    public static let h3Image = UpstreamSource(
+        repo: h3Repo, revision: h3Revision,
+        pageURL: URL(string: "https://huggingface.co/MiniMaxAI/MiniMax-H3-Image")!,
+        files: [
+            h3("LICENSE", 18_208, "0ec3bb5e6d9e885fa2aaf15e84689e50fd51f42b53fa24d3a64ed9d8c76d423b"),
+            h3("transformer_diffusers/diffusion_pytorch_model-00001-of-00012.safetensors", 5_436_941_096, "acb9c4df2881b529aeb18ef2c13be62a19bf20792ef067f637ae5bcac17a6766"),
+            h3("transformer_diffusers/diffusion_pytorch_model-00002-of-00012.safetensors", 5_841_279_952, "20600886fede3ee00b82b8f7f344528a4e774a8c16271e8ec5b63de9408ba3bc"),
+            h3("transformer_diffusers/diffusion_pytorch_model-00003-of-00012.safetensors", 5_472_841_128, "883a6641265a84a047b1489812e1596aa3e8ab58e14473613a806dafe129ff20"),
+            h3("transformer_diffusers/diffusion_pytorch_model-00004-of-00012.safetensors", 5_472_883_512, "472b99ea4f2ff9438458c51ca90ba971056a35035bb50eaade8b5ecc502d87a8"),
+            h3("transformer_diffusers/diffusion_pytorch_model-00005-of-00012.safetensors", 5_839_161_384, "bb4f48e6bb159cbf38852c95ee062688c0c6de2e72f873d545d6b5430dc5cef8"),
+            h3("transformer_diffusers/diffusion_pytorch_model-00006-of-00012.safetensors", 5_472_862_856, "f347869ee1f1f9ba2649f8eae5833cdecae4c683b8ef11ffa4d9315eeae2b1ad"),
+            h3("transformer_diffusers/diffusion_pytorch_model-00007-of-00012.safetensors", 5_472_861_800, "b7c12409e0f6a7f308491e780fb116dca104549ae1f9b823de0391d4850fa273"),
+            h3("transformer_diffusers/diffusion_pytorch_model-00008-of-00012.safetensors", 5_839_161_384, "00b658c99072db8c72e423a4484646d3f9d8d32d6a6ebf143fd4ea0d281dc0e2"),
+            h3("transformer_diffusers/diffusion_pytorch_model-00009-of-00012.safetensors", 5_472_862_856, "4193119f57bd7467c32e834f632efc515535110fc39abc23ee10a98129eabd64"),
+            h3("transformer_diffusers/diffusion_pytorch_model-00010-of-00012.safetensors", 5_472_861_800, "6935231d3ed470c99409912b6ef1c8986eb69ed8a1b61c0da7e198649841bd00"),
+            h3("transformer_diffusers/diffusion_pytorch_model-00011-of-00012.safetensors", 5_839_161_384, "5f9927066a8adadfb6f50d73e0c3c96080d1be5f8fdba052ed29351c9d88cbde"),
+            h3("transformer_diffusers/diffusion_pytorch_model-00012-of-00012.safetensors", 4_656_551_424, "aa9e750dadffb82781d2b239869f85950b42c9d1322b402025541686f1c2a729"),
+            h3("vae_diffusers/config.json", 1_975, "6d809326cc9a46763e810777d71d2fdddbd5df820d5644e8fe778ea97d9913a4"),
+            h3("vae_diffusers/diffusion_pytorch_model.safetensors", 2_336_973_400, "5bb2809698c3989033f719ece2243f277fefedef1dd9a1d05f3d4136b2f93b35"),
+            h3("tokenizer/tokenizer.json", 7_032_403, "a5d85b6dcc535e6b93115a9ef287e6132fdbf30270da6218194ba742261173c7"),
+            h3("tokenizer/tokenizer_config.json", 11_003, "a07e942ac874baa13758de8d1fbdb186683cc03416b5589e1b6671c6b3057c68"),
+            h3("tokenizer/vocab.json", 2_776_833, "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"),
+            h3("tokenizer/merges.txt", 1_671_839, "599bab54075088774b1733fde865d5bd747cbcc7a547c5bc12610e874e26f5e3"),
+        ],
+        licensePath: "LICENSE")
 
     private static let animaRepo = "circlestone-labs/Anima"
     private static let animaRevision = "6e0b2da2112573380abfb6a1435a60a994b254f2"
