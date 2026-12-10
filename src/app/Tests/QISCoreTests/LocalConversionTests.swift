@@ -330,6 +330,41 @@ final class LocalConversionTests: XCTestCase {
         await rig.host.stopAndWait()
     }
 
+    func testARunningConversionRecordsEverythingItPutsInTmpAndAnInterruptedOneIsSweptAtLaunch() async throws {
+        let rig = try await makeRig(engineEnv: ["FAKE_ENGINE_CONVERT_DELAY_MS": "150"]); defer { rig.env.cleanUp() }
+        let m = rig.models
+        let id = try rowId(rig)
+        let tmpDir = rig.env.store.layout.tmpDir
+        try await getAndAccept(rig, wait: false)
+        await waitFor("conversion progress") {
+            if case .downloading(let p)? = m.activities[id] { return p.phase == .converting && p.doneBytes > 0 } else { return false }
+        }
+        // While it runs: one owner record of this process names every entry this run made in tmp/.
+        let snapshot = rig.tmpEntries()
+        let recordNames = snapshot.filter { $0.hasPrefix(ConversionTrace.recordPrefix) }
+        XCTAssertEqual(recordNames.count, 1)
+        let record = try JSONDecoder().decode(ConversionTrace.Record.self, from: Data(contentsOf: tmpDir.appendingPathComponent(recordNames[0])))
+        XCTAssertEqual(record.pid, getpid())
+        XCTAssertEqual(Set(snapshot.filter { !$0.hasPrefix(ConversionTrace.recordPrefix) }), Set(record.files + record.directories).intersection(snapshot),
+                       "every other entry of tmp/ is listed in the record")
+        XCTAssertTrue(record.files.count >= 1 && !record.directories.isEmpty)
+        m.cancel()
+        await m.waitForInstall()
+        XCTAssertEqual(rig.tmpEntries(), [], "a conversion that ends cleans up and removes its record")
+
+        // Interrupted run: the same entries and a record of a process that is gone, plus something foreign.
+        var dead = record
+        let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/true"); try p.run(); p.waitUntilExit()
+        dead.pid = p.processIdentifier
+        for f in record.files { try Data("original".utf8).write(to: tmpDir.appendingPathComponent(f)) }
+        for d in record.directories { try FileManager.default.createDirectory(at: tmpDir.appendingPathComponent(d).appendingPathComponent("x"), withIntermediateDirectories: true) }
+        try JSONEncoder().encode(dead).write(to: tmpDir.appendingPathComponent(recordNames[0]))
+        try Data("other app".utf8).write(to: tmpDir.appendingPathComponent("foreign.part"))
+        await rig.env.source.start()
+        XCTAssertEqual(rig.tmpEntries(), ["foreign.part"], "the dead run's leftovers are gone before any install; the foreign file stays")
+        await rig.host.stopAndWait()
+    }
+
     // MARK: - Failures
 
     func testShaMismatchOnAnUpstreamFileFailsKeepsNothingAndRetrySucceeds() async throws {

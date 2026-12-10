@@ -27,6 +27,12 @@ import UniformTypeIdentifiers
 //   Extra knobs: FAKE_ENGINE_SKIP_CLIP_EVENTS=1 (only `done.clips[]` reports the clips), FAKE_ENGINE_NO_POSTER_FILES=1 (the poster
 //   file is removed after the `clip` event), FAKE_ENGINE_KILL_AFTER_CLIPS=n (SIGKILL after n finished clips).
 //
+//     - "hang_once": behaves as "hang" in the first process that claims FAKE_ENGINE_MARKER_FILE (creates it), as "succeed" in later ones
+//
+//   FAKE_ENGINE_CANCEL_DELAY_MS: a `cancel` takes effect only after this many ms (mode "succeed" and the others that honour cancel)
+//   FAKE_ENGINE_UNLOAD_BUSY=1: answers every `unload` with an id-less `error busy`, without unloading
+//   FAKE_ENGINE_STRAY_BUSY=1: after receiving a `generate`, emits an id-less `error busy` before processing it
+//
 //   FAKE_ENGINE_STEPS: override step count (default: request.steps or 4)
 //   FAKE_ENGINE_STEP_DELAY_MS: sleep per step in ms (default: 10)
 //   FAKE_ENGINE_LOG_FILE: if set, appends one JSON line per received request (for verifying single-request batches)
@@ -35,7 +41,17 @@ signal(SIGPIPE, SIG_IGN)
 setvbuf(stderr, nil, _IOLBF, 0)
 
 let env = ProcessInfo.processInfo.environment
-let mode = env["FAKE_ENGINE_MODE"] ?? "succeed"
+let requestedMode = env["FAKE_ENGINE_MODE"] ?? "succeed"
+let mode: String = {
+    guard requestedMode == "hang_once" else { return requestedMode }
+    guard let marker = env["FAKE_ENGINE_MARKER_FILE"] else { return "hang" }
+    if FileManager.default.fileExists(atPath: marker) { return "succeed" }
+    FileManager.default.createFile(atPath: marker, contents: Data())
+    return "hang"
+}()
+let cancelDelayMs = Int(env["FAKE_ENGINE_CANCEL_DELAY_MS"] ?? "0") ?? 0
+let unloadBusy = env["FAKE_ENGINE_UNLOAD_BUSY"] == "1"
+let strayBusy = env["FAKE_ENGINE_STRAY_BUSY"] == "1"
 let stepDelayMs = Int(env["FAKE_ENGINE_STEP_DELAY_MS"] ?? "10") ?? 10
 let readyDelayMs = Int(env["FAKE_ENGINE_READY_DELAY_MS"] ?? "0") ?? 0
 let errorCode = env["FAKE_ENGINE_ERROR_CODE"] ?? "internal"
@@ -463,6 +479,7 @@ Thread.detachNewThread {
         switch cmd {
         case "generate":
             appendRequestLog(line)
+            if strayBusy { emit(["event": "error", "code": "busy", "message": "stray busy"]) }
             cond.lock()
             if busy {
                 let reqID = obj["id"] as? String
@@ -519,12 +536,25 @@ Thread.detachNewThread {
             appendRequestLog(line)
             let targetID = obj["id"] as? String
             cond.lock()
-            if mode != "ignore_cancel", busy, activeID == targetID {
+            let honour = mode != "ignore_cancel" && busy && activeID == targetID
+            if honour && cancelDelayMs == 0 {
                 cancelRequested = true
             }
             cond.unlock()
+            if honour && cancelDelayMs > 0 {
+                Thread.detachNewThread {
+                    usleep(useconds_t(cancelDelayMs * 1000))
+                    cond.lock()
+                    if busy, activeID == targetID { cancelRequested = true }
+                    cond.unlock()
+                }
+            }
 
         case "unload":
+            if unloadBusy {
+                emit(["event": "error", "code": "busy", "message": "busy"])
+                continue
+            }
             cond.lock()
             if busy {
                 cond.unlock()
@@ -654,7 +684,15 @@ while true {
 
         // A1a contract: `weights.files` (upstream path -> absolute file), no `variant`, `h3image` | `anima` only.
         let upstreamFiles = ((obj["weights"] as? [String: Any])?["files"] as? [String: String]) ?? [:]
-        if convertMode == "fail" {
+        if mode == "hang" {
+            while true {
+                cond.lock()
+                let q = quitRequested
+                cond.unlock()
+                if q { break }
+                usleep(20_000)
+            }
+        } else if convertMode == "fail" {
             emit(["event": "error", "id": id, "code": errorCode, "message": errorMessage])
         } else if family != "h3image" && family != "anima" {
             emit(["event": "error", "id": id, "code": "invalid", "message": "convert supports h3image and anima only"])

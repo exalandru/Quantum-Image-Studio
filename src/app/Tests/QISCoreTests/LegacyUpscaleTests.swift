@@ -75,7 +75,7 @@ final class LegacyUpscaleTests: XCTestCase {
         XCTAssertEqual(LegacyUpscale.rowDetail(scale: 4, width: 4096, height: 2048), "Real-ESRGAN ×4 · 1024×512 → 4096×2048")
     }
 
-    func testAQueuedUpscaleFoundAtLaunchFailsWithTheMovedMessage() async throws {
+    func testAQueuedUpscaleFoundAtLaunchFailsWithTheMovedMessageAndOtherJobsWait() async throws {
         let env = try await TestStoreEnv.make(); defer { env.cleanUp() }
         let (paths, projectID) = try makeOldLibrary()
         let store = try Store(paths: paths)
@@ -92,8 +92,9 @@ final class LegacyUpscaleTests: XCTestCase {
         XCTAssertEqual(up.status, .failed)
         XCTAssertEqual(up.error, "Upscaling moved to Quantum Upscaler")
         let img = try XCTUnwrap(reopened.getGeneration(id: queuedImage.id))
-        XCTAssertEqual(img.status, .failed)
-        XCTAssertEqual(img.error, Store.interruptedErrorMessage, "other jobs keep the existing message")
+        XCTAssertEqual(img.status, .queued, "other jobs wait again, the queue paused")
+        XCTAssertNil(img.error)
+        XCTAssertTrue(app.queuePaused)
     }
 
     // MARK: - The control

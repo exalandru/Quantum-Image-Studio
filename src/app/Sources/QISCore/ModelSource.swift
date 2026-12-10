@@ -263,7 +263,12 @@ public final class ModelSource {
     public var storeRoot: URL { models.store.layout.root }
     public var isInstalling: Bool { models.isInstalling }
 
-    public func start() async { await models.start() }
+    public func start() async {
+        // Before any install of this run: what an earlier run's interrupted conversion left in the store's tmp/.
+        try? await models.store.open()
+        ConversionTrace.sweep(tmpDir: models.store.layout.tmpDir)
+        await models.start()
+    }
     public func refreshCatalogue() async { await models.refreshCatalogue() }
     public func reload() async { await models.reload() }
 

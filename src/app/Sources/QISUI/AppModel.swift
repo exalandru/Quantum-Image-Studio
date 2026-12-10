@@ -341,8 +341,11 @@ public final class AppModel {
             }
         }
 
-        // Mark interrupted generations before starting the queue.
-        _ = try? queue.start(markInterrupted: true)
+        // Jobs left by the previous run wait again, the queue paused.
+        if let restored = try? queue.start(), restored.waiting > 0 {
+            refreshQueue()
+            initialToast = initialToast ?? "Queue restored from the last session · paused"
+        }
 
         self.progressObserverToken = queue.addProgressObserver { [weak self] prog in
             Task { @MainActor in

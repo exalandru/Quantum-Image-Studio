@@ -132,42 +132,54 @@ final class StoreTests: XCTestCase {
         }
     }
 
-    func testMarkInterruptedFailsQueuedAndRunningOnly() throws {
+    func testRestoreInterruptedQueueRequeuesRunningAtTheHeadAndKeepsOtherStates() throws {
         let (root, paths) = try makeTempPaths()
         defer { try? FileManager.default.removeItem(at: root) }
+        try paths.ensureDirectories()
         let store = try Store(paths: paths)
         let project = try store.createProject(title: "Crash Recovery")
+        func add(_ prompt: String, kind: String = "txt2img", createdAt: Double) throws -> Generation {
+            try store.appendGeneration(
+                projectID: project.id, prompt: prompt, modelID: "krea-2-turbo", kind: kind, n: 2, width: 1024, height: 1024, steps: 8,
+                seeds: [1, 2], createdAt: createdAt)
+        }
+        let done = try add("done", createdAt: 1)
+        try store.transitionGeneration(id: done.id, to: .running)
+        try store.transitionGeneration(id: done.id, to: .completed)
+        let failed = try add("failed", createdAt: 2)
+        try store.transitionGeneration(id: failed.id, to: .running)
+        try store.transitionGeneration(id: failed.id, to: .failed, error: "boom")
+        let running = try add("running", createdAt: 3)
+        let waitingA = try add("waiting a", createdAt: 4)
+        let waitingB = try add("waiting b", createdAt: 5)
+        let legacy = try add("old upscale", kind: "upscale", createdAt: 6)
+        // A reorder moved a waiting job ahead of the running one.
+        try store.moveQueuedGenerationUp(id: waitingB.id)
+        try store.moveQueuedGenerationUp(id: waitingB.id)
+        try store.transitionGeneration(id: running.id, to: .running)
+        // One finished image of the running job, with its files.
+        try Data("png".utf8).write(to: paths.imageURL("partial.png"))
+        try Data("png".utf8).write(to: paths.thumbnailURL("partial.png"))
+        try store.addImage(generationID: running.id, position: 0, filename: "partial.png", seed: 1)
 
-        let gQueued = try store.appendGeneration(
-            projectID: project.id, prompt: "q", modelID: "krea-2-turbo", width: 1024, height: 1024, steps: 8, seeds: [1]
-        )
-        let gRunning = try store.appendGeneration(
-            projectID: project.id, prompt: "r", modelID: "krea-2-turbo", width: 1024, height: 1024, steps: 8, seeds: [2]
-        )
-        try store.transitionGeneration(id: gRunning.id, to: .running)
+        let result = try store.restoreInterruptedQueue(now: 500)
+        XCTAssertEqual(result, Store.QueueRestoration(waiting: 3, legacyFailed: 1))
 
-        let gCompleted = try store.appendGeneration(
-            projectID: project.id, prompt: "c", modelID: "krea-2-turbo", width: 1024, height: 1024, steps: 8, seeds: [3]
-        )
-        try store.transitionGeneration(id: gCompleted.id, to: .running)
-        try store.transitionGeneration(id: gCompleted.id, to: .completed)
-
-        let count = try store.markInterrupted(now: 500)
-        XCTAssertEqual(count, 2)
-
-        let qAfter = try XCTUnwrap(store.getGeneration(id: gQueued.id))
-        let rAfter = try XCTUnwrap(store.getGeneration(id: gRunning.id))
-        let cAfter = try XCTUnwrap(store.getGeneration(id: gCompleted.id))
-
-        XCTAssertEqual(qAfter.status, .failed)
-        XCTAssertEqual(qAfter.error, "Interrupted when the app quit")
-        XCTAssertEqual(qAfter.finishedAt, 500)
-
-        XCTAssertEqual(rAfter.status, .failed)
-        XCTAssertEqual(rAfter.error, "Interrupted when the app quit")
-
-        XCTAssertEqual(cAfter.status, .completed)
-        XCTAssertNil(cAfter.error)
+        XCTAssertEqual(try store.getGeneration(id: done.id)?.status, .completed)
+        XCTAssertEqual(try store.getGeneration(id: failed.id)?.status, .failed)
+        XCTAssertEqual(try store.getGeneration(id: failed.id)?.error, "boom")
+        XCTAssertEqual(try store.getGeneration(id: legacy.id)?.status, .failed)
+        XCTAssertEqual(try store.getGeneration(id: legacy.id)?.error, Store.upscaleMovedErrorMessage)
+        let restored = try XCTUnwrap(store.getGeneration(id: running.id))
+        XCTAssertEqual(restored.status, .queued)
+        XCTAssertNil(restored.error)
+        XCTAssertNil(restored.startedAt)
+        XCTAssertTrue(restored.images.isEmpty, "partial results are discarded")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.imageURL("partial.png").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.thumbnailURL("partial.png").path))
+        XCTAssertEqual(try store.listActiveGenerations().map(\.id), [running.id, waitingB.id, waitingA.id])
+        XCTAssertEqual(try store.nextQueuedGeneration()?.id, running.id)
+        XCTAssertEqual(try store.restoreInterruptedQueue(now: 600), Store.QueueRestoration(waiting: 3, legacyFailed: 0), "idempotent")
     }
 
     func testListGenerationGroupsPreservesCreationOrder() throws {

@@ -229,12 +229,14 @@ public final class GenerationQueue: @unchecked Sendable {
 
     // MARK: - Control
 
-    /// Marks any leftover `queued`/`running` rows as interrupted (default) and starts the FIFO queue.
+    /// Restores the queue left by the previous run (`Store.restoreInterruptedQueue`) and starts the FIFO queue. Restored jobs wait
+    /// with the queue paused (persisted like a pause by the user); the user resumes it. Nothing runs before that.
     @discardableResult
-    public func start(markInterrupted: Bool = true) throws -> Int {
-        var interrupted = 0
-        if markInterrupted {
-            interrupted = try store.markInterrupted(now: clock().timeIntervalSince1970)
+    public func start(restoreQueue: Bool = true) throws -> Store.QueueRestoration {
+        var restoration = Store.QueueRestoration(waiting: 0, legacyFailed: 0)
+        if restoreQueue {
+            restoration = try store.restoreInterruptedQueue(now: clock().timeIntervalSince1970)
+            if restoration.waiting > 0 { try pause() }
         }
         lock.lock()
         started = true
@@ -244,7 +246,7 @@ public final class GenerationQueue: @unchecked Sendable {
         if shouldWake {
             wakeWorker()
         }
-        return interrupted
+        return restoration
     }
 
     /// Enqueues a generation into `Store` (if not already present), resolves its `n` concrete seeds,

@@ -464,7 +464,7 @@ final class EngineHostAndQueueTests: XCTestCase {
 
     // MARK: - Interrupted-at-Quit Marking
 
-    func testQueueStartMarksLeftoverQueuedAndRunningAsInterrupted() async throws {
+    func testQueueStartRestoresLeftoverQueuedAndRunningAsWaitingAndPaused() async throws {
         let root = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: root) }
 
@@ -484,15 +484,16 @@ final class EngineHostAndQueueTests: XCTestCase {
         try store.transitionGeneration(id: gR.id, to: .running)
 
         let queue = GenerationQueue(store: store, engine: host, models: env.source)
-        let marked = try queue.start()
-        XCTAssertEqual(marked, 2)
+        let restored = try queue.start()
+        XCTAssertEqual(restored.waiting, 2)
+        XCTAssertTrue(queue.isPaused)
         await queue.waitUntilIdle()
 
-        XCTAssertEqual(try store.getGeneration(id: gQ.id)?.status, .failed)
-        XCTAssertEqual(try store.getGeneration(id: gQ.id)?.error, Store.interruptedErrorMessage)
-        XCTAssertEqual(try store.getGeneration(id: gR.id)?.status, .failed)
-        XCTAssertEqual(try store.getGeneration(id: gR.id)?.error, Store.interruptedErrorMessage)
-        XCTAssertEqual(host.starts, 0)
+        XCTAssertEqual(try store.getGeneration(id: gQ.id)?.status, .queued)
+        XCTAssertEqual(try store.getGeneration(id: gR.id)?.status, .queued)
+        XCTAssertNil(try store.getGeneration(id: gR.id)?.error)
+        XCTAssertEqual(try store.listActiveGenerations().map(\.id), [gR.id, gQ.id], "the job that was running is at the head")
+        XCTAssertEqual(host.starts, 0, "a paused queue starts nothing")
     }
 
     // MARK: - Missing Weights Refusal

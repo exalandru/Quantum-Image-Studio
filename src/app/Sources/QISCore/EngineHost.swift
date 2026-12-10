@@ -447,6 +447,8 @@ public enum EngineHostError: Error, LocalizedError, Equatable {
 /// lazily respawns on the next request after a death, and escalates `stop()` via
 /// `quit` -> `quitGraceSeconds` (3 s) -> `killpg SIGTERM` -> `termGraceSeconds` (10 s) -> `killpg SIGKILL`.
 public final class EngineHost: @unchecked Sendable {
+    public static let defaultCancelGraceSeconds: Double = 10.0
+
     public struct Config: Sendable {
         public var executable: URL
         public var arguments: [String]
@@ -457,6 +459,8 @@ public final class EngineHost: @unchecked Sendable {
         public var readyTimeoutSeconds: Double
         public var quitGraceSeconds: Double
         public var termGraceSeconds: Double
+        /// How long a request may run on after the host sent its `cancel`; then the engine process is terminated.
+        public var cancelGraceSeconds: Double
 
         public init(
             executable: URL,
@@ -467,7 +471,8 @@ public final class EngineHost: @unchecked Sendable {
             idleCheckInterval: Double = 5.0,
             readyTimeoutSeconds: Double = 30.0,
             quitGraceSeconds: Double = 3.0,
-            termGraceSeconds: Double = 10.0
+            termGraceSeconds: Double = 10.0,
+            cancelGraceSeconds: Double = EngineHost.defaultCancelGraceSeconds
         ) {
             self.executable = executable
             self.arguments = arguments
@@ -478,6 +483,7 @@ public final class EngineHost: @unchecked Sendable {
             self.readyTimeoutSeconds = readyTimeoutSeconds
             self.quitGraceSeconds = quitGraceSeconds
             self.termGraceSeconds = termGraceSeconds
+            self.cancelGraceSeconds = cancelGraceSeconds
         }
     }
 
@@ -533,6 +539,7 @@ public final class EngineHost: @unchecked Sendable {
         let family: String
         let onEvent: (@Sendable (EngineEvent) -> Void)?
         let finish: (EngineGenerateOutcome) -> Void
+        var cancelSent = false
     }
 
     private struct ActiveConvert {
@@ -540,12 +547,14 @@ public final class EngineHost: @unchecked Sendable {
         let family: String
         let onEvent: (@Sendable (EngineEvent) -> Void)?
         let finish: (EngineConvertOutcome) -> Void
+        var cancelSent = false
     }
 
     private struct ActiveRewrite {
         let id: String
         let onEvent: (@Sendable (EngineEvent) -> Void)?
         let finish: (EngineRewriteOutcome) -> Void
+        var cancelSent = false
     }
 
     private struct ActiveUnload {
@@ -578,6 +587,8 @@ public final class EngineHost: @unchecked Sendable {
     private var activeConvert: ActiveConvert?
     private var activeRewrite: ActiveRewrite?
     private var activeUnload: ActiveUnload?
+    /// Ids the caller asked to cancel before the request was registered with the host: the cancel is sent when it is.
+    private var earlyCancels: Set<String> = []
     private var gpuSlotHeld = false
     private var gpuWaiters: [CheckedContinuation<Void, Never>] = []
     private var lastUse: Date = Date()
@@ -799,6 +810,8 @@ public final class EngineHost: @unchecked Sendable {
                         return p
                     }
                     pending?.finish(.died(message: "Failed to write request to engine stdin", exitCode: -1, signal: nil))
+                } else {
+                    sendEarlyCancel(id: requestID)
                 }
             }
         }
@@ -839,6 +852,8 @@ public final class EngineHost: @unchecked Sendable {
                         return p
                     }
                     pending?.finish(.died(message: "Failed to write convert request to engine stdin", exitCode: -1, signal: nil))
+                } else {
+                    sendEarlyCancel(id: request.id)
                 }
             }
         }
@@ -878,18 +893,62 @@ public final class EngineHost: @unchecked Sendable {
                         return p
                     }
                     pending?.finish(.died(message: "Failed to write rewrite request to engine stdin", exitCode: -1, signal: nil))
+                } else {
+                    sendEarlyCancel(id: request.id)
                 }
             }
         }
     }
 
-    /// Sends cooperative `cancel` for the given request ID.
+    /// Sends cooperative `cancel` for the given request ID. When the request has not ended `config.cancelGraceSeconds` later,
+    /// the engine process is stopped through the `stop` escalation and the request ends `cancelled` (`escalateCancel`).
+    /// A cancel for an id the host does not know yet is kept and sent as soon as that request is registered.
     public func cancel(id: String) {
-        let fd = lock.withLock { session?.stdinFD ?? -1 }
-        guard fd >= 0,
-              let data = try? JSONSerialization.data(withJSONObject: ["cmd": "cancel", "id": id])
-        else { return }
+        enum Action { case none, send(ChildSession, Int32, arm: Bool) }
+        let action: Action = lock.withLock {
+            guard let s = session, s.stdinFD >= 0 else { return .none }
+            var arm = false
+            if activeGenerate?.id == id {
+                arm = !activeGenerate!.cancelSent
+                activeGenerate?.cancelSent = true
+            } else if activeConvert?.id == id {
+                arm = !activeConvert!.cancelSent
+                activeConvert?.cancelSent = true
+            } else if activeRewrite?.id == id {
+                arm = !activeRewrite!.cancelSent
+                activeRewrite?.cancelSent = true
+            } else {
+                earlyCancels.insert(id)
+                return .none
+            }
+            return .send(s, s.stdinFD, arm: arm)
+        }
+        guard case .send(let s, let fd, let arm) = action else { return }
+        writeCancel(id: id, to: fd)
+        if arm {
+            DispatchQueue.global().asyncAfter(deadline: .now() + config.cancelGraceSeconds) { [weak self] in
+                self?.escalateCancel(id: id, session: s)
+            }
+        }
+    }
+
+    private func writeCancel(id: String, to fd: Int32) {
+        guard let data = try? JSONSerialization.data(withJSONObject: ["cmd": "cancel", "id": id]) else { return }
         _ = writeLine(data, to: fd)
+    }
+
+    private func sendEarlyCancel(id: String) {
+        let pending = lock.withLock { earlyCancels.remove(id) != nil }
+        if pending { cancel(id: id) }
+    }
+
+    /// The grace period of a cancel is over: when `id` is still the active request on this very process, the engine is stopped
+    /// (`quit`, SIGTERM to the group, SIGKILL) and the request ends `cancelled`. The next request spawns a fresh engine.
+    private func escalateCancel(id: String, session s: ChildSession) {
+        guard let stopping = detachForStop(reason: .requested, cancelling: id, ifSession: s) else { return }
+        DispatchQueue.global().async { [config] in
+            Self.escalateTermination(session: stopping, config: config)
+        }
     }
 
     /// Sends `unload` to release all resident models and awaits `unloaded`.
@@ -1012,9 +1071,15 @@ public final class EngineHost: @unchecked Sendable {
 
     // MARK: - Internals
 
-    private func detachForStop(reason: EngineStopReason) -> ChildSession? {
+    /// Detaches the current process (`ifSession`: only when it is that one; `cancelling`: the request with that id, which must still
+    /// be active, ends `cancelled` instead of `died`; with no such request nothing is detached).
+    private func detachForStop(reason: EngineStopReason, cancelling cancelID: String? = nil, ifSession expected: ChildSession? = nil) -> ChildSession? {
         lock.lock()
-        guard let activeSession = session else {
+        guard let activeSession = session, expected == nil || expected === activeSession else {
+            lock.unlock()
+            return nil
+        }
+        if let cancelID, activeGenerate?.id != cancelID, activeConvert?.id != cancelID, activeRewrite?.id != cancelID {
             lock.unlock()
             return nil
         }
@@ -1052,9 +1117,30 @@ public final class EngineHost: @unchecked Sendable {
         for w in waiters {
             w.resume(throwing: EngineHostError.exitedBeforeReady(message: "The engine was stopped"))
         }
-        gen?.finish(.died(message: "The engine was stopped", exitCode: 0, signal: nil))
-        conv?.finish(.died(message: "The engine was stopped", exitCode: 0, signal: nil))
-        rw?.finish(.died(message: "The engine was stopped", exitCode: 0, signal: nil))
+        if let gen {
+            if gen.id == cancelID {
+                gen.onEvent?(.cancelled(id: gen.id, completed: []))
+                gen.finish(.cancelled(completed: []))
+            } else {
+                gen.finish(.died(message: "The engine was stopped", exitCode: 0, signal: nil))
+            }
+        }
+        if let conv {
+            if conv.id == cancelID {
+                conv.onEvent?(.cancelled(id: conv.id, completed: []))
+                conv.finish(.cancelled)
+            } else {
+                conv.finish(.died(message: "The engine was stopped", exitCode: 0, signal: nil))
+            }
+        }
+        if let rw {
+            if rw.id == cancelID {
+                rw.onEvent?(.cancelled(id: rw.id, completed: []))
+                rw.finish(.cancelled)
+            } else {
+                rw.finish(.died(message: "The engine was stopped", exitCode: 0, signal: nil))
+            }
+        }
         unl?.finish(.failure(EngineHostError.writeFailed(message: "The engine was stopped")))
         notifyStopped(reason)
         return activeSession

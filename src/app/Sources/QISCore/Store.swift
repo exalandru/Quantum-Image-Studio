@@ -458,7 +458,6 @@ public enum StoreError: Error, LocalizedError, Equatable {
 /// Durable SQLite store for Quantum Image Studio (WAL, foreign keys on, schema-versioned migrations).
 public final class Store: @unchecked Sendable {
     public static let titleLimit = 80
-    public static let interruptedErrorMessage = "Interrupted when the app quit"
     /// The failure message of a queued `upscale` row found in an older library: QIS no longer runs that job.
     public static let upscaleMovedErrorMessage = "Upscaling moved to Quantum Upscaler"
 
@@ -1164,27 +1163,93 @@ public final class Store: @unchecked Sendable {
         }
     }
 
-    /// Marks every `queued` or `running` generation as `failed` with `"Interrupted when the app quit"`; an `upscale` row (a job
-    /// kind QIS no longer runs) gets `"Upscaling moved to Quantum Upscaler"` instead.
+    /// What `restoreInterruptedQueue` found: `waiting` jobs are `queued` again, `legacyFailed` upscale jobs were failed.
+    public struct QueueRestoration: Equatable, Sendable {
+        public var waiting: Int
+        public var legacyFailed: Int
+    }
+
+    /// Brings the queue back after the app stopped: a `running` generation becomes `queued` again at the head of the queue, its
+    /// partial results (image and clip rows, their files and thumbnails) discarded; `queued` generations keep their order; nothing is
+    /// failed for the sole reason of the relaunch. An `upscale` job (a kind QIS no longer runs) is failed with
+    /// `"Upscaling moved to Quantum Upscaler"`.
     @discardableResult
-    public func markInterrupted(now: Double = Date().timeIntervalSince1970) throws -> Int {
-        try withLock {
+    public func restoreInterruptedQueue(now: Double = Date().timeIntervalSince1970) throws -> QueueRestoration {
+        let (result, imageFiles, clips): (QueueRestoration, [String], [StoredClip]) = try withLock {
             try inTransaction {
-                let stmt = try prepare(
+                let legacy = try prepare(
                     """
-                    UPDATE generations
-                    SET status = 'failed', error = CASE WHEN kind = 'upscale' THEN ? ELSE ? END, finished_at = ?
-                    WHERE status IN ('queued', 'running');
+                    UPDATE generations SET status = 'failed', error = ?, finished_at = ?
+                    WHERE status IN ('queued', 'running') AND kind = 'upscale';
                     """
                 )
-                defer { sqlite3_finalize(stmt) }
-                bindText(stmt, 1, Self.upscaleMovedErrorMessage)
-                bindText(stmt, 2, Self.interruptedErrorMessage)
-                sqlite3_bind_double(stmt, 3, now)
-                try stepDone(stmt)
-                return Int(sqlite3_changes(db))
+                defer { sqlite3_finalize(legacy) }
+                bindText(legacy, 1, Self.upscaleMovedErrorMessage)
+                sqlite3_bind_double(legacy, 2, now)
+                try stepDone(legacy)
+                let legacyFailed = Int(sqlite3_changes(db))
+
+                let list = try prepare("SELECT id FROM generations WHERE status = 'running' ORDER BY created_at ASC, rowid ASC;")
+                defer { sqlite3_finalize(list) }
+                var runningIDs: [String] = []
+                while true {
+                    let rc = sqlite3_step(list)
+                    if rc == SQLITE_DONE { break }
+                    guard rc == SQLITE_ROW else { throw lastError(rc) }
+                    runningIDs.append(columnText(list, 0))
+                }
+
+                var candidates: [String] = []
+                var discardedClips: [StoredClip] = []
+                for id in runningIDs {
+                    guard let gen = try fetchGeneration(id: id) else { continue }
+                    candidates += gen.images.map(\.filename)
+                    discardedClips += gen.clips
+                    for table in ["images", "clips"] {
+                        let del = try prepare("DELETE FROM \(table) WHERE generation_id = ?;")
+                        defer { sqlite3_finalize(del) }
+                        bindText(del, 1, id)
+                        try stepDone(del)
+                    }
+                    let upd = try prepare(
+                        "UPDATE generations SET status = 'queued', error = NULL, started_at = NULL, finished_at = NULL WHERE id = ?;"
+                    )
+                    defer { sqlite3_finalize(upd) }
+                    bindText(upd, 1, id)
+                    try stepDone(upd)
+                }
+
+                // The restored jobs go before every job that waited (a reorder can have moved a waiting job ahead of the running one).
+                if !runningIDs.isEmpty {
+                    let minStmt = try prepare(
+                        "SELECT MIN(created_at) FROM generations WHERE status = 'queued' AND id NOT IN (\(runningIDs.map { _ in "?" }.joined(separator: ",")));"
+                    )
+                    defer { sqlite3_finalize(minStmt) }
+                    for (i, id) in runningIDs.enumerated() { bindText(minStmt, Int32(i + 1), id) }
+                    if sqlite3_step(minStmt) == SQLITE_ROW, sqlite3_column_type(minStmt, 0) != SQLITE_NULL {
+                        let earliestWaiting = sqlite3_column_double(minStmt, 0)
+                        for (i, id) in runningIDs.enumerated() {
+                            let own = try fetchGeneration(id: id)?.createdAt ?? earliestWaiting
+                            guard own >= earliestWaiting else { continue }
+                            let move = try prepare("UPDATE generations SET created_at = ? WHERE id = ?;")
+                            defer { sqlite3_finalize(move) }
+                            sqlite3_bind_double(move, 1, earliestWaiting - 1.0 + Double(i) * 0.001)
+                            bindText(move, 2, id)
+                            try stepDone(move)
+                        }
+                    }
+                }
+
+                let count = try prepare("SELECT COUNT(*) FROM generations WHERE status = 'queued';")
+                defer { sqlite3_finalize(count) }
+                guard sqlite3_step(count) == SQLITE_ROW else { throw lastError(SQLITE_ERROR) }
+                let waiting = Int(sqlite3_column_int64(count, 0))
+                return (QueueRestoration(waiting: waiting, legacyFailed: legacyFailed), try filterUnreferenced(candidates), discardedClips)
             }
         }
+        unlinkFiles(imageFiles)
+        unlinkClips(clips)
+        return result
     }
 
     /// Lists generations of a project grouped by `group_id` in creation order.

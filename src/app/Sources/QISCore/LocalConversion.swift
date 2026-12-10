@@ -106,12 +106,18 @@ enum LocalConversionPipeline {
         let layout = context.store.layout
         let work = layout.tmpDir.appendingPathComponent("\(spec.modelId)-convert-\(UUID().uuidString)", isDirectory: true)
         var originals: [String: VerifiedFile] = [:]
+        // What this run puts into tmp/ is recorded under this process's name, so a run cut short by a force quit can be cleaned up
+        // at the next launch (`ConversionTrace.sweep`).
+        let trace = ConversionTrace(tmpDir: layout.tmpDir)
+        trace.note(directory: work)
+        trace.note(directory: URL(fileURLWithPath: work.path + ".partial", isDirectory: true))
         // Originals and the conversion's output are deleted whatever happens (done, failed, cancelled); QuantumKit's own
         // clean-up of `makeWriter` files is the second line.
         defer {
             for (_, f) in originals { try? FileManager.default.removeItem(at: f.url) }
             try? FileManager.default.removeItem(at: work)
             try? FileManager.default.removeItem(at: URL(fileURLWithPath: work.path + ".partial", isDirectory: true))
+            trace.finish()
         }
 
         // 1. Download, every file checked against its pinned size and sha256 while it arrives.
@@ -120,7 +126,7 @@ enum LocalConversionPipeline {
         progress(ConversionProgress(phase: .downloading, doneBytes: 0, totalBytes: total))
         for file in source.files {
             try context.checkCancellation()
-            let writer = try context.makeWriter()
+            let writer = try trace.makeWriter(context)
             let verified = try await UpstreamDownloader.download(file, with: transport, into: writer) { n in
                 let done = counter.add(n)
                 if counter.shouldReport(done) { progress(ConversionProgress(phase: .downloading, doneBytes: done, totalBytes: total)) }
@@ -185,7 +191,7 @@ enum LocalConversionPipeline {
                 let src = work.appendingPathComponent(f.path)
                 guard FileManager.default.fileExists(atPath: src.path) else { throw LocalConversionFailure.record("\(f.path) is missing in the converter's output") }
                 // Into tmp/ (same volume, a rename): `verify` and the store's `put` only take files directly there.
-                let slot = try context.makeWriter(); slot.close()
+                let slot = try trace.makeWriter(context); slot.close()
                 guard rename(src.path, slot.url.path) == 0 else { throw LocalConversionFailure.record("could not move \(f.path)") }
                 produced[f.path] = try context.store.blobs.verify(file: slot.url, expectedBytes: f.bytes, expectedSHA256: f.sha256)
                 entries.append(FileEntry(path: f.path, bytes: f.bytes, sha256: f.sha256))
@@ -202,7 +208,7 @@ enum LocalConversionPipeline {
 
         // LICENSE = the pinned upstream licence text (kept from the download); NOTICE = written here.
         guard let licenseFile = originals[source.licensePath] else { throw LocalConversionFailure.record("the licence text was not downloaded") }
-        let noticeWriter = try context.makeWriter()
+        let noticeWriter = try trace.makeWriter(context)
         try noticeWriter.append(Data(spec.notice(variant).utf8))
         let noticeFile = try noticeWriter.finish()
         produced["LICENSE"] = licenseFile

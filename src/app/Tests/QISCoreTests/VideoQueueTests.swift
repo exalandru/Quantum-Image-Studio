@@ -332,21 +332,24 @@ final class VideoQueueTests: XCTestCase {
         XCTAssertFalse(rig.posterFiles.contains { $0.hasSuffix(".part") })
     }
 
-    func testClipJobsLeftRunningWhenTheAppQuitAreMarkedInterruptedAtLaunchAndTheQueueGoesOn() async throws {
+    func testClipJobsLeftRunningWhenTheAppQuitWaitAgainAtLaunchAndRunWhenTheQueueIsResumed() async throws {
         let rig = try await makeRig(started: false)
         let left = try rig.store.appendGeneration(
             projectID: rig.project.id, prompt: "x", modelID: "ltx-2.5-distilled", kind: "txt2vid", n: 1, width: 448, height: 256, steps: 11,
             params: GenerationParams(frames: 121, fps: 24, audio: true), seeds: [1], medium: .video, createdAt: 1
         )
         try rig.store.transitionGeneration(id: left.id, to: .running)
-        let interrupted = try rig.queue.start()
-        XCTAssertEqual(interrupted, 1)
+        let restored = try rig.queue.start()
+        XCTAssertEqual(restored.waiting, 1)
+        XCTAssertTrue(rig.queue.isPaused)
         let after = try XCTUnwrap(rig.store.getGeneration(id: left.id))
-        XCTAssertEqual(after.status, .failed)
-        XCTAssertEqual(after.error, Store.interruptedErrorMessage)
+        XCTAssertEqual(after.status, .queued)
+        XCTAssertNil(after.error)
         XCTAssertEqual(after.medium, .video)
         try rig.queue.enqueue(try videoGeneration(rig, id: "fresh", createdAt: 2))
+        try rig.queue.resume()
         await rig.queue.waitUntilIdle()
+        XCTAssertEqual(try rig.store.getGeneration(id: left.id)?.status, .completed)
         XCTAssertEqual(try rig.store.getGeneration(id: "fresh")?.status, .completed)
     }
 
