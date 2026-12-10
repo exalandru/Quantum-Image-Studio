@@ -150,7 +150,11 @@ enum LTXQuantMeasure {
     /// Whole converted DiT vs the bf16 DiT at the goldens' first call (e2e_small stage 1, step 0, sigma 1.0, fox contexts):
     /// velocity relL2 of the q8 / q6 converted directories against the bf16 official weights (both bf16 compute, as shipped)
     /// and against the fp32-compute anchor.
-    static func velocityCompare(root: URL, q8: URL, q6: URL, q4: URL? = nil, out: String) throws {
+    /// Each converted variant is optional (variants are converted and published one at a time; the published reference
+    /// numbers of the others live in LTX25-FOOTPRINTS.md): at least one is needed.
+    static func velocityCompare(root: URL, q8: URL?, q6: URL?, q4: URL? = nil, out: String) throws {
+        let variants = [("q8", q8), ("q6", q6), ("q4", q4)].compactMap { l, u in u.map { (l, $0) } }
+        guard !variants.isEmpty else { throw NSError(domain: "qis-bench", code: 2, userInfo: [NSLocalizedDescriptionKey: "velocity-compare needs --q8, --q6 or --q4"]) }
         let paths = LTXModelPaths(root: root, tokenizerDir: root)
         let g = { (k: String) throws -> MLXArray in try LTXGoldens.load("e2e_small/\(k)") }
         let sigma = try g("s1_t0_sigma").asArray(Float.self)[0]
@@ -172,7 +176,7 @@ enum LTXQuantMeasure {
         let bf = try LTXWeights.load(url: paths.transformer, prefix: "model.diffusion_model.", keep: keep)
         let anchor = run(bf, .float32), ref = run(bf, .bfloat16)
         rows.append(("bf16 (official) vs fp32 anchor", Double(relL2(ref.0, anchor.0)), Double(relL2(ref.1, anchor.1)), 0, 0))
-        for (label, dir) in [("q8", q8), ("q6", q6)] + (q4.map { [("q4", $0)] } ?? []) {
+        for (label, dir) in variants {
             let src = try ltx25SourceFromConvertedDirectory(dir)
             let st = try src.transformerStore(keep: keep)
             let r = run(st, .bfloat16)

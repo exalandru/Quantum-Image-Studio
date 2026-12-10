@@ -58,8 +58,8 @@ func runLTX25(_ args: [String]) async throws {
         let o = opt("--out", "/tmp/quant-\(which)")!
         switch which {
         case "velocity-compare":
-            try LTXQuantMeasure.velocityCompare(root: root, q8: URL(fileURLWithPath: opt("--q8", "$QUANTUM_DEV_DATA/QFM/models/ltx25-q8")!),
-                                                q6: URL(fileURLWithPath: opt("--q6", "$QUANTUM_DEV_DATA/QFM/models/ltx25-q6")!),
+            try LTXQuantMeasure.velocityCompare(root: root, q8: opt("--q8").map { URL(fileURLWithPath: $0) },
+                                                q6: opt("--q6").map { URL(fileURLWithPath: $0) },
                                                 q4: opt("--q4").map { URL(fileURLWithPath: $0) }, out: o)
         case "dit": try LTXQuantMeasure.dit(root: root, out: o)
         case "dit-model": try LTXQuantMeasure.ditModel(root: root, out: o, only: opt("--only"))
