@@ -223,8 +223,10 @@ final class LocalConversionTests: XCTestCase {
         XCTAssertEqual(manifest.engine, Engine(family: "anima", formatVersion: 2, predicateVersion: 1))
         XCTAssertEqual(manifest.quantization?.bits, 8)
         XCTAssertEqual(manifest.quantization?.groupSize, 64)
-        XCTAssertEqual(manifest.provenance.sourceRepo, TestStoreEnv.animaSource.repo)
-        XCTAssertEqual(manifest.provenance.sourceRevision, TestStoreEnv.animaSource.revision)
+        XCTAssertEqual(manifest.provenance.sources, TestStoreEnv.animaSource.provenanceSources)
+        XCTAssertEqual(manifest.provenance.sources.first?.repo, TestStoreEnv.animaSource.repo)
+        XCTAssertEqual(manifest.provenance.sources.first?.revision, TestStoreEnv.animaSource.revision)
+        XCTAssertEqual(manifest.provenance.sources.count, 1 + TestStoreEnv.animaSource.companions.count, "main repo + companions")
         XCTAssertEqual(Set(manifest.components.keys), ["text_encoder", "text_conditioner", "transformer_aesthetic", "transformer_turbo", "vae", "tokenizer", "t5_tokenizer"])
         XCTAssertTrue(manifest.components.values.allSatisfy { $0.from == nil }, "Anima has no `from` component (H3-Image's encoder would)")
         XCTAssertEqual(manifest.quantization?.componentPrecision, [

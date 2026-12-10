@@ -219,7 +219,7 @@ enum LocalConversionPipeline {
             engine: Engine(family: record.family, formatVersion: record.formatVersion, predicateVersion: record.predicateVersion),
             quantization: Quantization(recipe: "qis-\(record.family)-r\(record.predicateVersion)", bits: record.bits, groupSize: record.groupSize,
                                        componentPrecision: precisions, keepBF16: []),
-            provenance: Provenance(sourceRepo: source.repo, sourceRevision: source.revision, converter: nil,
+            provenance: Provenance(sources: source.provenanceSources, converter: nil,
                                    createdAt: ISO8601DateFormatter().string(from: Date())),
             license: License(id: license.id, name: license.name ?? license.id, file: "LICENSE", notice: "NOTICE",
                              acceptance: license.acceptance, restrictions: license.restrictions, label: license.label, contentFilter: .none),

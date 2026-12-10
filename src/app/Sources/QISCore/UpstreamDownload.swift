@@ -27,7 +27,7 @@ public struct UpstreamFile: Sendable, Hashable {
 
 /// The upstream files of one converted model.
 public struct UpstreamSource: Sendable, Hashable {
-    /// The repo the manifest's provenance names (`sourceRepo` / `sourceRevision`).
+    /// The main upstream repo (first entry of the manifest's `provenance.sources`).
     public let repo: String
     public let revision: String
     /// The model page, shown with the licence step.
@@ -47,6 +47,12 @@ public struct UpstreamSource: Sendable, Hashable {
 
     public static func == (a: UpstreamSource, b: UpstreamSource) -> Bool { a.repo == b.repo && a.revision == b.revision && a.files == b.files }
     public func hash(into h: inout Hasher) { h.combine(repo); h.combine(revision); h.combine(files) }
+
+    /// The manifest's `provenance.sources`: the main repo, then every companion repo, each at its pinned revision.
+    public var provenanceSources: [ProvenanceSource] {
+        [ProvenanceSource(repo: repo, revision: revision, role: "model")]
+            + companions.map { ProvenanceSource(repo: $0.repo, revision: $0.revision, role: "companion") }
+    }
 
     /// What `install` downloads.
     public var downloadBytes: Int64 { files.reduce(0) { $0 + $1.bytes } }

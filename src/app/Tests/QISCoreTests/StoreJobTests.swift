@@ -362,7 +362,7 @@ final class StoreJobTests: XCTestCase {
             modelId: modelId, displayName: modelId, variant: .q8, release: 1, origin: .localConversion,
             engine: Engine(family: family, formatVersion: 1, predicateVersion: 1),
             quantization: Quantization(recipe: "affine-g64", bits: 8, groupSize: 64, componentPrecision: [:]),
-            provenance: Provenance(sourceRepo: "upstream/\(modelId)", sourceRevision: "pinned", converter: Converter(repo: "qis", commit: "test"),
+            provenance: Provenance(sources: [ProvenanceSource(repo: "upstream/\(modelId)", revision: String(repeating: "a", count: 40))], converter: Converter(repo: "qis", commit: "test"),
                                    createdAt: "2026-12-09T00:00:00Z"),
             license: License(id: "lic-\(modelId)", name: "test", acceptance: .none, contentFilter: .none),
             requires: Requires(storeClient: 1), components: components, files: [:], totalBytes: total)
