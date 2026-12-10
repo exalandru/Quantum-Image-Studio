@@ -254,6 +254,7 @@ struct ClipTileView: View {
     let width: Double
     let height: Double
     @State private var hover = false
+    @State private var upscaleProbe = FrameProbe()
 
     private var showHover: Bool { hover || app.forceHoverClipID == item.id }
 
@@ -318,6 +319,12 @@ struct ClipTileView: View {
                         app.useClipFrameAsReference(item, at: at)
                     }
                     .accessibilityIdentifier("clip.tileAction.frameAsReference")
+                    OverlayIconButton(symbol: "arrow.up.left.and.arrow.down.right", help: "Upscale in Quantum Upscaler") {
+                        app.upscaleInQuantumUpscaler(
+                            clip: item, controlID: "clip.tileAction.upscale", anchor: upscaleProbe.windowFrame)
+                    }
+                    .probeFrame(upscaleProbe, registryID: "clip.tileAction.upscale")
+                    .accessibilityIdentifier("clip.tileAction.upscale")
                     OverlayIconButton(symbol: "arrow.uturn.backward", help: "Reuse settings") {
                         app.reuseSettings(from: item.generation)
                     }
@@ -567,6 +574,7 @@ struct ClipInfoPanel: View {
     @Bindable var app: AppModel
     let item: ProjectGroupClip
     @State private var promptExpanded = false
+    @State private var upscaleProbe = FrameProbe()
 
     private var generation: Generation { item.generation }
     private var fps: Int { item.storedClip.fps ?? generation.params.fps ?? 24 }
@@ -637,6 +645,14 @@ struct ClipInfoPanel: View {
                         action("lt.clip.action.frameAsReference", "photo.badge.plus", "Frame as reference") {
                             app.useClipFrameAsReference(item, at: app.player.clipID == item.id ? app.player.currentTime : nil)
                         }
+                        action(
+                            "lt.clip.action.upscale", "arrow.up.left.and.arrow.down.right", "Upscale in Quantum Upscaler",
+                            kind: app.upscalerOffer?.controlID == "lt.clip.action.upscale" ? .on : .normal
+                        ) {
+                            app.upscaleInQuantumUpscaler(
+                                clip: item, controlID: "lt.clip.action.upscale", anchor: upscaleProbe.windowFrame)
+                        }
+                        .probeFrame(upscaleProbe, registryID: "lt.clip.action.upscale")
                         action("lt.clip.action.finder", "folder", "Show in Finder") { app.showInFinder(clip: item) }
                         action("lt.clip.action.delete", "trash", "Delete", kind: .danger) { app.confirmDeleteClip(item) }
                     }

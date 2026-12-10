@@ -169,11 +169,6 @@ final class TestStoreEnv {
         try image("fibo-2-dev", "Fibo 2.0 Dev")
         try image("fibo-2-edit-turbo", "Fibo 2.0 Edit Turbo")
         try image("moss-image-sft", "MOSS-Image SFT", release: 2)
-        for (id, name) in [("realesrgan-x4plus", "Real-ESRGAN x4plus"), ("realesrgan-x4plus-anime-6b", "Real-ESRGAN x4plus anime 6B")] {
-            try cat.add(modelId: id, displayName: name, license: license("bsd-3"), release: 2, variants: [.init(variant: .native, files: [
-                .init(remote: "\(id)/model/model.safetensors", logical: "model/model.safetensors", component: "model", data: data("\(id):model")),
-            ])])
-        }
         try cat.add(modelId: "gemma-4-e4b-it", displayName: "Gemma 4 E4B", license: license("apache-2.0"), release: 2, variants: [.init(variant: .q8, files: [
             .init(remote: "gemma/model/config.json", logical: "model/config.json", component: "model", data: data("gemma-4-e4b-it:model/config.json")),
             .init(remote: "gemma/model/model.safetensors", logical: "model/model.safetensors", component: "model", data: data("gemma-4-e4b-it:model/model.safetensors")),

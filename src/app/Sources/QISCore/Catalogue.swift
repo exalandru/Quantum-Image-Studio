@@ -708,11 +708,11 @@ public enum Catalogue {
         if let video = VideoCatalogue.model(id: modelID) {
             return video
         }
-        if let upscaler = Upscalers.entry(forAnyID: modelID) {
+        if let label = LegacyUpscale.displayName(forModelID: modelID), let qdsKey = LegacyUpscale.qdsKey(forModelID: modelID) {
             return ModelEntry(
-                id: upscaler.qdsKey,
-                label: upscaler.displayName,
-                subtitle: upscaler.detailSubtitle,
+                id: qdsKey,
+                label: label,
+                subtitle: "Upscaled in an earlier version",
                 family: .realesrgan,
                 status: .available,
                 capabilities: ModelCapabilities(
@@ -726,7 +726,7 @@ public enum Catalogue {
                         defaultHeight: 1024
                     )
                 ),
-                qdsModelIDs: [upscaler.qdsKey, upscaler.id]
+                qdsModelIDs: [qdsKey, LegacyUpscale.canonicalModel(modelID)]
             )
         }
         return ModelEntry(

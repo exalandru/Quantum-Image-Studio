@@ -430,9 +430,8 @@ public enum Importer {
 
         for idx in generations.indices where generations[idx].kind == "upscale" {
             let gen = generations[idx]
-            let upscaler = Upscalers.entry(forAnyID: gen.modelID) ?? Upscalers.photo
             var params = gen.params
-            params.upscaleModel = upscaler.id
+            params.upscaleModel = LegacyUpscale.canonicalModel(gen.modelID)
 
             let candidates = nonUpscaleByGroup[gen.groupID] ?? []
             let seed = gen.seeds.first
@@ -457,7 +456,7 @@ public enum Importer {
                 params.sourceGenerationID = srcGen.id
                 if srcGen.width > 0 {
                     let ratio = Int((Double(gen.width) / Double(srcGen.width)).rounded())
-                    params.upscaleScale = Upscalers.supportedScales.contains(ratio) ? ratio : 4
+                    params.upscaleScale = LegacyUpscale.scales.contains(ratio) ? ratio : 4
                 } else {
                     params.upscaleScale = 4
                 }

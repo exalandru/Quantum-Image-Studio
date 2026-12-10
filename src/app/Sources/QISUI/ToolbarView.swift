@@ -244,7 +244,7 @@ private struct QueueJobRow: View {
     var body: some View {
         ZStack(alignment: .trailing) {
             HStack(spacing: Theme.s2) {
-                // Thumbnail placeholder, source image (for upscale), or latest completed image in this batch
+                // Thumbnail placeholder, source image (for an old upscale row), or latest completed image in this batch
                 Group {
                     if job.medium == .video {
                         // The clip's first frame (a text-to-video job has none yet: its latest poster, else the icon below).
@@ -302,7 +302,7 @@ private struct QueueJobRow: View {
                         .padding(.trailing, hover ? 64 : 0)
 
                     HStack(spacing: Theme.s1) {
-                        ModelDot(color: job.kind == "upscale" ? Theme.modelEsr : Theme.modelColor(for: modelEntry.family))
+                        ModelDot(color: Theme.modelColor(for: modelEntry.family))
                         Text(subtitle)
                             .font(Theme.fontXS())
                             .foregroundStyle(Theme.muted)
@@ -338,23 +338,7 @@ private struct QueueJobRow: View {
 
     private var subtitle: String {
         if job.kind == "upscale" {
-            let scale = job.params.upscaleScale ?? 4
-            let upEntry = Upscalers.entry(forAnyID: job.params.upscaleModel ?? job.modelID) ?? Upscalers.photo
-            if isRunning, let prog = app.progress, prog.generationID == job.id {
-                var parts = ["Real-ESRGAN ×\(scale) (\(upEntry.label))"]
-                if prog.tiles > 0 {
-                    parts.append("tile \(prog.tile) / \(prog.tiles)")
-                } else {
-                    parts.append("starting")
-                }
-                if let eta = prog.etaSeconds {
-                    parts.append("\(AppModel.formatDuration(eta)) left")
-                }
-                return parts.joined(separator: " · ")
-            }
-            let srcW = max(1, job.width / max(1, scale))
-            let srcH = max(1, job.height / max(1, scale))
-            return "Real-ESRGAN ×\(scale) · \(srcW)×\(srcH) → \(job.width)×\(job.height)"
+            return LegacyUpscale.rowDetail(scale: job.params.upscaleScale ?? 4, width: job.width, height: job.height)
         }
         if job.medium == .video {
             if isRunning, let prog = app.progress, prog.generationID == job.id, prog.isVideo {

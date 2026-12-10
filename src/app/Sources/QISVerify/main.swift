@@ -19,6 +19,9 @@ import SwiftUI
 ///   3. `QP_STORE_ROOT=<temp store> qis-verify --models-shots <out-dir>`
 ///      The Models sheet (`models.png`) and the sheet opened from the composer by a missing model (`models-needed.png`),
 ///      through the same `AppModel` calls the toolbar and the Generate button make. Loads no model.
+///   6. `QP_STORE_ROOT=<temp store> qis-verify --upscale-shots <out-dir>`
+///      The "Upscale in Quantum Upscaler" control: Light Table panels, tile hovers and the "not installed" popovers (`upscale-*.png`),
+///      on a fresh data root with the video fixtures; a fake launcher stands for what is installed. Generates nothing.
 @main
 @MainActor
 enum QISVerifyCLI {
@@ -48,6 +51,12 @@ enum QISVerifyCLI {
                 exit(2)
             }
             mode = .videoShots(outDir: URL(fileURLWithPath: args[2], isDirectory: true))
+        } else if args[1] == "--upscale-shots" {
+            guard args.count >= 3 else {
+                fputs("Usage: QP_STORE_ROOT=<temp store> qis-verify --upscale-shots <out-dir>\n", stderr)
+                exit(2)
+            }
+            mode = .upscaleShots(outDir: URL(fileURLWithPath: args[2], isDirectory: true))
         } else if args[1] == "--models-shots" {
             guard args.count >= 3 else {
                 fputs("Usage: QP_STORE_ROOT=<temp store> qis-verify --models-shots <out-dir>\n", stderr)
@@ -65,6 +74,17 @@ enum QISVerifyCLI {
         app.delegate = delegate
         app.run()
     }
+}
+
+/// What the upscale captures install: a fake desktop that records what the control asked it to open.
+@MainActor
+final class FakeSuiteLauncher: SuiteAppLauncher {
+    var installed: Set<String> = []
+    var opened: [URL] = []
+    func isInstalled(bundleId: String) -> Bool { installed.contains(bundleId) }
+    func open(file: URL, inAppWithBundleId bundleId: String) { opened.append(file) }
+    func openApp(bundleId: String) {}
+    func openWebPage(_ url: URL) {}
 }
 
 /// The repository root: `QIS_REPO_ROOT`, else derived from this source file's location
@@ -86,6 +106,7 @@ enum VerifyMode {
     case modelsShots(outDir: URL)
     case stylesShots(outDir: URL)
     case videoShots(outDir: URL)
+    case upscaleShots(outDir: URL)
 }
 
 @MainActor
@@ -105,6 +126,7 @@ final class VerifyDelegate: NSObject, NSApplicationDelegate {
         if case .modelsShots = mode { freshRoot = true }
         if case .stylesShots = mode { freshRoot = true }
         if case .videoShots = mode { freshRoot = true }
+        if case .upscaleShots = mode { freshRoot = true }
         if freshRoot {
             // A fresh app data root: no library, no generations.
             let tmp = FileManager.default.temporaryDirectory
@@ -147,6 +169,8 @@ final class VerifyDelegate: NSObject, NSApplicationDelegate {
                 await runStylesShotsCapture(app: model, win: win, outputDir: outDir)
             case .videoShots(let outDir):
                 await runVideoShotsCapture(app: model, win: win, outputDir: outDir)
+            case .upscaleShots(let outDir):
+                await runUpscaleShotsCapture(app: model, win: win, outputDir: outDir)
             }
         }
     }
@@ -383,6 +407,122 @@ final class VerifyDelegate: NSObject, NSApplicationDelegate {
         app.showQueuePopover = false
 
         fputs("[qis-verify] captured video shots (project \(lib.synthwave.id))\n", stderr)
+        app.clearStyles()
+        app.shutdownOnQuit()
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        NSApp.terminate(nil)
+    }
+
+    /// "Upscale in Quantum Upscaler": the Light Table panels of an image and a clip, a hovered image tile and clip tile, and the two
+    /// "not installed" popovers (`#lt,noqu,portal`, `#lt,noqu`), on a fresh data root with the video fixtures. What is installed
+    /// comes from a fake launcher (nothing is uninstalled, opened or downloaded), which also records what the control opened.
+    private func runUpscaleShotsCapture(app: AppModel, win: NSWindow, outputDir: URL) async {
+        try? FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
+        setWindowSize(win, width: 1440, height: 900)
+        try? await Task.sleep(nanoseconds: 450_000_000)
+        await app.modelSource.start()
+        try? app.queue.pause()
+        let lib: VideoFixtures.Library
+        do {
+            lib = try await VideoFixtures.build(app: app)
+        } catch {
+            fputs("[qis-verify] fixtures failed: \(error)\n", stderr)
+            NSApp.terminate(nil)
+            return
+        }
+        let launcher = FakeSuiteLauncher()
+        app.suiteLauncher = launcher
+        app.reloadFromStore()
+        app.selectProject(lib.synthwave.id)
+        app.previewBaseModelReady = true
+        app.previewStylesState = .installed
+        app.selectModel("krea-2-turbo")
+        app.prompt = "Night drive poster, a convertible on a neon highway, palm silhouettes, chrome sun"
+        app.queuePaused = false
+
+        func shot(_ name: String, wait: UInt64 = 1_000_000_000) async {
+            try? await Task.sleep(nanoseconds: wait)
+            app.toast = nil
+            capture(win: win, to: outputDir.appendingPathComponent("\(name).png"))
+            fputs("[qis-verify] captured \(name).png\n", stderr)
+        }
+        func frameLine(_ id: String) {
+            if let f = ControlFrameRegistry.shared.controlFrame(id) ?? ControlFrameRegistry.shared.frames[id] {
+                fputs(String(format: "[qis-verify] FRAME %@: x=%.1f y=%.1f w=%.1f h=%.1f\n", id, f.minX, f.minY, f.width, f.height), stderr)
+            }
+        }
+        let groups = app.projectGroups
+        let moto = groups.first { $0.images.count == 2 && $0.root.prompt.contains("lone woman") }?.images.first
+        let foxItem = groups.flatMap(\.clips).first { $0.id == lib.foxClipFilename }
+        guard let moto, let foxItem else {
+            fputs("[qis-verify] fixture image or clip missing\n", stderr)
+            NSApp.terminate(nil)
+            return
+        }
+
+        // Tile hovers: the image tile (Prompts feed) and the clip tile.
+        app.setWorkspaceTab(.prompts)
+        if let g = groups.first(where: { $0.images.contains { $0.id == moto.id } }) { app.forceScrollGroupID = g.id }
+        app.forceHoverTileFilename = moto.storedImage.filename
+        await shot("upscale-tile-image-hover", wait: 1_500_000_000)
+        frameLine("feed.tileAction.upscale")
+        app.forceHoverTileFilename = nil
+        if let g = groups.first(where: { $0.clips.contains { $0.id == foxItem.id } }) { app.forceScrollGroupID = g.id }
+        app.forceHoverClipID = foxItem.id
+        await shot("upscale-tile-clip-hover", wait: 1_500_000_000)
+        frameLine("clip.tileAction.upscale")
+        app.forceHoverClipID = nil
+        app.forceScrollGroupID = nil
+
+        // The popover from a tile (QU and Portal both missing: the Download variant).
+        launcher.installed = []
+        app.forceHoverTileFilename = nil
+        if let g = groups.first(where: { $0.images.contains { $0.id == moto.id } }) { app.forceScrollGroupID = g.id }
+        try? await Task.sleep(nanoseconds: 1_500_000_000)
+        app.forceHoverTileFilename = moto.storedImage.filename
+        try? await Task.sleep(nanoseconds: 800_000_000)
+        app.upscaleInQuantumUpscaler(image: moto, controlID: "feed.tileAction.upscale", anchor: ControlFrameRegistry.shared.controlFrame("feed.tileAction.upscale"))
+        await shot("upscale-tile-popover-download")
+        app.closeUpscalerOffer()
+        app.forceHoverTileFilename = nil
+        app.forceScrollGroupID = nil
+
+        // Light Table, image panel.
+        app.openLightTable(filename: moto.storedImage.filename)
+        await shot("upscale-lt-image", wait: 1_200_000_000)
+        frameLine("lt.action.upscale")
+        launcher.installed = [UpscalerApps.portalBundleId]
+        app.upscaleInQuantumUpscaler(image: moto, controlID: "lt.action.upscale", anchor: ControlFrameRegistry.shared.controlFrame("lt.action.upscale"))
+        await shot("upscale-lt-noqu-portal")
+        frameLine("upscaleOffer.popover")
+        frameLine("upscaleOffer.cancel")
+        frameLine("upscaleOffer.primary")
+        app.closeUpscalerOffer()
+        launcher.installed = []
+        app.upscaleInQuantumUpscaler(image: moto, controlID: "lt.action.upscale", anchor: ControlFrameRegistry.shared.controlFrame("lt.action.upscale"))
+        await shot("upscale-lt-noqu")
+        app.closeUpscalerOffer()
+
+        // Light Table, clip panel.
+        app.setComposerMedium(.video)
+        app.prompt = "A close-up of a red fox walking through fresh snow at dawn, soft golden light"
+        app.openLightTable(filename: foxItem.id)
+        try? await Task.sleep(nanoseconds: 1_200_000_000)
+        app.player.seek(to: 2.13)
+        await shot("upscale-lt-clip", wait: 900_000_000)
+        frameLine("lt.clip.action.upscale")
+        launcher.installed = [UpscalerApps.portalBundleId]
+        app.upscaleInQuantumUpscaler(clip: foxItem, controlID: "lt.clip.action.upscale", anchor: ControlFrameRegistry.shared.controlFrame("lt.clip.action.upscale"))
+        await shot("upscale-lt-clip-noqu-portal")
+        app.closeUpscalerOffer()
+
+        // Quantum Upscaler installed: the control opens the files and does nothing else.
+        launcher.installed = [UpscalerApps.upscalerBundleId]
+        app.upscaleInQuantumUpscaler(image: moto, controlID: "lt.action.upscale", anchor: nil)
+        app.upscaleInQuantumUpscaler(clip: foxItem, controlID: "lt.clip.action.upscale", anchor: nil)
+        fputs("[qis-verify] opened in Quantum Upscaler: \(launcher.opened.map { $0.lastPathComponent })\n", stderr)
+        fputs("[qis-verify] popover open after installed click: \(app.upscalerOffer != nil); toast: \(app.toast ?? "nil")\n", stderr)
+
         app.clearStyles()
         app.shutdownOnQuit()
         try? await Task.sleep(nanoseconds: 150_000_000)

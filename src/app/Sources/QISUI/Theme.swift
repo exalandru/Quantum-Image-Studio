@@ -19,6 +19,11 @@ extension Color {
 public final class ControlFrameRegistry {
     public static let shared = ControlFrameRegistry()
     public var frames: [String: CGRect] = [:]
+    /// Controls whose position is read when asked (`controlFrame`), for those that scroll.
+    var probes: [String: FrameProbe] = [:]
+
+    /// Where a probed control is in the window now; nil when it is not on screen.
+    public func controlFrame(_ id: String) -> CGRect? { probes[id]?.windowFrame }
 }
 
 extension View {

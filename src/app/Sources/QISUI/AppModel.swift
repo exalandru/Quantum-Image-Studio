@@ -246,10 +246,10 @@ public final class AppModel {
     public var previewBaseModelReady: Bool = false
     public var showSettingsPopover: Bool = false
     public var showQueuePopover: Bool = false
-    public var upscaleTarget: ProjectGroupImage? = nil
-    public var upscaleAnchor: CGRect? = nil
-    public var upscaleScale: Int = 4
-    public var upscaleModel: UpscalerID = .photo
+    /// The open "Quantum Upscaler is not installed" popover (nil when closed).
+    public var upscalerOffer: UpscalerOffer?
+    /// What the Upscale control asks of the desktop; `qis-verify` and the tests replace it.
+    @ObservationIgnored public var suiteLauncher: SuiteAppLauncher = WorkspaceSuiteLauncher()
     public var toast: String?
     private var toastTask: Task<Void, Never>?
     private var errorLabelTask: Task<Void, Never>?
@@ -526,9 +526,6 @@ public final class AppModel {
     private func handleGenerationUpdate(_ gen: Generation) {
         refreshProjects()
         refreshQueue()
-        if gen.kind == "upscale" {
-            refreshWeightsAndDisk()
-        }
         syncEngineState()
         if gen.projectID == selectedProjectID {
             scrollToBottomToken += 1
@@ -1604,8 +1601,9 @@ public final class AppModel {
         }
     }
 
-    // MARK: - Upscale popover & submission
+    // MARK: - Old upscaled images
 
+    /// The generation an image came from: the source of an image upscaled by an older version, else its own.
     public func sourceGeneration(for item: ProjectGroupImage) -> Generation {
         if item.generation.kind == "upscale" {
             if let srcID = item.generation.params.sourceGenerationID,
@@ -1617,120 +1615,56 @@ public final class AppModel {
         return item.generation
     }
 
+    /// The Upscale tag of an image upscaled by an older version (`×4 · Photo`); nil for any other generation.
     public func upscaleBadgeText(for generation: Generation) -> String? {
         guard generation.kind == "upscale" else { return nil }
         let scale = generation.params.upscaleScale ?? 4
         let modelID = generation.params.upscaleModel ?? generation.modelID
-        return Upscalers.tagLabel(scale: scale, modelID: modelID)
+        return LegacyUpscale.tagLabel(scale: scale, modelID: modelID)
     }
 
-    public func upscaleValidationError(for item: ProjectGroupImage) -> String? {
-        Upscalers.validateInputSize(width: item.width, height: item.height)
+    // MARK: - Upscale in Quantum Upscaler
+
+    /// "Upscale in Quantum Upscaler" on an image: opens its file in Quantum Upscaler, or offers to install it.
+    public func upscaleInQuantumUpscaler(image item: ProjectGroupImage, controlID: String, anchor: CGRect?) {
+        handOffToUpscaler(
+            file: paths.imageURL(item.storedImage.filename), missing: "Image file not found on disk",
+            controlID: controlID, anchor: anchor)
     }
 
-    public func openUpscalePopover(for item: ProjectGroupImage, anchor: CGRect? = nil) {
-        showModelMenu = false
-        showSettingsPopover = false
-        showQueuePopover = false
-        showStylePopover = false
-        refreshWeightsAndDisk()
-        let srcGen = sourceGeneration(for: item)
-        upscaleModel = Upscalers.initialModel(
-            forSourceModelID: srcGen.modelID,
-            rememberedByKind: settings.upscaleModelByKind
-        )
-        if let savedScale = settings.upscaleScale, Upscalers.supportedScales.contains(savedScale) {
-            upscaleScale = savedScale
-        } else {
-            upscaleScale = 4
-        }
-        upscaleTarget = item
-        upscaleAnchor = anchor
+    /// "Upscale in Quantum Upscaler" on a clip: opens its `.mp4` in Quantum Upscaler, or offers to install it.
+    public func upscaleInQuantumUpscaler(clip item: ProjectGroupClip, controlID: String, anchor: CGRect?) {
+        handOffToUpscaler(file: clipURL(item), missing: "Clip file not found on disk", controlID: controlID, anchor: anchor)
     }
 
-    public func closeUpscalePopover() {
-        upscaleTarget = nil
-        upscaleAnchor = nil
-    }
-
-    public func setUpscaleModel(_ model: UpscalerID) {
-        upscaleModel = model
-        if let target = upscaleTarget {
-            let srcGen = sourceGeneration(for: target)
-            let kind = Upscalers.sourceKind(forSourceModelID: srcGen.modelID)
-            settings.upscaleModelByKind[kind] = model.rawValue
-            try? settings.save(to: paths.settingsURL)
+    /// Reads what is installed now (never cached) and acts on `UpscalerHandoff.decide`.
+    private func handOffToUpscaler(file: URL, missing: String, controlID: String, anchor: CGRect?) {
+        let handoff = UpscalerHandoff.decide(
+            upscalerInstalled: suiteLauncher.isInstalled(bundleId: UpscalerApps.upscalerBundleId),
+            portalInstalled: suiteLauncher.isInstalled(bundleId: UpscalerApps.portalBundleId))
+        switch handoff {
+        case .openInUpscaler:
+            guard FileManager.default.fileExists(atPath: file.path) else { showToast(missing); return }
+            suiteLauncher.open(file: file, inAppWithBundleId: UpscalerApps.upscalerBundleId)
+        case .offerPortal, .offerDownload:
+            showModelMenu = false
+            showSettingsPopover = false
+            showQueuePopover = false
+            showStylePopover = false
+            upscalerOffer = UpscalerOffer(handoff: handoff, controlID: controlID, anchor: anchor)
         }
     }
 
-    public func setUpscaleScale(_ scale: Int) {
-        guard Upscalers.supportedScales.contains(scale) else { return }
-        upscaleScale = scale
-        settings.upscaleScale = scale
-        try? settings.save(to: paths.settingsURL)
-    }
+    public func closeUpscalerOffer() { upscalerOffer = nil }
 
-    @discardableResult
-    public func submitUpscale(
-        for item: ProjectGroupImage,
-        scale: Int,
-        model: UpscalerID
-    ) -> Generation? {
-        if let err = Upscalers.validateInputSize(width: item.width, height: item.height) {
-            showToast(err, duration: 4.0)
-            return nil
-        }
-
-        let srcGen = sourceGeneration(for: item)
-        let sourceKind = Upscalers.sourceKind(forSourceModelID: srcGen.modelID)
-        settings.upscaleModelByKind[sourceKind] = model.rawValue
-        settings.upscaleScale = scale
-        try? settings.save(to: paths.settingsURL)
-
-        closeUpscalePopover()
-
-        let entry = Upscalers.entry(for: model)
-        guard isUpscalerInstalled(entry) else {
-            openModels(forUpscaler: entry)
-            return nil
-        }
-        let genID = UUID().uuidString.lowercased()
-        let params = GenerationParams(
-            upscaleScale: scale,
-            upscaleModel: model.rawValue,
-            sourceGenerationID: srcGen.id,
-            sourceImageFilename: item.storedImage.filename
-        )
-        let gen = Generation(
-            id: genID,
-            projectID: item.generation.projectID,
-            groupID: item.root.groupID,
-            prompt: item.root.prompt,
-            modelID: entry.qdsKey,
-            kind: "upscale",
-            n: 1,
-            width: item.width * scale,
-            height: item.height * scale,
-            steps: 0,
-            params: params,
-            seeds: [item.storedImage.seed],
-            contextImage: item.storedImage.filename,
-            createdAt: Date().timeIntervalSince1970
-        )
-
-        do {
-            let queued = try queue.enqueue(gen)
-            refreshProjects()
-            refreshQueue()
-            if activeTab == .lightTable && item.generation.projectID == selectedProjectID {
-                lightTableHeldFrameID = "pending:\(queued.id):1"
-                lightTableZoomed = false
-            }
-            showToast("Upscale ×\(scale) queued")
-            return queued
-        } catch {
-            showToast("Could not enqueue upscale: \(error.localizedDescription)")
-            return nil
+    /// The popover's primary button: opens Quantum Portal or Quantum Upscaler's download page, and closes the popover.
+    public func confirmUpscalerOffer() {
+        guard let offer = upscalerOffer else { return }
+        upscalerOffer = nil
+        switch offer.handoff {
+        case .offerPortal: suiteLauncher.openApp(bundleId: UpscalerApps.portalBundleId)
+        case .offerDownload: suiteLauncher.openWebPage(SuiteApp.qu.website)
+        case .openInUpscaler: break
         }
     }
 
@@ -2122,11 +2056,6 @@ public final class AppModel {
         openModels(focus: focus(for: .rewriter, requestedBy: label))
     }
 
-    /// Opens the Models sheet on an upscaler.
-    public func openModels(forUpscaler entry: UpscalerEntry) {
-        openModels(focus: focus(for: .upscaler(entry), requestedBy: "Upscale"))
-    }
-
     public var rewriterInstalled: Bool {
         (customRewriterEnabled && !(customRewriterFolder ?? "").isEmpty) || modelSource.isInstalled(.rewriter)
     }
@@ -2171,15 +2100,10 @@ public final class AppModel {
     /// Free space on the store's volume, in GB (status bar).
     var freeDiskGB: Int { Int(models.effectiveFreeBytes / 1_000_000_000) }
 
-    func isUpscalerInstalled(_ entry: UpscalerEntry) -> Bool { modelSource.isInstalled(.upscaler(entry)) }
-
     /// Queued or running jobs that read any of the store models (the remove dialog says how many will ask again).
     func queuedJobCount(readingStoreModels ids: [String]) -> Int {
         activeGenerations.filter { gen in
-            if gen.kind == "upscale" {
-                let key = gen.params.upscaleModel ?? gen.modelID
-                return Upscalers.entry(forAnyID: key).map { ids.contains($0.storeModelId) } ?? false
-            }
+            if gen.kind == "upscale" { return false }
             guard let model = Catalogue.model(id: gen.modelID) ?? VideoCatalogue.model(id: gen.modelID),
                   let need = ModelNeed.generation(model, variant: gen.params.variant) else { return false }
             return !Set(need.modelIds).isDisjoint(with: ids)

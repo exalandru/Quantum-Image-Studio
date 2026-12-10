@@ -126,7 +126,7 @@ private struct GalleryImageTile: View {
     let width: Double
     let height: Double
     @State private var hover = false
-    @State private var upscaleFrame: CGRect = .zero
+    @State private var upscaleProbe = FrameProbe()
 
     private var upscaleBadge: String? {
         app.upscaleBadgeText(for: item.generation)
@@ -226,17 +226,12 @@ private struct GalleryImageTile: View {
 
                         OverlayIconButton(
                             symbol: "arrow.up.left.and.arrow.down.right",
-                            help: "Upscale…"
+                            help: "Upscale in Quantum Upscaler"
                         ) {
-                            app.openUpscalePopover(for: item, anchor: upscaleFrame == .zero ? nil : upscaleFrame)
+                            app.upscaleInQuantumUpscaler(
+                                image: item, controlID: "gallery.tileAction.upscale", anchor: upscaleProbe.windowFrame)
                         }
-                        .background(
-                            GeometryReader { g in
-                                Color.clear
-                                    .onAppear { upscaleFrame = g.frame(in: .global) }
-                                    .onChange(of: g.frame(in: .global)) { _, f in upscaleFrame = f }
-                            }
-                        )
+                        .probeFrame(upscaleProbe)
                         .accessibilityIdentifier("gallery.tileAction.upscale")
                         .trackControlFrame("gallery.tileAction.upscale")
 

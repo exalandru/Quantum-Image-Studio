@@ -105,22 +105,6 @@
       "role": "Text, first and last frame · with sound"
     },
     {
-      "modelId": "realesrgan-x4plus",
-      "minRelease": 2,
-      "defaultVariant": "native",
-      "optional": true,
-      "section": "Upscale",
-      "role": "Photo upscaler · ×2 ×4"
-    },
-    {
-      "modelId": "realesrgan-x4plus-anime-6b",
-      "minRelease": 2,
-      "defaultVariant": "native",
-      "optional": true,
-      "section": "Upscale",
-      "role": "Illustration upscaler · ×2 ×4"
-    },
-    {
       "modelId": "gemma-4-e4b-it",
       "minRelease": 2,
       "defaultVariant": "q8",

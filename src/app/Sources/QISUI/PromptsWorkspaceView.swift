@@ -479,7 +479,7 @@ private struct ImageTileView: View {
     let width: Double
     let height: Double
     @State private var hover = false
-    @State private var upscaleFrame: CGRect = .zero
+    @State private var upscaleProbe = FrameProbe()
 
     private var upscaleBadge: String? {
         app.upscaleBadgeText(for: item.generation)
@@ -577,17 +577,13 @@ private struct ImageTileView: View {
 
                         OverlayIconButton(
                             symbol: "arrow.up.left.and.arrow.down.right",
-                            help: "Upscale…"
+                            help: "Upscale in Quantum Upscaler"
                         ) {
-                            app.openUpscalePopover(for: item, anchor: upscaleFrame == .zero ? nil : upscaleFrame)
+                            app.upscaleInQuantumUpscaler(
+                                image: item, controlID: "feed.tileAction.upscale", anchor: upscaleProbe.windowFrame)
                         }
-                        .background(
-                            GeometryReader { g in
-                                Color.clear
-                                    .onAppear { upscaleFrame = g.frame(in: .global) }
-                                    .onChange(of: g.frame(in: .global)) { _, f in upscaleFrame = f }
-                            }
-                        )
+                        .probeFrame(upscaleProbe, registryID: "feed.tileAction.upscale")
+                        .accessibilityIdentifier("feed.tileAction.upscale")
 
                         OverlayIconButton(
                             symbol: "arrow.uturn.backward",
@@ -668,12 +664,6 @@ struct RunningSlotView: View {
 
     private var fraction: Double {
         guard let p = progress else { return 0 }
-        if p.isUpscale {
-            if p.tiles > 0 {
-                return min(1.0, max(0.0, Double(p.tile) / Double(p.tiles)))
-            }
-            return 0
-        }
         guard p.steps > 0 else { return 0 }
         return min(1.0, max(0.0, Double(p.step) / Double(p.steps)))
     }
@@ -683,16 +673,7 @@ struct RunningSlotView: View {
             RoundedRectangle(cornerRadius: Theme.radius)
                 .fill(Theme.sunken)
 
-            if generation.kind == "upscale",
-               let ctx = generation.contextImage,
-               let nsImg = ImageCache.thumbnail(for: ctx, paths: app.paths) {
-                Image(nsImage: nsImg)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: width, height: height)
-                    .opacity(0.45)
-                    .clipped()
-            } else if let data = progress?.previewJPEGData, let nsImg = NSImage(data: data) {
+            if let data = progress?.previewJPEGData, let nsImg = NSImage(data: data) {
                 let stepVal = progress?.step ?? 0
                 let totalVal = progress?.steps ?? 0
                 let blur = PreviewBlur.previewBlurPx(step: stepVal, total: totalVal)
@@ -727,7 +708,7 @@ struct RunningSlotView: View {
                         ZStack(alignment: .leading) {
                             Capsule().fill(Color.white.opacity(0.12))
                             Capsule()
-                                .fill(generation.kind == "upscale" ? Theme.modelEsr : Theme.accent)
+                                .fill(Theme.accent)
                                 .frame(width: g.size.width * fraction)
                         }
                     }
@@ -752,23 +733,7 @@ struct RunningSlotView: View {
     @ViewBuilder
     private var statusLabel: some View {
         let imgSuffix = imageCount > 1 ? " · image \(progress?.imageNumber ?? imageIndex) / \(imageCount)" : ""
-        if generation.kind == "upscale" {
-            if let p = progress {
-                if p.tiles > 0 {
-                    (Text("Upscaling ").fontWeight(.semibold).foregroundColor(Theme.text)
-                        + Text("tile \(p.tile) / \(p.tiles)").foregroundColor(Theme.muted))
-                        .font(Theme.fontXS())
-                } else {
-                    Text("Upscaling…")
-                        .font(Theme.fontXS())
-                        .foregroundStyle(Theme.muted)
-                }
-            } else {
-                Text("Upscaling…")
-                    .font(Theme.fontXS())
-                    .foregroundStyle(Theme.muted)
-            }
-        } else if let p = progress {
+        if let p = progress {
             if p.isEnhancing {
                 if p.loadingComponent == .rewriter {
                     (Text("Loading ").fontWeight(.semibold).foregroundColor(Theme.text)

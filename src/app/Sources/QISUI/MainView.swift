@@ -204,38 +204,9 @@ public struct MainView: View {
                     .zIndex(50)
             }
 
-            if let target = app.upscaleTarget {
-                GeometryReader { geo in
-                    let winFrame = geo.frame(in: .global)
-                    let anchor = app.upscaleAnchor ?? CGRect(
-                        x: winFrame.midX - 180,
-                        y: winFrame.minY + 140,
-                        width: 28,
-                        height: 28
-                    )
-                    let popW: CGFloat = 360
-                    let popH: CGFloat = app.upscaleValidationError(for: target) != nil ? 270 : 210
-                    let relX = anchor.minX - winFrame.minX
-                    let relBottomY = anchor.maxY - winFrame.minY
-                    let relTopY = anchor.minY - winFrame.minY
-                    let clampedX = min(max(12, relX), max(12, geo.size.width - popW - 12))
-                    let belowY = relBottomY + 8
-                    let posY: CGFloat = (belowY + popH <= geo.size.height - 36)
-                        ? belowY
-                        : max(Theme.toolbarH + 8, relTopY - popH - 8)
-
-                    ZStack(alignment: .topLeading) {
-                        Color.black.opacity(0.001)
-                            .ignoresSafeArea()
-                            .onTapGesture {
-                                app.closeUpscalePopover()
-                            }
-
-                        UpscalePopoverView(app: app, item: target)
-                            .offset(x: clampedX, y: posY)
-                    }
-                }
-                .zIndex(40)
+            if let offer = app.upscalerOffer {
+                UpscalerOfferOverlay(app: app, offer: offer)
+                    .zIndex(40)
             }
         }
         .background(Theme.bg)

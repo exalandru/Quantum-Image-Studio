@@ -459,6 +459,8 @@ public enum StoreError: Error, LocalizedError, Equatable {
 public final class Store: @unchecked Sendable {
     public static let titleLimit = 80
     public static let interruptedErrorMessage = "Interrupted when the app quit"
+    /// The failure message of a queued `upscale` row found in an older library: QIS no longer runs that job.
+    public static let upscaleMovedErrorMessage = "Upscaling moved to Quantum Upscaler"
 
     public struct Migration: Sendable {
         public let version: Int32
@@ -1162,7 +1164,8 @@ public final class Store: @unchecked Sendable {
         }
     }
 
-    /// Marks every `queued` or `running` generation as `failed` with `"Interrupted when the app quit"`.
+    /// Marks every `queued` or `running` generation as `failed` with `"Interrupted when the app quit"`; an `upscale` row (a job
+    /// kind QIS no longer runs) gets `"Upscaling moved to Quantum Upscaler"` instead.
     @discardableResult
     public func markInterrupted(now: Double = Date().timeIntervalSince1970) throws -> Int {
         try withLock {
@@ -1170,13 +1173,14 @@ public final class Store: @unchecked Sendable {
                 let stmt = try prepare(
                     """
                     UPDATE generations
-                    SET status = 'failed', error = ?, finished_at = ?
+                    SET status = 'failed', error = CASE WHEN kind = 'upscale' THEN ? ELSE ? END, finished_at = ?
                     WHERE status IN ('queued', 'running');
                     """
                 )
                 defer { sqlite3_finalize(stmt) }
-                bindText(stmt, 1, Self.interruptedErrorMessage)
-                sqlite3_bind_double(stmt, 2, now)
+                bindText(stmt, 1, Self.upscaleMovedErrorMessage)
+                bindText(stmt, 2, Self.interruptedErrorMessage)
+                sqlite3_bind_double(stmt, 3, now)
                 try stepDone(stmt)
                 return Int(sqlite3_changes(db))
             }

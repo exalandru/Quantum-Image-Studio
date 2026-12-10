@@ -139,7 +139,7 @@ enum VideoFixtures {
             project: testClips, prompt: "A fox in the snow", specs: Array(repeating: fox, count: 10), at: now - 2 * 86_400,
             seeds: (0..<10).map { Int64($0) + 40 }, measured: 105)
 
-        // Synthwave: 6 images and 3 clips, one image run in flight, one clip and one upscale waiting.
+        // Synthwave: 6 images and 3 clips, one image run in flight, one image run and one clip waiting.
         let synth = try store.createProject(title: "Synthwave")
         let t0 = now - 86_400
         _ = try addImageGeneration(
@@ -181,9 +181,8 @@ enum VideoFixtures {
             contextImage: motoFile, medium: .video, createdAt: now - 10)
         let cassFile = try store.listGenerationGroups(projectID: synth.id).flatMap(\.generations).first?.images.first?.filename ?? ""
         _ = try store.appendGeneration(
-            projectID: synth.id, prompt: prompt(1), modelID: Upscalers.photo.qdsKey, kind: "upscale", n: 1, width: 8192, height: 8192, steps: 0,
-            params: GenerationParams(upscaleScale: 4, upscaleModel: "photo", sourceImageFilename: cassFile), seeds: [seed(1)],
-            contextImage: cassFile, createdAt: now - 5)
+            projectID: synth.id, prompt: prompt(1), modelID: "krea-2-turbo", n: 1, width: 1920, height: 1072, steps: 8,
+            params: GenerationParams(aspect: "16:9", orientation: "landscape", enhance: false), seeds: [seed(1)], createdAt: now - 5)
 
         return Library(
             synthwave: synth, runningGenerationID: running.id, foxClipFilename: foxClips[0].filename, motoImageFilename: motoFile,

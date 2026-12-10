@@ -17,7 +17,7 @@ public struct EngineModelWeights: Codable, Equatable, Sendable {
     }
 }
 
-/// The `weights` field of `generate`, `upscale` and `rewrite`: `{"models": [...]}`.
+/// The `weights` field of `generate` and `rewrite`: `{"models": [...]}`.
 public struct EngineWeights: Codable, Equatable, Sendable {
     public var models: [EngineModelWeights]
     public init(models: [EngineModelWeights]) { self.models = models }
@@ -73,10 +73,6 @@ public struct ModelNeed: Hashable, Sendable {
         }
     }
 
-    public static func upscaler(_ entry: UpscalerEntry) -> ModelNeed {
-        ModelNeed(modelIds: [entry.storeModelId], title: entry.displayName)
-    }
-
     public static let rewriter = ModelNeed(modelIds: [Rewriter.storeModelId], title: Rewriter.displayName)
 }
 
@@ -99,7 +95,7 @@ public enum ModelSourceError: Error, LocalizedError, Equatable {
 public final class JobLease: @unchecked Sendable {
     public let need: ModelNeed
     private let lease: ModelLease
-    /// The row's variant; a member that offers only `native` (Real-ESRGAN) is held under that one.
+    /// The row's variant; a member that offers only `native` is held under that one.
     private let variant: Variant
 
     init(need: ModelNeed, lease: ModelLease, variant: Variant) {
@@ -127,7 +123,7 @@ public final class JobLease: @unchecked Sendable {
         return EngineWeights(models: models)
     }
 
-    /// A model that offers one variant uses it (Real-ESRGAN: native); any other follows the row.
+    /// A model that offers one variant uses it (native); any other follows the row.
     private func variantFor(_ id: String) -> Variant {
         for held in [variant, .native] where (try? lease.resolved(id, held)) != nil { return held }
         return variant
@@ -139,12 +135,12 @@ public final class JobLease: @unchecked Sendable {
 
 // MARK: - Warm engine leases (I5)
 
-/// The leases of what the warm engine keeps loaded: the diffusion model, the upscaler and the rewriter each have one slot.
+/// The leases of what the warm engine keeps loaded: the diffusion model and the rewriter each have one slot.
 /// A lease stays until the slot gets another model, the engine unloads or exits, or the Models sheet asks to remove the model.
 /// (The engine may drop its rewriter under memory pressure without telling the app; the lease then outlives the weights
 /// until the next unload, which only delays a removal.)
 public final class ResidentLeases: @unchecked Sendable {
-    public enum Slot: Hashable, Sendable { case diffusion, upscaler, rewriter }
+    public enum Slot: Hashable, Sendable { case diffusion, rewriter }
 
     private let lock = NSLock()
     private var held: [Slot: JobLease] = [:]

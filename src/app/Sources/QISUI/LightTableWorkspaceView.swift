@@ -8,7 +8,7 @@ struct LightTableWorkspaceView: View {
     @State private var stageHover = false
     @State private var promptExpanded = false
     @State private var enhancedExpanded = false
-    @State private var upscaleButtonFrame: CGRect = .zero
+    @State private var upscaleProbe = FrameProbe()
 
     var body: some View {
         let frames = app.lightTableFrames
@@ -387,7 +387,7 @@ struct LightTableWorkspaceView: View {
                         kvRow("Model") {
                             HStack(spacing: Theme.s1) {
                                 ModelDot(color: Theme.modelColor(for: model.family))
-                                Text(generation.kind == "upscale" ? "Real-ESRGAN" : model.label)
+                                Text(generation.kind == "upscale" ? LegacyUpscale.engineName : model.label)
                                     .font(Theme.fontSM())
                                     .foregroundStyle(Theme.text)
                                     .lineLimit(1)
@@ -531,20 +531,14 @@ struct LightTableWorkspaceView: View {
                             actionButton(
                                 id: "lt.action.upscale",
                                 symbol: "arrow.up.left.and.arrow.down.right",
-                                title: "Upscale…"
+                                title: "Upscale in Quantum Upscaler",
+                                kind: app.upscalerOffer?.controlID == "lt.action.upscale" ? .on : .normal
                             ) {
-                                app.openUpscalePopover(
-                                    for: item,
-                                    anchor: upscaleButtonFrame == .zero ? nil : upscaleButtonFrame
-                                )
+                                app.upscaleInQuantumUpscaler(
+                                    image: item, controlID: "lt.action.upscale",
+                                    anchor: upscaleProbe.windowFrame)
                             }
-                            .background(
-                                GeometryReader { g in
-                                    Color.clear
-                                        .onAppear { upscaleButtonFrame = g.frame(in: .global) }
-                                        .onChange(of: g.frame(in: .global)) { _, f in upscaleButtonFrame = f }
-                                }
-                            )
+                            .probeFrame(upscaleProbe, registryID: "lt.action.upscale")
 
                             actionButton(
                                 id: "lt.action.finder",

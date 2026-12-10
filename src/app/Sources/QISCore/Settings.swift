@@ -92,10 +92,6 @@ public struct Settings: Codable, Equatable, Sendable {
     public var composerStyles: [AppliedStyle]
     /// Persisted Enhance toggle state in the composer.
     public var composerEnhance: Bool
-    /// Last chosen upscaler model (`"photo"` or `"illustration"`) per source kind (`"anima"` or `"other"`).
-    public var upscaleModelByKind: [String: String]
-    /// Last chosen upscale factor (`2` or `4`).
-    public var upscaleScale: Int?
     /// Persisted project sidebar width (points, expanded state). `nil` = `defaultSidebarWidth`.
     public var sidebarWidth: Double?
     public var unknownFields: [String: JSONValue]
@@ -111,8 +107,6 @@ public struct Settings: Codable, Equatable, Sendable {
         composerFibo2Variant: String? = nil,
         composerStyles: [AppliedStyle] = [],
         composerEnhance: Bool = false,
-        upscaleModelByKind: [String: String] = [:],
-        upscaleScale: Int? = nil,
         sidebarWidth: Double? = nil,
         unknownFields: [String: JSONValue] = [:]
     ) {
@@ -126,14 +120,12 @@ public struct Settings: Codable, Equatable, Sendable {
         self.composerFibo2Variant = composerFibo2Variant
         self.composerStyles = composerStyles
         self.composerEnhance = composerEnhance
-        self.upscaleModelByKind = upscaleModelByKind
-        self.upscaleScale = upscaleScale
         self.sidebarWidth = sidebarWidth
         self.unknownFields = unknownFields
     }
 
-    /// Keys of the removed model-folder settings (the store owns model files now): dropped on load, never written back.
-    private static let retiredKeys: Set<String> = ["modelsDirectory", "sourceCacheDirectory", "h3TextEncoderDirectory"]
+    /// Keys of removed settings (the model folders, now owned by the store; the upscaler's last choices): dropped on load, never written back.
+    private static let retiredKeys: Set<String> = ["modelsDirectory", "sourceCacheDirectory", "h3TextEncoderDirectory", "upscaleModelByKind", "upscaleScale"]
 
     private enum KnownKey: String, CaseIterable {
         case engineIdleSeconds
@@ -146,8 +138,6 @@ public struct Settings: Codable, Equatable, Sendable {
         case composerFibo2Variant
         case composerStyles
         case composerEnhance
-        case upscaleModelByKind
-        case upscaleScale
         case sidebarWidth
     }
 
@@ -198,14 +188,6 @@ public struct Settings: Codable, Equatable, Sendable {
             Bool.self,
             forKey: DynamicCodingKey(stringValue: KnownKey.composerEnhance.rawValue)
         ) ?? false
-        self.upscaleModelByKind = try container.decodeIfPresent(
-            [String: String].self,
-            forKey: DynamicCodingKey(stringValue: KnownKey.upscaleModelByKind.rawValue)
-        ) ?? [:]
-        self.upscaleScale = try container.decodeIfPresent(
-            Int.self,
-            forKey: DynamicCodingKey(stringValue: KnownKey.upscaleScale.rawValue)
-        )
         self.sidebarWidth = try container.decodeIfPresent(
             Double.self,
             forKey: DynamicCodingKey(stringValue: KnownKey.sidebarWidth.rawValue)
@@ -249,12 +231,6 @@ public struct Settings: Codable, Equatable, Sendable {
             try container.encode(composerStyles, forKey: DynamicCodingKey(stringValue: KnownKey.composerStyles.rawValue))
         }
         try container.encode(composerEnhance, forKey: DynamicCodingKey(stringValue: KnownKey.composerEnhance.rawValue))
-        if !upscaleModelByKind.isEmpty {
-            try container.encode(upscaleModelByKind, forKey: DynamicCodingKey(stringValue: KnownKey.upscaleModelByKind.rawValue))
-        }
-        if let upscaleScale {
-            try container.encode(upscaleScale, forKey: DynamicCodingKey(stringValue: KnownKey.upscaleScale.rawValue))
-        }
         if let sidebarWidth {
             try container.encode(sidebarWidth, forKey: DynamicCodingKey(stringValue: KnownKey.sidebarWidth.rawValue))
         }

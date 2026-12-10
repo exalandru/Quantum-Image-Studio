@@ -102,7 +102,7 @@ final class StoreJobTests: XCTestCase {
                 let tag = modelDataTag[id] ?? id
                 if logical != "LICENSE" || modelDataTag[id] == nil {
                     XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: path)),
-                                   TestStoreEnv.data(id.hasPrefix("realesrgan") ? "\(id):model" : "\(tag):\(logical)"),
+                                   TestStoreEnv.data("\(tag):\(logical)"),
                                    "\(id) \(logical): blob bytes differ from the published file", file: file, line: line)
                 }
                 files[logical] = "<blob>"
@@ -145,18 +145,19 @@ final class StoreJobTests: XCTestCase {
         XCTAssertEqual(r.schema, "quantum-requirements/1")
         XCTAssertEqual(r.models.map(\.modelId), [
             "krea-2-turbo", "krea-2-styles", "qwen-image-2.1", "ideogram-4", "minimax-h3-image", "qwen3-vl-32b-text-encoder", "anima", "fibo-2-dev", "fibo-2-edit-turbo", "moss-image-sft",
-            "ltx-2.5-distilled", "realesrgan-x4plus", "realesrgan-x4plus-anime-6b", "gemma-4-e4b-it",
+            "ltx-2.5-distilled", "gemma-4-e4b-it",
         ])
         XCTAssertTrue(r.models.allSatisfy(\.optional), "every QIS model is optional")
-        XCTAssertEqual(r.models.map(\.section), Array(repeating: "Image models", count: 10) + ["Video models", "Upscale", "Upscale", "Enhance"])
+        XCTAssertEqual(r.models.map(\.section), Array(repeating: "Image models", count: 10) + ["Video models", "Enhance"])
         XCTAssertEqual(r.models.filter { $0.section == "Image models" }.compactMap(\.sectionHint), Array(repeating: "install the ones you create with", count: 10))
         XCTAssertEqual(r.models.filter { $0.group == "H3-Image" }.map(\.modelId), ["minimax-h3-image", "qwen3-vl-32b-text-encoder"], "one Models row for H3-Image and its encoder")
         XCTAssertEqual(r.models.filter { $0.group == "Fibo 2" }.map(\.modelId), ["fibo-2-dev", "fibo-2-edit-turbo"], "one Models row for both Fibo models")
         let byId = Dictionary(uniqueKeysWithValues: r.models.map { ($0.modelId, $0) })
         for id in ["krea-2-turbo", "qwen-image-2.1", "ideogram-4", "anima", "fibo-2-dev", "fibo-2-edit-turbo"] { XCTAssertEqual(byId[id]?.minRelease, 1, id) }
-        for id in ["moss-image-sft", "gemma-4-e4b-it", "realesrgan-x4plus", "realesrgan-x4plus-anime-6b"] { XCTAssertEqual(byId[id]?.minRelease, 2, id) }
+        for id in ["moss-image-sft", "gemma-4-e4b-it"] { XCTAssertEqual(byId[id]?.minRelease, 2, id) }
         XCTAssertEqual(byId["gemma-4-e4b-it"]?.defaultVariant, .q8, "D14: Gemma defaults to q8")
-        XCTAssertEqual(byId["realesrgan-x4plus"]?.defaultVariant, .native)
+        XCTAssertNil(byId["realesrgan-x4plus"], "Image Studio no longer upscales: its Real-ESRGAN rows are gone")
+        XCTAssertNil(byId["realesrgan-x4plus-anime-6b"])
         XCTAssertNil(byId["flux-3-image-klein"], "FLUX is not in the live catalogue: adding its row is the only change when it is published")
         XCTAssertEqual(byId["minimax-h3-image"]?.minRelease, 1, "H3-Image converts on this Mac (A1d)")
         XCTAssertEqual(byId["qwen3-vl-32b-text-encoder"]?.minRelease, 2, "the published encoder it takes its text_encoder from (release 2)")
@@ -169,13 +170,13 @@ final class StoreJobTests: XCTestCase {
         let env = try await TestStoreEnv.make(); defer { env.cleanUp() }
         let models = env.source.models
         XCTAssertEqual(models.requirementKey, "com.exalandru.qis")
-        XCTAssertEqual(models.sections.map(\.title), ["Image models", "Video models", "Upscale", "Enhance"])
+        XCTAssertEqual(models.sections.map(\.title), ["Image models", "Video models", "Enhance"])
         XCTAssertEqual(models.sections[0].hint, "install the ones you create with")
-        XCTAssertEqual(models.rows.map(\.id), ["krea-2-turbo", "krea-2-styles", "qwen-image-2.1", "ideogram-4", "H3-Image", "anima", "Fibo 2", "moss-image-sft", "ltx-2.5-distilled", "realesrgan-x4plus", "realesrgan-x4plus-anime-6b", "gemma-4-e4b-it"])
+        XCTAssertEqual(models.rows.map(\.id), ["krea-2-turbo", "krea-2-styles", "qwen-image-2.1", "ideogram-4", "H3-Image", "anima", "Fibo 2", "moss-image-sft", "ltx-2.5-distilled", "gemma-4-e4b-it"])
         let fibo = try XCTUnwrap(models.row("Fibo 2"))
         XCTAssertEqual(fibo.modelIds, ["fibo-2-dev", "fibo-2-edit-turbo"])
         XCTAssertFalse(fibo.isRequired); XCTAssertEqual(fibo.variants, [.q8])
-        XCTAssertEqual(models.row("realesrgan-x4plus")?.isFixed, true)
+        XCTAssertNil(models.row("realesrgan-x4plus"))
         // 96 GB in the fixture: the footprint table recommends q8 for Krea
         XCTAssertEqual(models.row("krea-2-turbo")?.recommended, .q8, "96 GB: the footprint table recommends q8")
         XCTAssertEqual(models.selection["krea-2-turbo"], .q8)
@@ -203,8 +204,6 @@ final class StoreJobTests: XCTestCase {
         XCTAssertEqual(ids("fibo-2"), ["fibo-2-dev"], "the entry's default variant is dev")
         XCTAssertEqual(ids("h3-image"), ["minimax-h3-image", "qwen3-vl-32b-text-encoder"], "the converted model first, then the published encoder")
         XCTAssertEqual(ids("anima", "turbo"), ["anima"], "one model; the request's variant picks the DiT")
-        XCTAssertEqual(ModelNeed.upscaler(Upscalers.photo).modelIds, ["realesrgan-x4plus"])
-        XCTAssertEqual(ModelNeed.upscaler(Upscalers.illustration).modelIds, ["realesrgan-x4plus-anime-6b"])
         XCTAssertEqual(ModelNeed.rewriter.modelIds, ["gemma-4-e4b-it"])
     }
 
@@ -276,29 +275,20 @@ final class StoreJobTests: XCTestCase {
         await rig.queue.shutdown()
     }
 
-    func testGoldenJobUpscalePhotoAndIllustration() async throws {
+    func testAnUpscaleJobIsNeverSentToTheEngine() async throws {
         let env = try await TestStoreEnv.make(); defer { env.cleanUp() }
-        try await env.install("realesrgan-x4plus")
-        try await env.install("realesrgan-x4plus-anime-6b")
         let rig = try makeRig(env)
         try writePNG(to: rig.paths.imageURL("src.png"), width: 64, height: 64)
-        for entry in [Upscalers.photo, Upscalers.illustration] {
-            let gen = try rig.store.appendGeneration(
-                projectID: rig.projectID, prompt: "x", modelID: entry.qdsKey, kind: "upscale", n: 1, width: 128, height: 128, steps: 0,
-                params: GenerationParams(upscaleScale: 2, upscaleModel: entry.id, sourceImageFilename: "src.png"),
-                seeds: [1], contextImage: "src.png", createdAt: Date().timeIntervalSince1970)
-            try rig.queue.enqueue(gen)
-            await rig.queue.waitUntilIdle()
-            XCTAssertEqual(try rig.store.getGeneration(id: gen.id)?.status, .completed)
-        }
-        let reqs = try rig.requests()
-        XCTAssertEqual(reqs.map { $0["cmd"] as? String }, ["upscale", "upscale"])
-        var photo = try jobShape(reqs[0], env: env)
-        photo["model"] = reqs[0]["model"]; photo["scale"] = reqs[0]["scale"]
-        try assertGolden(photo, "upscale-photo")
-        XCTAssertEqual(reqs[1]["model"] as? String, "illustration")
-        let illus = try normalisedWeights(reqs[1], env: env)
-        XCTAssertEqual((illus["models"] as? [[String: Any]])?.first?["modelId"] as? String, "realesrgan-x4plus-anime-6b")
+        let gen = try rig.store.appendGeneration(
+            projectID: rig.projectID, prompt: "x", modelID: "realesrgan-x4plus", kind: "upscale", n: 1, width: 128, height: 128, steps: 0,
+            params: GenerationParams(upscaleScale: 2, upscaleModel: "photo", sourceImageFilename: "src.png"),
+            seeds: [1], contextImage: "src.png", createdAt: Date().timeIntervalSince1970)
+        try rig.queue.enqueue(gen)
+        await rig.queue.waitUntilIdle()
+        let done = try XCTUnwrap(rig.store.getGeneration(id: gen.id))
+        XCTAssertEqual(done.status, .failed)
+        XCTAssertEqual(done.error, "Upscaling moved to Quantum Upscaler")
+        XCTAssertTrue(try rig.requests().isEmpty, "no request reached the engine")
         await rig.queue.shutdown()
     }
 

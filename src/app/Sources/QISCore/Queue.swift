@@ -88,12 +88,6 @@ public struct QueueProgress: Equatable, Sendable {
     public var previewStep: Int
     /// True while this job is in its prompt-enhancement (`rewrite`) phase.
     public var isEnhancing: Bool
-    /// True when this progress update belongs to an upscale job.
-    public var isUpscale: Bool
-    /// 1-based completed tile count during an upscale job.
-    public var tile: Int
-    /// Total tiles during an upscale job.
-    public var tiles: Int
     /// True when this progress update belongs to a video job: `imageIndex` / `imageCount` count its clips and `step` / `steps`
     /// are overall (denoise 1...8, then refine 9...11).
     public var isVideo: Bool
@@ -115,9 +109,6 @@ public struct QueueProgress: Equatable, Sendable {
         previewJPEGData: Data? = nil,
         previewStep: Int = 0,
         isEnhancing: Bool = false,
-        isUpscale: Bool = false,
-        tile: Int = 0,
-        tiles: Int = 0,
         isVideo: Bool = false
     ) {
         self.generationID = generationID
@@ -131,9 +122,6 @@ public struct QueueProgress: Equatable, Sendable {
         self.previewJPEGData = previewJPEGData
         self.previewStep = previewStep
         self.isEnhancing = isEnhancing
-        self.isUpscale = isUpscale
-        self.tile = tile
-        self.tiles = tiles
         self.isVideo = isVideo
     }
 }
@@ -451,7 +439,7 @@ public final class GenerationQueue: @unchecked Sendable {
         }
 
         if runningJob.kind == "upscale" {
-            await executeUpscale(runningJob)
+            finish(id: runningJob.id, status: .failed, error: Store.upscaleMovedErrorMessage)
             return
         }
         if runningJob.medium == .video {
@@ -794,156 +782,6 @@ public final class GenerationQueue: @unchecked Sendable {
         case .cancelled:
             finish(id: runningJob.id, status: .cancelled, error: nil)
         case .error(let code, let message, _):
-            finish(id: runningJob.id, status: .failed, error: "code: \(code.rawValue) — \(message)")
-        case .died(let message, _, _):
-            finish(id: runningJob.id, status: .failed, error: message)
-        }
-    }
-
-    private func executeUpscale(_ runningJob: Generation) async {
-        // 1. Resolve upscaler entry & scale
-        let rawUpscalerID = runningJob.params.upscaleModel ?? runningJob.modelID
-        guard let upscaler = Upscalers.entry(forAnyID: rawUpscalerID) else {
-            finish(id: runningJob.id, status: .failed, error: "Unknown upscaler '\(rawUpscalerID)'")
-            return
-        }
-        let scale = runningJob.params.upscaleScale ?? 4
-        guard Upscalers.supportedScales.contains(scale) else {
-            finish(id: runningJob.id, status: .failed, error: "Unsupported upscale factor ×\(scale)")
-            return
-        }
-
-        // 2. Locate source image on disk
-        guard let sourceFilename = runningJob.params.sourceImageFilename ?? runningJob.contextImage,
-              !sourceFilename.isEmpty
-        else {
-            finish(id: runningJob.id, status: .failed, error: "The source image is missing.")
-            return
-        }
-        let sourceURL = paths.imageURL(sourceFilename)
-        guard FileManager.default.fileExists(atPath: sourceURL.path) else {
-            finish(id: runningJob.id, status: .failed, error: "The source image is no longer on disk.")
-            return
-        }
-
-        // 3. The upscaler must be installed in the store (a job never downloads)
-        let need = ModelNeed.upscaler(upscaler)
-        guard await models.isInstalled(need) else {
-            finish(
-                id: runningJob.id,
-                status: .failed,
-                error: "code: weights — \(need.title) is not installed. Install it from Models… in the toolbar."
-            )
-            return
-        }
-
-        if lock.withLock({ cancelledActiveID == runningJob.id }) {
-            finish(id: runningJob.id, status: .cancelled, error: nil)
-            return
-        }
-
-        // 4. Prepare output path
-        do {
-            try paths.ensureDirectories()
-        } catch {
-            finish(id: runningJob.id, status: .failed, error: "Cannot prepare output directory: \(error.localizedDescription)")
-            return
-        }
-        let outFilename = "\(UUID().uuidString.lowercased()).png"
-        let outURL = paths.imageURL(outFilename)
-
-        updateProgress(QueueProgress(
-            generationID: runningJob.id,
-            imageIndex: 0,
-            imageCount: 1,
-            step: 0,
-            steps: 0,
-            stage: nil,
-            loadingComponent: nil,
-            etaSeconds: nil,
-            isUpscale: true
-        ))
-
-        let upLease: JobLease
-        let request: EngineUpscaleRequest
-        do {
-            upLease = try await models.acquire(need)
-            request = EngineUpscaleRequest(
-                id: runningJob.id,
-                model: upscaler.id,
-                weights: try upLease.engineWeights(),
-                input: sourceURL.path,
-                scale: scale,
-                out: outURL.path
-            )
-        } catch {
-            finish(id: runningJob.id, status: .failed, error: "code: weights — \(error.localizedDescription)")
-            return
-        }
-
-        let tileStartTime = CFAbsoluteTimeGetCurrent()
-
-        // 5. Acquire GPU slot (one GPU job at a time) and run upscale
-        await engine.acquireGPUSlot()
-        let outcome: EngineUpscaleOutcome
-        do {
-            defer { engine.releaseGPUSlot() }
-            if lock.withLock({ cancelledActiveID == runningJob.id }) {
-                await upLease.release()
-                finish(id: runningJob.id, status: .cancelled, error: nil)
-                return
-            }
-            outcome = try await engine.upscale(request) { [weak self] event in
-                guard let self else { return }
-                if case .progress(_, let tile, let tiles) = event {
-                    let elapsed = max(0.001, CFAbsoluteTimeGetCurrent() - tileStartTime)
-                    let eta: Double? = (tile > 0 && tiles > tile)
-                        ? (elapsed / Double(tile)) * Double(tiles - tile)
-                        : nil
-                    self.updateProgress(QueueProgress(
-                        generationID: runningJob.id,
-                        imageIndex: 0,
-                        imageCount: 1,
-                        step: tile,
-                        steps: tiles,
-                        stage: nil,
-                        loadingComponent: nil,
-                        etaSeconds: eta,
-                        isUpscale: true,
-                        tile: tile,
-                        tiles: tiles
-                    ))
-                }
-            }
-        } catch {
-            await upLease.release()
-            finish(id: runningJob.id, status: .failed, error: error.localizedDescription)
-            return
-        }
-        if case .died = outcome { await upLease.release() } else { await keepWarm(upLease, in: .upscaler) }
-
-        // 6. Persist derived image and thumbnail on completion
-        switch outcome {
-        case .done(let outWidth, let outHeight, _, _):
-            let seed = runningJob.seeds.first ?? 0
-            _ = try? store.addImage(
-                generationID: runningJob.id,
-                position: 0,
-                filename: outFilename,
-                seed: seed,
-                width: outWidth,
-                height: outHeight,
-                sourceFilename: sourceFilename,
-                now: clock().timeIntervalSince1970
-            )
-            _ = try? ThumbnailGenerator.generate(
-                from: outURL,
-                to: paths.thumbnailURL(outFilename)
-            )
-            finish(id: runningJob.id, status: .completed, error: nil)
-        case .cancelled:
-            finish(id: runningJob.id, status: .cancelled, error: nil)
-        case .error(let code, let message):
             finish(id: runningJob.id, status: .failed, error: "code: \(code.rawValue) — \(message)")
         case .died(let message, _, _):
             finish(id: runningJob.id, status: .failed, error: message)
@@ -1305,7 +1143,7 @@ public final class GenerationQueue: @unchecked Sendable {
                 notifyGeneration(refreshed)
             }
 
-        case .ready, .progress, .done, .rewriteDone, .convertProgress, .converted, .cancelled, .error, .unloaded,
+        case .ready, .done, .rewriteDone, .convertProgress, .converted, .cancelled, .error, .unloaded,
              .clipStage, .clipStep, .clipPreview, .clip, .videoDone, .resident:
             break
         }
@@ -1349,8 +1187,8 @@ public final class GenerationQueue: @unchecked Sendable {
 
     /// The engine keeps what it loaded between requests; its model files stay under lease until it unloads or exits.
     private func keepWarm(_ lease: JobLease, in slot: ResidentLeases.Slot) async {
-        // A diffusion model counts as loaded only once the engine reported a resident family; the upscaler and the rewriter
-        // have no such report, a running engine is the best the app knows.
+        // A diffusion model counts as loaded only once the engine reported a resident family; the rewriter
+        // has no such report, a running engine is the best the app knows.
         let loaded = slot == .diffusion ? engine.loadedFamily != nil : engine.isRunning
         if loaded {
             await models.resident.hold(lease, in: slot)
