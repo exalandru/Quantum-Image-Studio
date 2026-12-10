@@ -52,6 +52,25 @@ public enum LTXQuantFacts {
     }
 }
 
+/// Which decoder turns the final video latent into pixels (job field `videoDecoder`).
+public enum LTXVideoDecoderKind: String, Sendable, CaseIterable {
+    /// `DiffusionVideoDecoder` (CausalDiffusionVAE file), untiled, whole clip.
+    case diffusion
+    /// Today's conv decoder, temporal chunks.
+    case conv
+
+    /// The kind of a video VAE file, read from its safetensors header only: `.diffusion` when
+    /// `__metadata__.config` has `vae._class_name == "CausalDiffusionVAE"` (D0 1.2), else `.conv`. The file NAME plays no part.
+    /// A file whose header cannot be read is `.conv` (the load reports the real error).
+    public static func detect(file url: URL) -> LTXVideoDecoderKind {
+        guard let meta = try? SafetensorsReader(url: url).metadata, let json = meta["config"],
+            let root = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
+            let vae = root["vae"] as? [String: Any], (vae["_class_name"] as? String) == "CausalDiffusionVAE"
+        else { return .conv }
+        return .diffusion
+    }
+}
+
 /// Where the weights of one LTX-2.5 model come from, as the job names them: a logical-path file map (`ModelFiles`) with the
 /// quantization facts of the job. There is no directory, no manifest and no file-name convention: components are found by logical
 /// prefix (`transformer/`, `text_encoder/`, `video_vae/`, `audio_vae/`, `upscaler/`, `tokenizer/`), every `.safetensors` file below
@@ -64,12 +83,52 @@ public final class LTXSource {
     /// True for the official bf16 snapshot (parity tests): never resident.
     public let official: Bool
     public let transformerFiles: [URL], textEncoderFiles: [URL]
-    public let videoVAE: URL, audioVAE: URL, spatialUpscaler: URL
+    public let audioVAE: URL, spatialUpscaler: URL
+    /// The video VAE file that holds the DiffVAE decoder / the conv decoder, found by header (`LTXVideoDecoderKind.detect`), nil when absent.
+    public let diffusionVideoVAE: URL?, convVideoVAE: URL?
+
+    /// The file the video ENCODER (image conditioning) and the latent statistics are read from: encoder and statistics are
+    /// byte-identical in both files, so the conv file when present, else the DiffVAE one.
+    public var videoVAE: URL { convVideoVAE ?? diffusionVideoVAE! }
 
     public var files: ModelFiles { model.files }
 
-    /// A store job.
-    public init(job: JobWeights) throws {
+    /// Sorts video VAE files into the two kinds by header. The first file of a kind wins, so `files` should list the explicit ones first.
+    static func classifyVideoVAEs(_ files: [URL]) throws -> (diffusion: URL?, conv: URL?) {
+        var d: URL?, c: URL?
+        for u in files {
+            switch LTXVideoDecoderKind.detect(file: u) {
+            case .diffusion: if d == nil { d = u }
+            case .conv: if c == nil { c = u }
+            }
+        }
+        guard d != nil || c != nil else { throw QISWeightsError("weights files missing from the job: no video VAE under video_vae/") }
+        return (d, c)
+    }
+
+    /// The decoder a job gets and the file it reads: `requested`, or when nil `.diffusion` if the model has the DiffVAE file, else `.conv`.
+    /// Asking for a kind whose file is absent is a `weights` error naming it.
+    public func resolveVideoDecoder(_ requested: LTXVideoDecoderKind?) throws -> (kind: LTXVideoDecoderKind, file: URL) {
+        let kind = requested ?? (diffusionVideoVAE != nil ? .diffusion : .conv)
+        switch kind {
+        case .diffusion:
+            guard let u = diffusionVideoVAE else {
+                throw QISWeightsError("videoDecoder 'diffusion' needs the DiffVAE video VAE file (header config vae._class_name CausalDiffusionVAE), which this model does not have; only the conv video VAE (\(convVideoVAE?.lastPathComponent ?? "none")) is present")
+            }
+            return (.diffusion, u)
+        case .conv:
+            guard let u = convVideoVAE else {
+                throw QISWeightsError("videoDecoder 'conv' needs the conv video VAE file (a video VAE whose header is not CausalDiffusionVAE), which this model does not have; only the DiffVAE file (\(diffusionVideoVAE?.lastPathComponent ?? "none")) is present")
+            }
+            return (.conv, u)
+        }
+    }
+
+    /// The video VAE files in play, for the residency fingerprint.
+    var videoVAESignature: String { "\(diffusionVideoVAE?.path ?? "-")|\(convVideoVAE?.path ?? "-")" }
+
+    /// A store job. `extraVideoVAEs`: video VAE files outside the model (bench `--video-vae`), they win over the model's own.
+    public init(job: JobWeights, extraVideoVAEs: [URL] = []) throws {
         let m = try QISStoreModel(family: .ltx25, weights: job)
         try m.validate()
         let q = try m.quantization(for: .transformer)
@@ -81,7 +140,7 @@ public final class LTXSource {
         bits = q.bits; groupSize = q.groupSize; official = false
         transformerFiles = try m.safetensorsURLs(for: .transformer)
         textEncoderFiles = try m.safetensorsURLs(for: .textEncoder)
-        videoVAE = try m.safetensorsURLs(for: .videoVae)[0]
+        (diffusionVideoVAE, convVideoVAE) = try Self.classifyVideoVAEs(extraVideoVAEs + m.safetensorsURLs(for: .videoVae))
         audioVAE = try m.safetensorsURLs(for: .audioVae)[0]
         spatialUpscaler = try m.safetensorsURLs(for: .upscaler)[0]
     }
@@ -107,7 +166,7 @@ public final class LTXSource {
         model = QISStoreModel(family: .ltx25, files: ModelFiles(map), bits: 0, groupSize: 0, modelId: "ltx25-official")
         bits = 0; groupSize = 0; official = true
         transformerFiles = [p.transformer]; textEncoderFiles = [p.textEncoder]
-        videoVAE = p.videoVAE; audioVAE = p.audioVAE; spatialUpscaler = p.spatialUpscaler
+        convVideoVAE = p.videoVAE; diffusionVideoVAE = nil; audioVAE = p.audioVAE; spatialUpscaler = p.spatialUpscaler
     }
 
     /// The tokenizer from the job's `tokenizer/tokenizer.json` + `tokenizer_config.json`.

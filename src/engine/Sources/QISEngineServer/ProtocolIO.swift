@@ -48,6 +48,8 @@ struct VideoJob {
     let firstFrame: URL?
     let lastFrame: URL?
     let clips: [ClipTarget]
+    /// Job field `videoDecoder`; nil = the model's default (`LTXSource.resolveVideoDecoder`).
+    var videoDecoder: LTXVideoDecoderKind? = nil
 }
 
 /// Weights specification for `generate`: the store job (`weights.models[]`, production) or an original snapshot (parity tests).
@@ -1527,7 +1529,7 @@ extension RequestValidator {
         "negativePrompt", "steps", "guidance", "references", "init", "loras", "sampler", "preset", "variant", "minArea", "images",
     ]
 
-    /// `generate` for family `ltx25`: `{width, height, frames, fps, audio?, firstFrame?, lastFrame?, clips: [{seed, out, poster?}], preview?}`.
+    /// `generate` for family `ltx25`: `{width, height, frames, fps, audio?, videoDecoder?, firstFrame?, lastFrame?, clips: [{seed, out, poster?}], preview?}`.
     static func parseAndValidateLTX25(_ obj: [String: Any], id: String, weights: WeightsSpec, prompt: String) throws -> GenerateRequest {
         func bad(_ m: String) -> RequestValidationError { RequestValidationError(id: id, code: .invalid, message: m) }
         for k in ltx25RejectedKeys where obj[k] != nil {
@@ -1557,6 +1559,13 @@ extension RequestValidator {
             return n.boolValue
         }
         let audio = try strictBool("audio", default: true)
+        var videoDecoder: LTXVideoDecoderKind?
+        if let raw = obj["videoDecoder"] {
+            guard let name = raw as? String, let kind = LTXVideoDecoderKind(rawValue: name) else {
+                throw bad("videoDecoder must be \"diffusion\" or \"conv\"")
+            }
+            videoDecoder = kind
+        }
         let preview = try strictBool("preview", default: false)
 
         guard let raw = obj["clips"] as? [Any], (1 ... 8).contains(raw.count) else { throw bad("clips must be an array of 1...8 entries") }
@@ -1591,7 +1600,7 @@ extension RequestValidator {
             id: id, family: .ltx25, weights: weights, prompt: prompt, negativePrompt: nil, width: width, height: height, images: [],
             steps: 0, sampler: .erSDE, preset: "", variant: nil, fibo2Variant: nil, minArea: H3ImageConstants.defaultMinGenerationArea,
             guidance: 0, initImage: nil, references: [], preview: preview, loras: [],
-            video: VideoJob(frames: frames, fps: fps, audio: audio, firstFrame: first, lastFrame: last, clips: clips))
+            video: VideoJob(frames: frames, fps: fps, audio: audio, firstFrame: first, lastFrame: last, clips: clips, videoDecoder: videoDecoder))
     }
 }
 

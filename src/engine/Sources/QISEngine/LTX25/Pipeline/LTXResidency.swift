@@ -18,6 +18,7 @@ public final class LTXResidency {
     var dit: LTXDiT?
     var upsampler: LatentUpsampler?
     var videoDecoder: VideoDecoder?
+    var diffusionDecoder: DiffusionVideoDecoder?
     var videoEncoder: VideoEncoder?
     var audioDecoder: AudioVAEDecoder?
     var vocoder: Vocoder?
@@ -32,7 +33,7 @@ public final class LTXResidency {
     /// `model` is the name announced in the `resident` event (`ltx25-q8`); the fingerprint changes with the job's files.
     public static func identity(_ source: LTXSource) -> (model: String, fingerprint: String)? {
         guard isEligible(source) else { return nil }
-        return ("ltx25-q\(source.bits)", "\(source.files.signature)|\(source.bits)|\(source.groupSize)")
+        return ("ltx25-q\(source.bits)", "\(source.files.signature)|\(source.videoVAESignature)|\(source.bits)|\(source.groupSize)")
     }
 
     /// Makes `source` the resident model: when another set of files / precision was resident everything is released first.
@@ -51,16 +52,24 @@ public final class LTXResidency {
 
     /// True when any component is held.
     public var hasComponents: Bool {
-        gemma != nil || conditioner != nil || dit != nil || upsampler != nil || videoDecoder != nil || videoEncoder != nil
+        gemma != nil || conditioner != nil || dit != nil || upsampler != nil || videoDecoder != nil || diffusionDecoder != nil || videoEncoder != nil
             || audioDecoder != nil || vocoder != nil
     }
 
     /// Drops every component and returns the buffers to the system.
     public func release() {
-        gemma = nil; conditioner = nil; dit = nil; upsampler = nil; videoDecoder = nil; videoEncoder = nil
+        gemma = nil; conditioner = nil; dit = nil; upsampler = nil; videoDecoder = nil; diffusionDecoder = nil; videoEncoder = nil
         audioDecoder = nil; vocoder = nil
         model = nil; fingerprint = nil
         Memory.clearCache()
+    }
+
+    /// The decoder of `kind` is about to be used: the other one is dropped (one video decoder resident at a time).
+    func prepareVideoDecoder(_ kind: LTXVideoDecoderKind) {
+        switch kind {
+        case .diffusion: if videoDecoder != nil { videoDecoder = nil; Memory.clearCache() }
+        case .conv: if diffusionDecoder != nil { diffusionDecoder = nil; Memory.clearCache() }
+        }
     }
 
     /// Active MLX memory (bytes) while components are resident.

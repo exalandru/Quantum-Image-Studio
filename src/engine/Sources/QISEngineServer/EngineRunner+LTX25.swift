@@ -76,6 +76,7 @@ extension EngineRunner {
             ltx.seeds = video.clips.map(\.seed)
             ltx.firstFrame = video.firstFrame; ltx.lastFrame = video.lastFrame
             ltx.audio = video.audio
+            ltx.videoDecoder = video.videoDecoder
 
             var hooks = LTXPipelineHooks()
             hooks.isCancelled = shouldCancel

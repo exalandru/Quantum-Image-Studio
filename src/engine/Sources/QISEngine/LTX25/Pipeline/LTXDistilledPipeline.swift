@@ -13,6 +13,8 @@ public struct LTXGenerationRequest {
     public var lastFrame: URL?
     /// Decode and return the soundtrack (the joint audio latent is denoised either way).
     public var audio = true
+    /// Video decoder; nil = `diffusion` when the model has the DiffVAE file, else `conv` (`LTXSource.resolveVideoDecoder`).
+    public var videoDecoder: LTXVideoDecoderKind?
     public init(prompt: String) { self.prompt = prompt }
     var clipSeeds: [UInt64] { seeds.isEmpty ? [seed] : seeds }
 }
@@ -22,6 +24,11 @@ public struct LTXGenerationResult {
     public var frameCount: Int, width: Int, height: Int
     public var audio: MLXArray?  // (2, N) float32, 48 kHz
     public var audioRate: Int
+    /// What decoded this clip: the decoder, its file, the wall time and the MLX peak of the decode stage.
+    public var decoder: LTXVideoDecoderKind = .conv
+    public var decoderFile: URL?
+    public var decodeSeconds: Double = 0
+    public var decodePeakBytes: Int = 0
 }
 
 /// Progress / cancellation hooks of one generation (all optional). Called on the generating thread.
@@ -72,6 +79,8 @@ public final class LTXDistilledPipeline {
     /// Latent frames per decode window. The window is `chunk + 2 x context(3)` latent frames, so a small chunk repeats most of the
     /// work (chunk 2 decodes ~3.5x the clip). The budget keeps the window's activations bounded: 8 latent frames at 1344x768
     /// (1008 latent positions per frame), the whole clip at 768x512 (measured, `build/agents/p4`: 25 GB MLX peak at 1344x768).
+    /// Added to the clip seed (x 1_000_003) for the DiffVAE decode noise; the DiT noise tags are small ints.
+    static let decoderNoiseTag: UInt64 = 0xD1FF
     static func decodeChunk(latentFrames: Int, tokensPerFrame: Int) -> Int {
         max(2, min(latentFrames, 8100 / max(1, tokensPerFrame)))
     }
@@ -127,6 +136,9 @@ public final class LTXDistilledPipeline {
         let (ids, maskArr) = tokenizer.encode(req.prompt)
         let tokenIds = MLXArray(ids).reshaped(1, -1), mask = MLXArray(maskArr).reshaped(1, -1)
         let seeds = req.clipSeeds
+        // fail before any work when the requested decoder's file is not there
+        let (decoderKind, decoderFile) = try source.resolveVideoDecoder(req.videoDecoder)
+        log("video decoder: \(decoderKind.rawValue) (\(decoderFile.path))")
 
         // ---- 1. text: Gemma (bf16 / quantized) -> connectors (fp32 compute) -> bf16 contexts; encoder released afterwards
         hooks.stage(0, "encode")
@@ -311,20 +323,40 @@ public final class LTXDistilledPipeline {
             var rgb = [UInt8]()
             rgb.reserveCapacity(req.frames * req.height * req.width * 3)
             var count = 0
-            try stage("video decode (conv VAE, bf16, temporal chunks)", log) {
-                let dec = try resident("vae", \.videoDecoder) { VideoDecoder(vaeStore: try LTXWeights.load(url: source.videoVAE)) }
+            var decodePeak = 0
+            let decodeT0 = Date()
+            try stage("video decode (\(decoderKind.rawValue) VAE, bf16\(decoderKind == .conv ? ", temporal chunks" : ", untiled"))", log) {
                 var cancelled = false
-                dec.decodeChunked(finalVideo.asType(.bfloat16), chunk: Self.decodeChunk(latentFrames: fl, tokensPerFrame: h2 * w2), context: 3) { part in
-                    if cancelled || hooks.isCancelled() { cancelled = true; return }
+                func append(_ part: MLXArray) {
                     let u8 = round(part * 255).asType(.uint8)
                     eval(u8)
                     u8.asArray(UInt8.self).withUnsafeBufferPointer { rgb.append(contentsOf: $0) }
                     count += part.dim(0)
                 }
+                keep?.prepareVideoDecoder(decoderKind)
+                switch decoderKind {
+                case .conv:
+                    let dec = try resident("vae", \.videoDecoder) { VideoDecoder(vaeStore: try LTXWeights.load(url: decoderFile)) }
+                    dec.decodeChunked(finalVideo.asType(.bfloat16), chunk: Self.decodeChunk(latentFrames: fl, tokensPerFrame: h2 * w2), context: 3) { part in
+                        if cancelled || hooks.isCancelled() { cancelled = true; return }
+                        append(part)
+                    }
+                case .diffusion:
+                    let dec = try resident("vae", \.diffusionDecoder) { try DiffusionVideoDecoder(url: decoderFile, computeDtype: .bfloat16) }
+                    let latent = finalVideo.asType(.bfloat16)
+                    // Stage-5 noise from the job seed through the engine RNG; NOT torch-identical (a different generator).
+                    let noise = MLXRandom.normal(dec.noiseShape(forLatentShape: latent.shape), key: MLXRandom.key(seed &* 1_000_003 &+ Self.decoderNoiseTag))
+                    let frames = dec.decode(latent, noise: noise)
+                    eval(frames)
+                    if hooks.isCancelled() { cancelled = true } else { append(frames) }
+                }
                 if cancelled { throw QISCancelled() }
+                decodePeak = Memory.peakMemory
             }
+            let decodeSeconds = Date().timeIntervalSince(decodeT0)
             log("[clip \(clip)] seed \(seed): \(String(format: "%.1f", Date().timeIntervalSince(clipT0))) s")
-            try onClip(clip, seed, LTXGenerationResult(frames: rgb, frameCount: count, width: req.width, height: req.height, audio: audio, audioRate: 48000))
+            try onClip(clip, seed, LTXGenerationResult(frames: rgb, frameCount: count, width: req.width, height: req.height, audio: audio, audioRate: 48000,
+                                                                  decoder: decoderKind, decoderFile: decoderFile, decodeSeconds: decodeSeconds, decodePeakBytes: decodePeak))
         }
     }
 }

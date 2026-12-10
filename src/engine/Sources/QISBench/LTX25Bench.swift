@@ -6,13 +6,13 @@ import QISEngine
 // qis-bench ltx25 / qis-bench convert ltx25: dev + publishing CLI of the LTX-2.5 family (the product path is `qis-engine --serve`).
 
 /// Dev-CLI helper: opens the directory `qis-bench convert ltx25` wrote as a job-shaped model (the engine itself takes `weights.models[]`).
-func ltx25SourceFromConvertedDirectory(_ dir: URL) throws -> LTXSource {
+func ltx25SourceFromConvertedDirectory(_ dir: URL, extraVideoVAEs: [URL] = []) throws -> LTXSource {
     let record = try JSONDecoder().decode(QISModelManifest.self, from: Data(contentsOf: dir.appendingPathComponent(QISModelManifest.filename)))
     guard record.family == QISModelFamily.ltx25.rawValue else {
         throw QISWeightsError("converted model family mismatch: expected 'ltx25', got '\(record.family)'")
     }
     let model = JobModel(modelId: record.modelId, variant: "q\(record.bits)", bits: record.bits, groupSize: record.groupSize, files: try ModelFiles(directory: dir))
-    return try LTXSource(job: JobWeights(models: [model]))
+    return try LTXSource(job: JobWeights(models: [model]), extraVideoVAEs: extraVideoVAEs)
 }
 
 private func ltxLog(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
@@ -47,6 +47,7 @@ func runConvertLTX25(_ args: [String]) throws {
 }
 
 /// `qis-bench ltx25 --prompt "..." --out out.mp4 [--width 768 --height 512 --frames 121 --fps 24 --seed 42] [--first a.png --last b.png]
+///  [--video-decoder diffusion|conv] [--video-vae <extra VAE file>]
 ///  [--converted <dir> | --root <official snapshot> [--tokenizer <dir>]]`, plus the dev measurements
 /// `--measure-quant dit|dit-model|velocity-compare|text`, `--profile-decode`, `--diffvae-decode`, `--dump-preview-fit <dir>`.
 func runLTX25(_ args: [String]) async throws {
@@ -154,7 +155,7 @@ func runLTX25(_ args: [String]) async throws {
         return
     }
     guard let prompt = opt("--prompt"), let out = opt("--out") else {
-        fputs("usage: qis-bench ltx25 --prompt <text> --out <file.mp4> [--width --height --frames --fps --seed --first --last] [--converted <dir> | --root --tokenizer]\n", stderr)
+        fputs("usage: qis-bench ltx25 --prompt <text> --out <file.mp4> [--width --height --frames --fps --seed --first --last] [--video-decoder diffusion|conv] [--video-vae <file>] [--converted <dir> | --root --tokenizer]\n", stderr)
         exit(2)
     }
     var req = LTXGenerationRequest(prompt: prompt)
@@ -165,17 +166,29 @@ func runLTX25(_ args: [String]) async throws {
     req.seed = UInt64(opt("--seed", "42")!)!
     req.firstFrame = opt("--first").map { URL(fileURLWithPath: $0) }
     req.lastFrame = opt("--last").map { URL(fileURLWithPath: $0) }
+    // --video-decoder diffusion|conv (default: diffusion when a DiffVAE file is present, else conv); --video-vae <file> adds a VAE file
+    // from outside the model folder (found by header, so either kind).
+    if let d = opt("--video-decoder") {
+        guard let kind = LTXVideoDecoderKind(rawValue: d) else {
+            fputs("--video-decoder must be diffusion or conv\n", stderr)
+            exit(2)
+        }
+        req.videoDecoder = kind
+    }
+    let extraVAEs = args.indices.filter { args[$0] == "--video-vae" && $0 + 1 < args.count }.map { URL(fileURLWithPath: args[$0 + 1]) }
 
     let t0 = Date()
     let pipeline: LTXDistilledPipeline
     if let converted = opt("--converted") {
-        pipeline = LTXDistilledPipeline(source: try ltx25SourceFromConvertedDirectory(URL(fileURLWithPath: converted, isDirectory: true)))
+        pipeline = LTXDistilledPipeline(source: try ltx25SourceFromConvertedDirectory(URL(fileURLWithPath: converted, isDirectory: true), extraVideoVAEs: extraVAEs))
     } else {
+        if !extraVAEs.isEmpty { fputs("--video-vae needs --converted (the official snapshot form has a fixed layout)\n", stderr); exit(2) }
         let root = URL(fileURLWithPath: opt("--root", defaultRoot)!)
         let tok = URL(fileURLWithPath: opt("--tokenizer", "$QUANTUM_DEV_DATA/QFM/ref/LTX-2.5-Diffusers/tokenizer")!)
         pipeline = LTXDistilledPipeline(paths: LTXModelPaths(root: root, tokenizerDir: tok))
     }
     let r = try await pipeline.generate(req, log: ltxLog)
+    ltxLog("[decoder] \(r.decoder.rawValue) decoded with \(r.decoderFile?.path ?? "?"): \(String(format: "%.1f", r.decodeSeconds)) s wall, MLX peak \(String(format: "%.2f", Double(r.decodePeakBytes) / 1e9)) GB")
     let tw = Date()
     let audio = r.audio!.T.asType(.float32)  // (N, 2) interleaved
     eval(audio)

@@ -87,7 +87,7 @@ inverse (`build/agents/p1b/mutate.py fwd|rev`).
 ## Open points
 - Cancel is honoured at step / chunk / load boundaries, not inside one transformer step.
 - The model is loaded per request (nothing stays resident between requests; DiT load 0.6-10 s depending on the page cache).
-- The DiffVAE decoder is ported untiled (section below) but not wired into the pipeline. Duration head, temporal upscaler, IC-LoRAs, A2V, keyframes beyond first/last are not ported.
+- The DiffVAE decoder is ported untiled (section below) and wired into the pipeline as a per-job choice (section "Video decoder selection"). Duration head, temporal upscaler, IC-LoRAs, A2V, keyframes beyond first/last are not ported.
 - No quality study beyond the single-probe tables; the q6 / q8 videos were not compared visually.
 
 ## P4 decode notes
@@ -97,7 +97,7 @@ inverse (`build/agents/p1b/mutate.py fwd|rev`).
 - `VAEOps.pixelNormSiluEps8` (compiled) is bit-identical to `silu(pixelNorm(x))` (tests). `QIS_LTX_VAE_NOFUSE=1` selects the old graph.
 - Tried and dropped: compiled elementwise chains (modulate, gated residual, GELU cast) in the DiT block: stage-2 step 13.1 s fused vs 13.5 s unfused, total 39.5 / 41.3 vs 40.4 / 41.7 s: inside the run-to-run drift, reverted.
 
-## DiffVAE decoder (D2-D6, untiled, not wired into the pipeline)
+## DiffVAE decoder (D2-D6, untiled)
 
 `QISEngine/LTX25/VAE/DiffusionVideoDecoder.swift` (+ `DiffVAEConfig`, `DiffVAEBlocks`, `NeighborhoodAttention3D`): the official COMBINED
 path of `CausalDiffusionVAE` (file `ltx-2.5-video-vae-bf16.safetensors`), whole clip. `DiffusionVideoDecoder(url:computeDtype:)`,
@@ -127,3 +127,12 @@ witness comes from `tools/goldens/diffvae_bf16_witness.py` (CPU, same fed noise)
 **Bench** (768x512x121, latent 16x16x24, random bf16 latent, M3 Ultra, release, `MLX_CONV_WINOGRAD=0`, `qis-bench ltx25 --diffvae-decode --which diff|conv|conv-chunked`):
 DiffVAE 21.5 s (MLX peak 16.0 GB, process footprint 17.9 GB); conv whole clip 7.4 s (14.6 GB, 15.7 GB); conv chunked as the pipeline decodes it (chunk 2, context 3)
 24.2 s (8.5 GB, 9.9 GB). The 8 stage-5 NA blocks were estimated at 14.7 s in the D4 spike; they dominate.
+
+## Video decoder selection (D8a)
+
+- Job field `videoDecoder: "diffusion" | "conv"` (`LTXVideoDecoderKind`, PROTOCOL.md). Absent: `diffusion` when the model has the DiffVAE file, else `conv`, so the published models (conv file only) behave as before.
+- `LTXSource` finds the video VAE files by header, never by name: `LTXVideoDecoderKind.detect(file:)` reads `__metadata__.config` and calls a file DiffVAE when `vae._class_name == "CausalDiffusionVAE"`; every other file (or unreadable header) is conv. `diffusionVideoVAE` / `convVideoVAE` expose both; `videoVAE` (video encoder for image conditioning, latent statistics, upscaler stats) is the conv file when present, else the DiffVAE one (encoder + statistics are byte-identical in both, 86/86 tensors).
+- `resolveVideoDecoder` runs at the start of `generate`, before any load: a kind whose file is absent is a `weights` error naming the missing file.
+- `diffusion` decodes the whole clip untiled with `DiffusionVideoDecoder`; the stage-5 noise is `MLXRandom.normal(key: key(seed * 1_000_003 + 0xD1FF))`, i.e. the engine RNG from the clip seed, NOT torch-identical (parity with torch is only at fed noise, D2). `conv` keeps the chunked path.
+- Residency keeps the decoder that was used: `LTXResidency.prepareVideoDecoder(_:)` drops the other one (`diffusionDecoder` / `videoDecoder` slots). The fingerprint includes the two video VAE file paths.
+- Bench: `qis-bench ltx25 ... --video-decoder diffusion|conv [--video-vae <file>]` (`--video-vae` only with `--converted`; the file is classified by header like the model's own and wins over it). It prints the decoder, the file, the decode wall time and the MLX peak of the decode stage.
