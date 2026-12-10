@@ -97,7 +97,7 @@
     },
     {
       "modelId": "ltx-2.5-distilled",
-      "minRelease": 1,
+      "minRelease": 2,
       "defaultVariant": "q8",
       "optional": true,
       "section": "Video models",

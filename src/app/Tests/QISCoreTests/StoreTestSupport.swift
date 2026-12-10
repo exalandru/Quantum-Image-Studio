@@ -145,13 +145,14 @@ final class TestStoreEnv {
             ("transformer", "transformer/model-00001.safetensors"),
             ("text_encoder", "text_encoder/model-00001.safetensors"),
             ("video_vae", "video_vae/ltx-2.5-video-vae-conv-bf16.safetensors"),
+            ("video_vae", "video_vae/ltx-2.5-video-vae-bf16.safetensors"),
             ("audio_vae", "audio_vae/ltx-2.5-audio-vae-bf16.safetensors"),
             ("upscaler", "upscaler/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors"),
             ("tokenizer", "tokenizer/tokenizer.json"),
             ("tokenizer", "tokenizer/tokenizer_config.json"),
         ]
         let files = specs.map { MemoryCatalogue.File(remote: "\(id)/q8/\($0.1)", logical: $0.1, component: $0.0, data: data("\(id):\($0.1)")) }
-        try cat.add(modelId: id, displayName: "LTX-2.5", license: license("ltx-2.5"), release: 1, variants: [.init(variant: .q8, files: files)])
+        try cat.add(modelId: id, displayName: "LTX-2.5", license: license("ltx-2.5"), release: 2, variants: [.init(variant: .q8, files: files)])
     }
 
     static func make(freeBytes: Int64 = 1 << 40, includeLTX: Bool = false) async throws -> TestStoreEnv {

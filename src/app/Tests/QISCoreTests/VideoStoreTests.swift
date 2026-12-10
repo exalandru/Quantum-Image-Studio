@@ -399,7 +399,7 @@ final class VideoStoreTests: XCTestCase {
         XCTAssertEqual(req.defaultVariant.rawValue, "q8")
         XCTAssertEqual(req.section, "Video models")
         XCTAssertEqual(req.role, "Text, first and last frame · with sound")
-        XCTAssertEqual(req.minRelease, 1)
+        XCTAssertEqual(req.minRelease, 2, "release 2 ships the DiffVAE decoder the composer's Quality choice needs")
 
         // 8-bit needs 59.1 GB + 8 GB headroom; 6-bit 53.5 + 8.
         func bits(_ gb: Double) -> Int? {
