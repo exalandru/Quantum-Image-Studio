@@ -580,6 +580,40 @@ final class JobContractTests: XCTestCase {
         XCTAssertThrowsError(try PromptRewriterSession.viewLinks(clash)) { XCTAssertTrue("\($0)".contains("config.json")) }
     }
 
+    /// A header-only safetensors file holding one 1-element F32 tensor per name.
+    private func shard(_ name: String, tensors: [String]) throws -> URL {
+        var header: [String: Any] = [:]
+        for (i, t) in tensors.enumerated() { header[t] = ["dtype": "F32", "shape": [1], "data_offsets": [i * 4, i * 4 + 4]] }
+        let json = try JSONSerialization.data(withJSONObject: header)
+        var data = Data(withUnsafeBytes(of: UInt64(json.count).littleEndian) { Data($0) })
+        data.append(json)
+        data.append(Data(count: tensors.count * 4))
+        let u = tempDir.appendingPathComponent(name)
+        try data.write(to: u)
+        return u
+    }
+
+    func testRewriterDropsTheMTPDraftHeadShardAndItsIndex() throws {
+        let b = try touch("blobs/b")
+        let body = try shard("body.safetensors", tensors: ["language_model.model.layers.0.mlp.up_proj.weight"])
+        let head = try shard("head.safetensors", tensors: ["language_model.mtp.pre_projection.weight", "language_model.mtp.model.norm.weight"])
+        let links: [String: URL] = [
+            "config.json": b, "model-00001-of-00001.safetensors": body, "model-mtp.safetensors": head,
+            "model.safetensors.index.json": b, "tokenizer.json": b,
+        ]
+        XCTAssertEqual(try PromptRewriterSession.withoutDraftHead(links).keys.sorted(), [
+            "config.json", "model-00001-of-00001.safetensors", "tokenizer.json",
+        ])
+        // no draft head: the index stays
+        let plain = links.filter { $0.key != "model-mtp.safetensors" }
+        XCTAssertEqual(try PromptRewriterSession.withoutDraftHead(plain).keys.sorted(), plain.keys.sorted())
+        // a shard mixing head and backbone tensors is refused, not half-loaded
+        let mixed = try shard("mixed.safetensors", tensors: ["language_model.mtp.model.norm.weight", "language_model.model.norm.weight"])
+        XCTAssertThrowsError(try PromptRewriterSession.withoutDraftHead(["model-mtp.safetensors": mixed])) {
+            XCTAssertTrue("\($0)".contains("mixes"))
+        }
+    }
+
     // MARK: - Tokenizers from data
 
     func testTokenizerBuiltFromFilesWithoutAFolder() throws {

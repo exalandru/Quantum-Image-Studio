@@ -87,6 +87,29 @@ public final class PromptRewriterSession: @unchecked Sendable {
         return links
     }
 
+    /// The checkpoint prefix of an MTP draft head (oMLX oQ `-mtp` builds: `language_model.mtp.*` in `model-mtp.safetensors`).
+    static let draftHeadPrefix = "language_model.mtp."
+
+    /// The rewriter decodes without speculation, and mlx-swift-lm's Gemma 4 refuses `mtp` keys, so draft-head shards are
+    /// dropped. The safetensors index then names a missing file, so it goes too: the loader falls back to the `model*` shards.
+    /// A shard mixing draft-head and backbone tensors is refused rather than half-loaded.
+    static func withoutDraftHead(_ links: [String: URL]) throws -> [String: URL] {
+        var kept = links
+        var dropped = false
+        for (name, url) in links where name.hasSuffix(".safetensors") {
+            let names = try SafetensorsReader(url: url).tensors.keys
+            let head = names.filter { $0.hasPrefix(draftHeadPrefix) }.count
+            if head == 0 { continue }
+            guard head == names.count else {
+                throw QISWeightsError("rewriter: \(name) mixes MTP draft-head and backbone tensors")
+            }
+            kept[name] = nil
+            dropped = true
+        }
+        if dropped { kept["model.safetensors.index.json"] = nil }
+        return kept
+    }
+
     /// One `.scales` tensor and its `.weight` sibling, read from the safetensors headers only (no tensor is loaded).
     public static func verifyQuantizationHeaders(_ files: [URL], bits: Int, groupSize: Int) throws {
         guard bits > 0 else { return }
@@ -121,7 +144,7 @@ public final class PromptRewriterSession: @unchecked Sendable {
         try validate(files)
         let weights = try files.requiredURLs(under: "model/", suffix: ".safetensors")
         try verifyQuantizationHeaders(weights, bits: bits, groupSize: groupSize)
-        let view = try ViewDirectory(key: viewName, links: try viewLinks(files), root: viewRoot)
+        let view = try ViewDirectory(key: viewName, links: try withoutDraftHead(try viewLinks(files)), root: viewRoot)
         do {
             let t0 = CFAbsoluteTimeGetCurrent()
             let container = try await LLMModelFactory.shared.loadContainer(from: view.url, using: #huggingFaceTokenizerLoader())
@@ -139,21 +162,31 @@ public final class PromptRewriterSession: @unchecked Sendable {
         }
     }
 
-    /// Parity / CLI form: loads a local MLX-Swift-LM text-only model directory (e.g. `gemma-4-e4b-it-4bit`).
-    public static func load(from modelDirectory: URL) async throws -> PromptRewriterSession {
-        let t0 = CFAbsoluteTimeGetCurrent()
-        let container = try await LLMModelFactory.shared.loadContainer(
-            from: modelDirectory,
-            using: #huggingFaceTokenizerLoader()
-        )
-        let elapsed = CFAbsoluteTimeGetCurrent() - t0
-        let peakGB = Double(Memory.peakMemory) / 1e9
-        return PromptRewriterSession(
-            modelDirectory: modelDirectory,
-            container: container,
-            loadSeconds: elapsed,
-            loadPeakMemoryGB: peakGB
-        )
+    /// Parity / CLI form: loads a local MLX-Swift-LM text-only model directory (e.g. `gemma-4-e4b-it-4bit`). A directory with an
+    /// MTP draft head (oMLX `-mtp` build) is loaded through a view without it, like the store form.
+    public static func load(from modelDirectory: URL, viewRoot: URL = ViewDirectory.defaultRoot) async throws -> PromptRewriterSession {
+        let entries = try FileManager.default.contentsOfDirectory(at: modelDirectory, includingPropertiesForKeys: nil)
+        let all = Dictionary(uniqueKeysWithValues: entries.map { ($0.lastPathComponent, $0) })
+        let links = try withoutDraftHead(all)
+        let view = links.count == all.count ? nil : try ViewDirectory(key: "rewriter-local", links: links, root: viewRoot)
+        do {
+            let t0 = CFAbsoluteTimeGetCurrent()
+            let container = try await LLMModelFactory.shared.loadContainer(
+                from: view?.url ?? modelDirectory,
+                using: #huggingFaceTokenizerLoader()
+            )
+            let elapsed = CFAbsoluteTimeGetCurrent() - t0
+            return PromptRewriterSession(
+                modelDirectory: modelDirectory,
+                container: container,
+                loadSeconds: elapsed,
+                loadPeakMemoryGB: Double(Memory.peakMemory) / 1e9,
+                view: view
+            )
+        } catch {
+            view?.remove()
+            throw error
+        }
     }
 
     /// Low-level chat generation with thinking disabled by default and cooperative per-token cancellation.
