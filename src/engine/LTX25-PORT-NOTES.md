@@ -87,7 +87,7 @@ inverse (`build/agents/p1b/mutate.py fwd|rev`).
 ## Open points
 - Cancel is honoured at step / chunk / load boundaries, not inside one transformer step.
 - The model is loaded per request (nothing stays resident between requests; DiT load 0.6-10 s depending on the page cache).
-- The DiffVAE decoder, duration head, temporal upscaler, IC-LoRAs, A2V, keyframes beyond first/last are not ported.
+- The DiffVAE decoder is ported untiled (section below) but not wired into the pipeline. Duration head, temporal upscaler, IC-LoRAs, A2V, keyframes beyond first/last are not ported.
 - No quality study beyond the single-probe tables; the q6 / q8 videos were not compared visually.
 
 ## P4 decode notes
@@ -96,3 +96,34 @@ inverse (`build/agents/p1b/mutate.py fwd|rev`).
 - Decode window = chunk + 2 x 3 context latent frames; chunk 2 decoded ~3.5x the clip. `DistilledPipeline.decodeChunk` budgets the window (whole clip at 768x512, 8 frames at 1344x768). A larger chunk is closer to the whole-clip decode (chunk >= clip is exact).
 - `VAEOps.pixelNormSiluEps8` (compiled) is bit-identical to `silu(pixelNorm(x))` (tests). `QIS_LTX_VAE_NOFUSE=1` selects the old graph.
 - Tried and dropped: compiled elementwise chains (modulate, gated residual, GELU cast) in the DiT block: stage-2 step 13.1 s fused vs 13.5 s unfused, total 39.5 / 41.3 vs 40.4 / 41.7 s: inside the run-to-run drift, reverted.
+
+## DiffVAE decoder (D2-D6, untiled, not wired into the pipeline)
+
+`QISEngine/LTX25/VAE/DiffusionVideoDecoder.swift` (+ `DiffVAEConfig`, `DiffVAEBlocks`, `NeighborhoodAttention3D`): the official COMBINED
+path of `CausalDiffusionVAE` (file `ltx-2.5-video-vae-bf16.safetensors`), whole clip. `DiffusionVideoDecoder(url:computeDtype:)`,
+`decode(latent (1,128,T,H,W), noise:) -> [F,H*32,W*32,3]` float32 in [0,1].
+
+**Ported:** header config (`__metadata__.config.vae`: stage channels/depths/kernels, upsamples, stage-5 kernel, patch size, head_dim,
+timestep scale, steps, output type; no shipped number is hard-coded) with a check of every expected tensor (missing key / wrong shape
+named); fused `qkv` split into q|k|v; interleaved 3-axis RoPE (split 16/24/24 from head_dim, integer local positions, host fp32 tables,
+rotation in fp32); neighborhood attention as a Metal kernel (one thread per query/head, fp32 online softmax, window shifted inward at the
+borders, `K = min(K, L)`; Q arrives pre-scaled as with `na3d(scale=1.0)`); `NABlock` stages 1-4 with Linear + pixel-shuffle upsamples (first
+frame dropped at temporal stride 2); latent size floor (edge pad, crop after), ghost last-frame pad (2 frames) and its crop from the
+context; stage 5 (8 combined blocks: context inject, AdaLN from `t_embedder` + shared AdaLN + per-block table, ungated residuals); single
+step at t=1 returning x0; the Euler loop of D0 §1.6 when the header asks for more steps or `v` output (NOT exercised: the shipped file is 1 step x0);
+`norm_out`, `conv_out`, unpatchify, `(x+1)/2` clamp (in float32, the official one is in the latent dtype), content crop.
+SwiGLU is token-chunked from a byte budget (`mlpBudgetBytes`, 1 GiB for gate+up+product); RoPE runs in T slabs of 256 MiB fp32 temporaries.
+Noise is an input (`noise:` channels-first, shape `noiseShape(forLatentShape:)` = the stage-5 canvas); nil draws from `MLXRandom`
+(seeded, NOT the torch generator stream).
+
+**Not ported:** tiling with halos / blend (D7), keyframe decoding, the CHUNKED pathway (it differs from COMBINED by 0.3 at the W borders in
+the official code, root cause not analysed), batch > 1, pipeline integration / decoder selection by header (D8).
+
+**Parity** (`LTXDiffVAEParityTests`, fp32 compute vs fp32 CPU goldens, latent 1x128x4x8x8 -> 25x256x256, fed noise): every per-block
+tensor within relL2 2e-6 (NA kernel 1.4e-7 on the goldens, 8.7e-7 at K=11^3); final frames maxAbs 3.2e-6 / relL2 4.5e-7.
+bf16 compute: relL2 3.38e-3 vs the fp32 golden, the torch bf16 reference is 3.53e-3 from the same golden (ratio 0.96; bound 1.5x). The torch bf16
+witness comes from `tools/goldens/diffvae_bf16_witness.py` (CPU, same fed noise), stored as `goldens/ltx25/diffvae_bf16/out_fhwc_bf16.npy`.
+
+**Bench** (768x512x121, latent 16x16x24, random bf16 latent, M3 Ultra, release, `MLX_CONV_WINOGRAD=0`, `qis-bench ltx25 --diffvae-decode --which diff|conv|conv-chunked`):
+DiffVAE 21.5 s (MLX peak 16.0 GB, process footprint 17.9 GB); conv whole clip 7.4 s (14.6 GB, 15.7 GB); conv chunked as the pipeline decodes it (chunk 2, context 3)
+24.2 s (8.5 GB, 9.9 GB). The 8 stage-5 NA blocks were estimated at 14.7 s in the D4 spike; they dominate.

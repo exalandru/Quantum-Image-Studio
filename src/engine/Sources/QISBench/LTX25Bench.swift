@@ -1,5 +1,6 @@
 import Foundation
 import MLX
+import MLXRandom
 import QISEngine
 
 // qis-bench ltx25 / qis-bench convert ltx25: dev + publishing CLI of the LTX-2.5 family (the product path is `qis-engine --serve`).
@@ -47,7 +48,7 @@ func runConvertLTX25(_ args: [String]) throws {
 
 /// `qis-bench ltx25 --prompt "..." --out out.mp4 [--width 768 --height 512 --frames 121 --fps 24 --seed 42] [--first a.png --last b.png]
 ///  [--converted <dir> | --root <official snapshot> [--tokenizer <dir>]]`, plus the dev measurements
-/// `--measure-quant dit|dit-model|velocity-compare|text`, `--profile-decode`, `--dump-preview-fit <dir>`.
+/// `--measure-quant dit|dit-model|velocity-compare|text`, `--profile-decode`, `--diffvae-decode`, `--dump-preview-fit <dir>`.
 func runLTX25(_ args: [String]) async throws {
     func opt(_ n: String, _ d: String? = nil) -> String? { args.firstIndex(of: n).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } ?? d }
     let defaultRoot = ProcessInfo.processInfo.environment["QIS_LTX25_REF"] ?? "$QUANTUM_DEV_DATA/QFM/ref/LTX-2.5"
@@ -81,6 +82,57 @@ func runLTX25(_ args: [String]) async throws {
         }
         if let c = opt("--cache-limit-mb") { Memory.cacheLimit = Int(c)! << 20 }
         try DecoderProfile.run(vaeFile: vae, width: w, height: h, frames: f, chunk: Int(opt("--chunk", "2")!)!, context: Int(opt("--context", "3")!)!, log: { print($0) })
+        return
+    }
+    if args.contains("--diffvae-decode") {
+        // qis-bench ltx25 --diffvae-decode [--which diff|conv|conv-chunked] [--width 768 --height 512 --frames 121] [--runs 2] [--vae <file>]
+        // One untiled decode of a random bf16 latent; run each variant in its own process under `/usr/bin/time -l` for the process peak.
+        let which = opt("--which", "diff")!
+        let w = Int(opt("--width", "768")!)!, h = Int(opt("--height", "512")!)!, f = Int(opt("--frames", "121")!)!
+        let runs = Int(opt("--runs", "2")!)!
+        let defaultVAE = which == "diff" ? "$QUANTUM_DEV_DATA/QFM/ref/LTX-2.5/vae/ltx-2.5-video-vae-bf16.safetensors" : "$QUANTUM_DEV_DATA/QFM/ref/LTX-2.5/vae/ltx-2.5-video-vae-conv-bf16.safetensors"
+        let vae = URL(fileURLWithPath: opt("--vae", defaultVAE)!)
+        if let c = opt("--cache-limit-mb") { Memory.cacheLimit = Int(c)! << 20 } else { Memory.cacheLimit = 2 << 30 }
+        let lt = (f - 1) / 8 + 1, lh = h / 32, lw = w / 32
+        MLXRandom.seed(1234)
+        let latent = MLXRandom.normal([1, 128, lt, lh, lw]).asType(.bfloat16)
+        eval(latent)
+        func timed(_ body: () -> MLXArray) -> (Double, MLXArray) {
+            let t0 = Date()
+            let o = body()
+            eval(o)
+            return (Date().timeIntervalSince(t0), o)
+        }
+        var run: () -> MLXArray
+        let tl = Date()
+        switch which {
+        case "diff":
+            let dec = try DiffusionVideoDecoder(url: vae, computeDtype: .bfloat16)
+            run = { dec.decode(latent) }
+        case "conv", "conv-chunked":
+            let store = try LTXWeights.load(url: vae)
+            let dec = VideoDecoder(vaeStore: store)
+            if which == "conv" {
+                run = { dec(latent) }
+            } else {
+                run = {
+                    var parts: [MLXArray] = []
+                    dec.decodeChunked(latent, chunk: 2, context: 3) { parts.append($0) }
+                    return concatenated(parts, axis: 0)
+                }
+            }
+        default:
+            fputs("--which must be diff, conv or conv-chunked\n", stderr)
+            exit(2)
+        }
+        print("DECODE \(which): latent \(latent.shape) -> \(w)x\(h)x\(f); loader ready in \(String(format: "%.2f", Date().timeIntervalSince(tl))) s")
+        for r in 1 ... runs {
+            GPU.resetPeakMemory()
+            let (dt, out) = timed(run)
+            let finite = isFinite(out).all().item(Bool.self)
+            print(String(format: "DECODE %@ run %d: %.2f s wall, MLX peak %.2f GB, output %@, finite %@, mean %.4f",
+                         which, r, dt, Double(Memory.peakMemory) / 1e9, "\(out.shape)", "\(finite)", out.mean().item(Float.self)))
+        }
         return
     }
     if let dumpDir = opt("--dump-preview-fit") {

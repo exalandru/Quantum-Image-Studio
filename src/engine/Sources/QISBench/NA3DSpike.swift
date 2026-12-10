@@ -1,10 +1,12 @@
-// D4 spike: 3D neighborhood attention (NATTEN na3d semantics) in MLX. Bench-only; nothing in QISEngine.
+// D4 spike: 3D neighborhood attention (NATTEN na3d semantics) in MLX. Bench-only. The Metal strategy runs the engine's
+// `NeighborhoodAttention3D` (one implementation); the brick strategy and the brute-force reference stay here.
 //   qis-bench na3d-spike correctness [--strategy brick|metal|all] [--brick b|bt,bh,bw]
 //   qis-bench na3d-spike bench --strategy brick|metal --shape stage5|det1|T,H,W,NH,KT,KH,KW [--brick b] [--frames N] [--runs 3]
 import Foundation
 import MLX
 import MLXFast
 import MLXRandom
+import QISEngine
 
 private let D = 64
 
@@ -130,67 +132,11 @@ func na3dBrick(
     return out
 }
 
-// MARK: - Strategy 2: custom Metal kernel (one thread per query-head, online softmax fp32)
+// MARK: - Strategy 2: custom Metal kernel (lives in the engine: `NeighborhoodAttention3D.attend`)
 
-private let metalSource = """
-    uint w = thread_position_in_grid.x;
-    uint h = thread_position_in_grid.y;
-    uint z = thread_position_in_grid.z;
-    if (w >= (uint)W || h >= (uint)H) return;
-    uint head = z % NH;
-    uint t = z / NH;
-    int st = clamp((int)t - KT / 2, 0, T - KT);
-    int sh = clamp((int)h - KH / 2, 0, H - KH);
-    int sw = clamp((int)w - KW / 2, 0, W - KW);
-    const long rowStride = (long)NH * 64;
-    long qoff = ((((long)t * H + h) * W + w) * NH + head) * 64;
-    float qv[64];
-    for (int d = 0; d < 64; d++) qv[d] = float(q[qoff + d]) * 0.125f;
-    float acc[64];
-    for (int d = 0; d < 64; d++) acc[d] = 0.0f;
-    float m = -INFINITY, l = 0.0f;
-    for (int dt = 0; dt < KT; dt++) {
-      for (int dh = 0; dh < KH; dh++) {
-        long base = ((((long)(st + dt) * H + (sh + dh)) * W + sw) * NH + head) * 64;
-        float s[KW];
-        float rm = -INFINITY;
-        for (int dw = 0; dw < KW; dw++) {
-          const device T_* kp = k + base + dw * rowStride;
-          float a = 0.0f;
-          for (int d = 0; d < 64; d++) a += qv[d] * float(kp[d]);
-          s[dw] = a;
-          rm = max(rm, a);
-        }
-        float mn = max(m, rm);
-        float alpha = exp(m - mn);
-        l *= alpha;
-        for (int d = 0; d < 64; d++) acc[d] *= alpha;
-        for (int dw = 0; dw < KW; dw++) {
-          float p = exp(s[dw] - mn);
-          l += p;
-          const device T_* vp = v + base + dw * rowStride;
-          for (int d = 0; d < 64; d++) acc[d] += p * float(vp[d]);
-        }
-        m = mn;
-      }
-    }
-    float inv = 1.0f / l;
-    for (int d = 0; d < 64; d++) out[qoff + d] = static_cast<T_>(acc[d] * inv);
-    """
-
+/// The engine kernel takes an already scaled Q (as NATTEN with scale 1.0); the spike's reference scales Q by head_dim^-0.5 itself.
 func na3dMetal(q: MLXArray, k: MLXArray, v: MLXArray, kernel: (Int, Int, Int)) -> MLXArray {
-    let T = q.dim(0), H = q.dim(1), W = q.dim(2), NH = q.dim(3)
-    let kt = min(kernel.0, T), kh = min(kernel.1, H), kw = min(kernel.2, W)
-    let kern = MLXFast.metalKernel(
-        name: "na3d_thread", inputNames: ["q", "k", "v"], outputNames: ["out"], source: metalSource)
-    let tgx = min(32, W)
-    return kern(
-        [q, k, v],
-        template: [
-            ("T_", q.dtype), ("T", T), ("H", H), ("W", W), ("NH", NH), ("KT", kt), ("KH", kh), ("KW", kw),
-        ],
-        grid: (W, H, T * NH), threadGroup: (tgx, min(4, H), 1),
-        outputShapes: [q.shape], outputDTypes: [q.dtype])[0]
+    NeighborhoodAttention3D.attend(q: q * Float(1.0 / Double(D).squareRoot()), k: k, v: v, kernel: kernel)
 }
 
 // MARK: - harness
