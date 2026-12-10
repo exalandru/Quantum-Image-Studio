@@ -1,9 +1,9 @@
 """Dump Ideogram 4.6 dev goldens from the PyTorch reference, the ground truth of the MLX Swift port (plan track I, step I2l).
 
-NOT RUN YET. Dev tooling only. It needs a torch environment (torch, transformers >= 5.8, safetensors, pillow, numpy, opencv-python-headless):
+Dev tooling only. Run part by part (`--part vae`, `prompt`, `text`, `refs`, `block`, `sampler`, `e2e`); every part that comes out of a pipeline call reruns the pipeline. It needs a torch environment (torch, transformers >= 5.8, safetensors, pillow, numpy, opencv-python-headless):
 the mflux virtualenv (`build/goldens-venv`) is MLX-only and has no 4.6 model, so a separate venv is required, e.g.
 
-    python3 -m venv build/ideo46-venv && build/ideo46-venv/bin/pip install torch transformers safetensors pillow numpy opencv-python-headless accelerate
+    uv venv --python 3.12 build/ideo46-venv && uv pip install --python build/ideo46-venv/bin/python torch "transformers>=5.8" safetensors pillow numpy opencv-python-headless accelerate einops sentencepiece requests peft bitsandbytes
     git -C ~/.notes/cache/scratch/ideo46/gh rev-parse HEAD     # must print 8d4685de27e2ba222dee8c757842c923f4cbb67d
 
     build/ideo46-venv/bin/python tools/goldens/ideogram46_capture.py --part all --device mps --dtype bf16 \\
@@ -130,7 +130,7 @@ class Recorder:
 
         def encode_text(token_ids, text_position_ids, indicator):
             out = orig_encode(token_ids, text_position_ids, indicator)
-            rec.encode = {"llm_features_full": out}
+            rec.encode["llm_features_full"] = out
             return out
 
         pipe._encode_text = encode_text
@@ -184,6 +184,21 @@ def load_pipeline(args):
     from ideogram4.pipeline_ideogram4_6 import Ideogram4_6Pipeline, Ideogram4_6PipelineConfig
 
     dtype = {"fp32": torch.float32, "bf16": torch.bfloat16}[args.dtype]
+    if args.device == "mps":
+        # The reference schedule evaluates in float64, which MPS does not support, and the pipeline hands it a device tensor.
+        # Evaluate the unchanged schedule on the CPU; the values are identical.
+        import ideogram4.pipeline_ideogram4_6 as ref_pipeline
+
+        real_schedule = ref_pipeline.get_schedule_for_resolution
+
+        class CpuSchedule:
+            def __init__(self, inner):
+                self.inner = inner
+
+            def __call__(self, t):
+                return self.inner(t.cpu()).to(t.device)
+
+        ref_pipeline.get_schedule_for_resolution = lambda *a, **k: CpuSchedule(real_schedule(*a, **k))
     config = Ideogram4_6PipelineConfig(weights_repo=str(args.weights))
     return Ideogram4_6Pipeline.from_pretrained(config=config, device=args.device, dtype=dtype)
 
