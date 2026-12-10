@@ -108,6 +108,21 @@ public final class AppModel {
     // Persisted settings
     public var settings: QISCore.Settings
 
+    // Developer setting: the custom rewriter (UserDefaults keys on `CustomRewriterFolder`). The toggle on +
+    // a folder makes Enhance use it instead of the store Gemma; the folder is remembered while the toggle is off.
+    public var customRewriterEnabled: Bool {
+        didSet { UserDefaults.standard.set(customRewriterEnabled, forKey: CustomRewriterFolder.enabledKey) }
+    }
+    public var customRewriterFolder: String? {
+        didSet {
+            if let customRewriterFolder {
+                UserDefaults.standard.set(customRewriterFolder, forKey: CustomRewriterFolder.folderKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: CustomRewriterFolder.folderKey)
+            }
+        }
+    }
+
     // Navigation & rail
     public var projects: [ProjectSummary] = []
     public var selectedProjectID: String?
@@ -259,6 +274,8 @@ public final class AppModel {
         self.modelSource = modelSource
         let loadedSettings = (try? QISCore.Settings.load(from: paths.settingsURL)) ?? QISCore.Settings()
         self.settings = loadedSettings
+        self.customRewriterEnabled = UserDefaults.standard.bool(forKey: CustomRewriterFolder.enabledKey)
+        self.customRewriterFolder = UserDefaults.standard.string(forKey: CustomRewriterFolder.folderKey)
         self.sidebarWidth = CGFloat(QISCore.Settings.clampedSidebarWidth(
             loadedSettings.sidebarWidth ?? QISCore.Settings.defaultSidebarWidth
         ))
@@ -288,6 +305,23 @@ public final class AppModel {
 
         // The engine's exit ends the warm leases (I5); removing a model it holds warm unloads it first.
         modelSource.bind(engine: engine)
+
+        // The developer's custom rewriter folder (Settings → "Use custom rewriter"): the queue builds its job
+        // from it when the toggle is on; no store lease is involved.
+        queue.customRewriter = {
+            let defaults = UserDefaults.standard
+            guard defaults.bool(forKey: CustomRewriterFolder.enabledKey),
+                  let path = defaults.string(forKey: CustomRewriterFolder.folderKey),
+                  !path.isEmpty
+            else { return nil }
+            do {
+                return .success(try CustomRewriterFolder.engineWeights(folder: URL(fileURLWithPath: path)))
+            } catch let error as CustomRewriterFolderError {
+                return .failure(error)
+            } catch {
+                return .failure(.notAFolder(path))
+            }
+        }
         self.engine.onStop = { [weak self] _ in
             Task { @MainActor in
                 self?.syncEngineState()
@@ -2063,7 +2097,38 @@ public final class AppModel {
         openModels(focus: focus(for: .upscaler(entry), requestedBy: "Upscale"))
     }
 
-    public var rewriterInstalled: Bool { modelSource.isInstalled(.rewriter) }
+    public var rewriterInstalled: Bool {
+        (customRewriterEnabled && !(customRewriterFolder ?? "").isEmpty) || modelSource.isInstalled(.rewriter)
+    }
+
+    /// Picks the custom rewriter folder (Settings → "Use custom rewriter"); the chosen folder is remembered.
+    public func chooseCustomRewriterFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Choose"
+        panel.message = "Choose an MLX model folder for the Enhance rewriter"
+        if panel.runModal() == .OK, let url = panel.url {
+            customRewriterFolder = url.path
+        }
+    }
+
+    /// Forgets the custom rewriter folder (the toggle keeps its state).
+    public func clearCustomRewriterFolder() {
+        customRewriterFolder = nil
+    }
+
+    /// The custom rewriter folder's validation error for the Settings UI; nil when it is off, unset or usable.
+    public var customRewriterFolderError: String? {
+        guard customRewriterEnabled, let path = customRewriterFolder, !path.isEmpty else { return nil }
+        do {
+            _ = try CustomRewriterFolder.engineWeights(folder: URL(fileURLWithPath: path))
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
 
     /// The download in progress, for the status bar (shown while the sheet is closed).
     var activeDownload: (row: ModelRow, progress: DownloadProgress)? {

@@ -26,6 +26,32 @@ public struct SettingsView: View {
                     }
                     .accessibilityIdentifier("settings.models")
                 }
+
+                Toggle("Use custom rewriter", isOn: $app.customRewriterEnabled)
+                if app.customRewriterEnabled {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(app.customRewriterFolder ?? "No folder chosen")
+                                .font(.footnote)
+                                .foregroundStyle(app.customRewriterFolder == nil ? .secondary : .primary)
+                            if let error = app.customRewriterFolderError {
+                                Text(error)
+                                    .font(.footnote)
+                                    .foregroundStyle(.red)
+                            }
+                        }
+                        Spacer()
+                        Button("Choose…") {
+                            app.chooseCustomRewriterFolder()
+                        }
+                        .accessibilityIdentifier("settings.rewriterFolder.choose")
+                        Button("Clear") {
+                            app.clearCustomRewriterFolder()
+                        }
+                        .disabled(app.customRewriterFolder == nil)
+                        .accessibilityIdentifier("settings.rewriterFolder.clear")
+                    }
+                }
             }
 
             Section("Engine") {
@@ -64,7 +90,7 @@ public struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 520, height: 360)
+        .frame(width: 520, height: 440)
         .onDisappear {
             app.saveSettings()
         }

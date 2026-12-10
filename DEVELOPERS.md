@@ -87,6 +87,20 @@ Release rule: the shipped app reads nothing outside its own folders by default. 
 5. Latent preview: fit with `fit_latent_rgb.py` and add the matrix to `LatentPreview.swift`.
 6. App tests (`Tests/QISCoreTests`) for catalogue, installer and request validation; update the README tables.
 
+## Custom rewriter (developer setting)
+
+The Enhance rewriter is the store Gemma 4 E4B by default. **Settings → Models → "Use custom rewriter"** points it
+at any local MLX model folder (persisted in UserDefaults, keys `qis.rewriter.customEnabled` /
+`qis.rewriter.customFolder`). The queue builds the rewrite job from the folder with the model id
+`custom-rewriter`: `model/config.json`, every `*.safetensors`, the safetensors index and `stylus.json` under
+`model/`, the tokenizer files under `tokenizer/`; bits and group size come from the folder `config.json`
+(`quantization.bits` / `quantization.group_size`).
+
+The engine detects the prompt format from the files, not from the model id: a `stylus.json` marker with
+`promptFormat: 1` (the Stylus weights) selects the verbatim system prompt + `Target:` turn, the HF-USAGE token
+budgets, greedy decoding and the anima repetition penalty; no marker keeps the detailed per-target Gemma prompts.
+An unknown `promptFormat` is an error. `qis-rewrite --model <folder> --serve` detects it the same way.
+
 ## Release steps
 
 1. Set the version in `src/app/Info.plist` (`CFBundleShortVersionString`, `CFBundleVersion`).

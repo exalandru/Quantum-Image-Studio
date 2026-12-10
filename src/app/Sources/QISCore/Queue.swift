@@ -156,6 +156,10 @@ public final class GenerationQueue: @unchecked Sendable {
     }
     /// Optional override for loading settings (defaults to reading `paths.settingsURL`).
     public var settingsProvider: (@Sendable () -> Settings)?
+    /// The developer's custom rewriter (Settings → "Use custom rewriter"): nil = off (the store Gemma);
+    /// `.success` = the job built from the folder; `.failure` = the folder is set but unusable and the job
+    /// fails with its message. Set by `AppModel`.
+    public var customRewriter: (@Sendable () -> Result<EngineWeights, CustomRewriterFolderError>?)?
     /// The shared model store: job leases (a job reads its models under a lease) and the warm engine's leases.
     public let models: ModelSource
 
@@ -578,9 +582,23 @@ public final class GenerationQueue: @unchecked Sendable {
                 return
             }
 
-            let rewriterInstalled = await models.isInstalled(.rewriter)
-            if !rewriterInstalled {
-                let reason = "Rewriter model (Gemma 4 E4B) is not installed"
+            // The rewriter is the developer's custom folder when the Settings toggle is on; the store Gemma otherwise.
+            let custom = customRewriter?()
+            let rewriterReady: Bool
+            let rewriterUnavailableReason: String
+            switch custom {
+            case .some(.success):
+                rewriterReady = true
+                rewriterUnavailableReason = ""
+            case .some(.failure(let error)):
+                rewriterReady = false
+                rewriterUnavailableReason = error.localizedDescription
+            case .none:
+                rewriterReady = await models.isInstalled(.rewriter)
+                rewriterUnavailableReason = "Rewriter model (Gemma 4 E4B) is not installed"
+            }
+            if !rewriterReady {
+                let reason = rewriterUnavailableReason
                 if isIdeogram {
                     if let updated = try? store.updateGenerationRewrite(
                         id: runningJob.id,
@@ -616,14 +634,25 @@ public final class GenerationQueue: @unchecked Sendable {
                 let rewriteOutcome: EngineRewriteOutcome
                 var rewriterLease: JobLease?
                 do {
-                    let lease = try await models.acquire(.rewriter)
-                    rewriterLease = lease
-                    let rewriteReq = EngineRewriteRequest(
-                        id: runningJob.id,
-                        weights: try lease.engineWeights(),
-                        target: model.family.rawValue,
-                        prompt: runningJob.prompt
-                    )
+                    let rewriteReq: EngineRewriteRequest
+                    if case .some(.success(let weights)) = custom {
+                        // A folder job has no store lease: the engine keeps the rewriter resident like any other.
+                        rewriteReq = EngineRewriteRequest(
+                            id: runningJob.id,
+                            weights: weights,
+                            target: model.family.rawValue,
+                            prompt: runningJob.prompt
+                        )
+                    } else {
+                        let lease = try await models.acquire(.rewriter)
+                        rewriterLease = lease
+                        rewriteReq = EngineRewriteRequest(
+                            id: runningJob.id,
+                            weights: try lease.engineWeights(),
+                            target: model.family.rawValue,
+                            prompt: runningJob.prompt
+                        )
+                    }
                     rewriteOutcome = try await engine.rewrite(rewriteReq) { [weak self] event in
                         guard let self else { return }
                         if case .loading(_, let comp) = event {
