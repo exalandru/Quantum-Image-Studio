@@ -1213,6 +1213,7 @@ private func run() throws {
     case "anima": try runAnima(args)
     case "moss": try runMoss(args)
     case "upscale": try runUpscale(args)
+    case "na3d-spike": runNA3DSpike(args)
     case "ltx25":
         let done = DispatchSemaphore(value: 0)
         var failure: Error?
