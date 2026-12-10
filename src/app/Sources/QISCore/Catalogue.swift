@@ -257,6 +257,8 @@ public struct EngineGenerateRequest: Codable, Equatable, Sendable {
     public var initImage: EngineGenerateInit?
     public var references: [String]?
     public var preview: Bool?
+    /// Krea 2 style LoRAs (`krea2` only), in job order; nil when none apply.
+    public var loras: [EngineLoRA]?
 
     enum CodingKeys: String, CodingKey {
         case cmd
@@ -277,6 +279,7 @@ public struct EngineGenerateRequest: Codable, Equatable, Sendable {
         case initImage = "init"
         case references
         case preview
+        case loras
     }
 
     public func toJSONData() throws -> Data {
@@ -316,6 +319,7 @@ public enum CatalogueRequestError: Error, LocalizedError, Equatable {
     case tooManyReferenceImages(count: Int, max: Int, modelID: String)
     case invalidReferenceImagePath(String)
     case cannotCombineInitAndReferences
+    case invalidLoRA(String)
     case unsupportedParameter(parameter: String, family: ModelFamily)
     case serializationFailed
 
@@ -363,6 +367,8 @@ public enum CatalogueRequestError: Error, LocalizedError, Equatable {
             return "Reference image path must be an absolute path, got '\(path)'"
         case .cannotCombineInitAndReferences:
             return "Cannot combine 'init' (image-to-image) with 'references'"
+        case .invalidLoRA(let msg):
+            return msg
         case .unsupportedParameter(let param, let family):
             return "Parameter '\(param)' is not supported by family '\(family.rawValue)'"
         case .serializationFailed:
@@ -744,7 +750,8 @@ public enum Catalogue {
         model: ModelEntry,
         parameters: GenerationParameters,
         weights: EngineWeights,
-        images: [EngineGenerateImageTarget]
+        images: [EngineGenerateImageTarget],
+        loras: [EngineLoRA] = []
     ) throws -> EngineGenerateRequest {
         guard model.status == .available else {
             throw CatalogueRequestError.modelNotAvailable(id: model.id, status: model.status)
@@ -820,6 +827,28 @@ public enum Catalogue {
         }
 
         let wireWeights = weights
+        // Style LoRAs: krea2 only; a weight of 0 is not sent; the engine takes 0…2.
+        var lorasOut: [EngineLoRA]?
+        if !loras.isEmpty {
+            guard model.family == .krea2 else {
+                throw CatalogueRequestError.unsupportedParameter(parameter: "loras", family: model.family)
+            }
+            var seenLoRAs = Set<String>()
+            var kept: [EngineLoRA] = []
+            for l in loras {
+                guard !l.modelId.isEmpty, seenLoRAs.insert(l.modelId).inserted else {
+                    throw CatalogueRequestError.invalidLoRA("Style '\(l.modelId)' is empty or listed twice")
+                }
+                guard l.weight.isFinite, l.weight >= 0, l.weight <= 2 else {
+                    throw CatalogueRequestError.invalidLoRA("Style weight (\(l.weight)) must be a finite number in 0...2")
+                }
+                guard !l.files.isEmpty, l.files.allSatisfy({ $0.value.hasPrefix("/") }) else {
+                    throw CatalogueRequestError.invalidLoRA("Style '\(l.modelId)' needs its files as absolute paths")
+                }
+                if l.weight > 0 { kept.append(l) }
+            }
+            lorasOut = kept.isEmpty ? nil : kept
+        }
         var stepsOut: Int?
         var samplerOut: String?
         var presetOut: String?
@@ -1054,7 +1083,8 @@ public enum Catalogue {
             minArea: minAreaOut,
             initImage: initOut,
             references: referencesOut,
-            preview: parameters.preview
+            preview: parameters.preview,
+            loras: lorasOut
         )
     }
 }

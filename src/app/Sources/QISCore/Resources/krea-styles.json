@@ -1,0 +1,70 @@
+{
+  "schema": "krea-styles/1",
+  "base": "krea-2-turbo",
+  "previewCredit": "Style previews: Krea (Krea 2 LoRA collection)",
+  "styles": [
+    {
+      "modelId": "krea-2-lora-retroanime",
+      "displayName": "Retro anime",
+      "trigger": "Purple retro anime style",
+      "preview": "krea-style-krea-2-lora-retroanime.jpg",
+      "defaultWeight": 1.0
+    },
+    {
+      "modelId": "krea-2-lora-neondrip",
+      "displayName": "Neon drip",
+      "trigger": "Textured abstract style",
+      "preview": "krea-style-krea-2-lora-neondrip.jpg",
+      "defaultWeight": 1.0
+    },
+    {
+      "modelId": "krea-2-lora-sunsetblur",
+      "displayName": "Sunset blur",
+      "trigger": "ethereal motion blur style",
+      "preview": "krea-style-krea-2-lora-sunsetblur.jpg",
+      "defaultWeight": 1.0
+    },
+    {
+      "modelId": "krea-2-lora-vintagetarot",
+      "displayName": "Vintage tarot",
+      "trigger": "vintage tarot style",
+      "preview": "krea-style-krea-2-lora-vintagetarot.jpg",
+      "defaultWeight": 1.0
+    },
+    {
+      "modelId": "krea-2-lora-rainywindow",
+      "displayName": "Rainy window",
+      "trigger": "rainy window style",
+      "preview": "krea-style-krea-2-lora-rainywindow.jpg",
+      "defaultWeight": 1.0
+    },
+    {
+      "modelId": "krea-2-lora-darkbrush",
+      "displayName": "Dark brush",
+      "trigger": "monochrome ink wash style",
+      "preview": "krea-style-krea-2-lora-darkbrush.jpg",
+      "defaultWeight": 1.0
+    },
+    {
+      "modelId": "krea-2-lora-dotmatrix",
+      "displayName": "Dot matrix",
+      "trigger": "Monochrome stippling style",
+      "preview": "krea-style-krea-2-lora-dotmatrix.jpg",
+      "defaultWeight": 1.0
+    },
+    {
+      "modelId": "krea-2-lora-kidsdrawing",
+      "displayName": "Kid’s drawing",
+      "trigger": "naive expressive sketch style",
+      "preview": "krea-style-krea-2-lora-kidsdrawing.jpg",
+      "defaultWeight": 1.0
+    },
+    {
+      "modelId": "krea-2-lora-softwatercolor",
+      "displayName": "Soft watercolor",
+      "trigger": "Art Deco watercolor style",
+      "preview": "krea-style-krea-2-lora-softwatercolor.jpg",
+      "defaultWeight": 1.0
+    }
+  ]
+}

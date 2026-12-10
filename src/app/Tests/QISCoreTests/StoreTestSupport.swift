@@ -128,6 +128,16 @@ final class TestStoreEnv {
         _ = try cat.add(modelId: id, displayName: "Qwen3-VL-32B Text Encoder", license: License(id: "apache-2.0", name: "Apache License 2.0", acceptance: .none, contentFilter: .none), release: 2, variants: variants)
     }
 
+    /// The nine Krea 2 style LoRAs (native, one `lora/model.safetensors` each), as QuantumPublish's `krea-lora` publishes them.
+    static func addKreaStyles(to cat: MemoryCatalogue) throws {
+        for style in KreaStyleCatalogue.bundled.styles {
+            let id = style.modelId
+            try cat.add(modelId: id, displayName: "Krea 2 LoRA · \(style.displayName)", license: License(id: "krea-2-community", name: "Krea 2 Community License", acceptance: .none, contentFilter: .none), release: 1, variants: [.init(variant: .native, files: [
+                .init(remote: "\(id)/lora/model.safetensors", logical: "lora/model.safetensors", component: "lora", data: data("\(id):lora/model.safetensors", 4096)),
+            ])])
+        }
+    }
+
     static func make(freeBytes: Int64 = 1 << 40) async throws -> TestStoreEnv {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("qis-store-\(UUID().uuidString)", isDirectory: true)
         let transport = MemoryTransport()
@@ -154,6 +164,7 @@ final class TestStoreEnv {
             .init(remote: "gemma/tokenizer/tokenizer_config.json", logical: "tokenizer/tokenizer_config.json", component: "tokenizer", data: data("gemma-4-e4b-it:tokenizer/tokenizer_config.json")),
         ])])
         try addEncoder(to: cat)
+        try addKreaStyles(to: cat)
         try cat.publish()
         for file in animaSource.files { transport.register(try file.url().absoluteString, upstreamData(file)) }
         for file in h3Source.files { transport.register(try file.url().absoluteString, upstreamData(file)) }

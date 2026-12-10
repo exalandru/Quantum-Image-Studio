@@ -11,6 +11,96 @@
       "role": "Fast distilled text to image · 12.9B image model + 4B text encoder"
     },
     {
+      "modelId": "krea-2-lora-retroanime",
+      "minRelease": 1,
+      "defaultVariant": "native",
+      "optional": true,
+      "section": "Image models",
+      "sectionHint": "install the ones you create with",
+      "group": "Krea 2 styles",
+      "role": "Style for Krea 2 Turbo · Purple retro anime style"
+    },
+    {
+      "modelId": "krea-2-lora-neondrip",
+      "minRelease": 1,
+      "defaultVariant": "native",
+      "optional": true,
+      "section": "Image models",
+      "sectionHint": "install the ones you create with",
+      "group": "Krea 2 styles",
+      "role": "Style for Krea 2 Turbo · Textured abstract style"
+    },
+    {
+      "modelId": "krea-2-lora-sunsetblur",
+      "minRelease": 1,
+      "defaultVariant": "native",
+      "optional": true,
+      "section": "Image models",
+      "sectionHint": "install the ones you create with",
+      "group": "Krea 2 styles",
+      "role": "Style for Krea 2 Turbo · ethereal motion blur style"
+    },
+    {
+      "modelId": "krea-2-lora-vintagetarot",
+      "minRelease": 1,
+      "defaultVariant": "native",
+      "optional": true,
+      "section": "Image models",
+      "sectionHint": "install the ones you create with",
+      "group": "Krea 2 styles",
+      "role": "Style for Krea 2 Turbo · vintage tarot style"
+    },
+    {
+      "modelId": "krea-2-lora-rainywindow",
+      "minRelease": 1,
+      "defaultVariant": "native",
+      "optional": true,
+      "section": "Image models",
+      "sectionHint": "install the ones you create with",
+      "group": "Krea 2 styles",
+      "role": "Style for Krea 2 Turbo · rainy window style"
+    },
+    {
+      "modelId": "krea-2-lora-darkbrush",
+      "minRelease": 1,
+      "defaultVariant": "native",
+      "optional": true,
+      "section": "Image models",
+      "sectionHint": "install the ones you create with",
+      "group": "Krea 2 styles",
+      "role": "Style for Krea 2 Turbo · monochrome ink wash style"
+    },
+    {
+      "modelId": "krea-2-lora-dotmatrix",
+      "minRelease": 1,
+      "defaultVariant": "native",
+      "optional": true,
+      "section": "Image models",
+      "sectionHint": "install the ones you create with",
+      "group": "Krea 2 styles",
+      "role": "Style for Krea 2 Turbo · Monochrome stippling style"
+    },
+    {
+      "modelId": "krea-2-lora-kidsdrawing",
+      "minRelease": 1,
+      "defaultVariant": "native",
+      "optional": true,
+      "section": "Image models",
+      "sectionHint": "install the ones you create with",
+      "group": "Krea 2 styles",
+      "role": "Style for Krea 2 Turbo · naive expressive sketch style"
+    },
+    {
+      "modelId": "krea-2-lora-softwatercolor",
+      "minRelease": 1,
+      "defaultVariant": "native",
+      "optional": true,
+      "section": "Image models",
+      "sectionHint": "install the ones you create with",
+      "group": "Krea 2 styles",
+      "role": "Style for Krea 2 Turbo · Art Deco watercolor style"
+    },
+    {
       "modelId": "qwen-image-2.1",
       "minRelease": 1,
       "defaultVariant": "q8",

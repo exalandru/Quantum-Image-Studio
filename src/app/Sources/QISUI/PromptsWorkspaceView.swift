@@ -299,6 +299,10 @@ private struct FeedEntryCard: View {
                     if let variant = root.params.variant {
                         Tag(text: app.variantDisplayName(variant))
                     }
+                    ForEach(root.styles, id: \.modelId) { st in
+                        Tag(text: app.styleCatalogue.tagLabel(st), style: .acc, systemImage: "paintpalette")
+                            .accessibilityIdentifier("feed.style.\(st.modelId)")
+                    }
                     Tag(text: "\(root.width)×\(root.height)", mono: true)
                     if root.steps > 0 {
                         Tag(text: "\(root.steps) steps", mono: true)

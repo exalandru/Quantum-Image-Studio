@@ -281,6 +281,7 @@ public final class GenerationQueue: @unchecked Sendable {
                 params: generation.params,
                 seeds: concreteSeeds,
                 contextImage: generation.contextImage,
+                styles: generation.styles,
                 createdAt: generation.createdAt
             )
         }
@@ -466,6 +467,18 @@ public final class GenerationQueue: @unchecked Sendable {
                 id: runningJob.id,
                 status: .failed,
                 error: "code: weights — \(ModelNeed.generation(model, variant: fiboVariant)?.title ?? model.label) is not installed. Install it from Models… in the toolbar."
+            )
+            return
+        }
+
+        // 2b. Krea 2 styles: the ones that count (known, weight above 0) must be installed too; a job never downloads them
+        let effectiveStyles = model.family == .krea2 ? KreaStyleCatalogue.bundled.effective(runningJob.styles) : []
+        let styleNeed = ModelNeed.styles(effectiveStyles)
+        if let styleNeed, !(await models.isInstalled(styleNeed)) {
+            finish(
+                id: runningJob.id,
+                status: .failed,
+                error: "code: weights — \(styleNeed.title) are not installed. Install them from Models… in the toolbar."
             )
             return
         }
@@ -697,6 +710,11 @@ public final class GenerationQueue: @unchecked Sendable {
             return
         }
 
+        // The stored prompt stays the user's text; the job's prompt ends with each applied style's trigger, in order.
+        if !effectiveStyles.isEmpty {
+            effectivePrompt = KreaStyleCatalogue.bundled.jobPrompt(effectivePrompt, applied: effectiveStyles)
+        }
+
         // 6. Build single PROTOCOL.md generate request (with live preview enabled)
         let genParams: GenerationParameters
         switch model.family {
@@ -819,14 +837,23 @@ public final class GenerationQueue: @unchecked Sendable {
             finish(id: runningJob.id, status: .failed, error: "code: weights — \(error.localizedDescription)")
             return
         }
+        var styleLease: JobLease?
         do {
+            var loras: [EngineLoRA] = []
+            if let styleNeed {
+                let lease = try await models.acquire(styleNeed)
+                styleLease = lease
+                loras = try lease.engineWeights().loras(weights: effectiveStyles)
+            }
             request = try Catalogue.buildGenerateRequest(
                 model: model,
                 parameters: genParams,
                 weights: try genLease.engineWeights(),
-                images: targets
+                images: targets,
+                loras: loras
             )
         } catch {
+            await styleLease?.release()
             await genLease.release()
             finish(id: runningJob.id, status: .failed, error: error.localizedDescription)
             return
@@ -860,10 +887,13 @@ public final class GenerationQueue: @unchecked Sendable {
                 self.handleEngineEvent(event, job: runningJob, tracker: tracker)
             }
         } catch {
+            await styleLease?.release()
             await genLease.release()
             finish(id: runningJob.id, status: .failed, error: error.localizedDescription)
             return
         }
+        // The engine reads the adapter files while it loads them; the adapters stay in its memory, not the leases.
+        await styleLease?.release()
 
         // The warm engine keeps this family loaded when it is still running: its lease stays until it unloads or exits (I5).
         if case .died = outcome { await genLease.release() } else { await keepWarm(genLease, in: .diffusion) }

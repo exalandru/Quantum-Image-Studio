@@ -206,11 +206,17 @@ struct Tag: View {
     var style: TagStyle = .plain
     var mono = false
     var dotColor: Color? = nil
+    var systemImage: String? = nil
 
     var body: some View {
         HStack(spacing: Theme.s1) {
             if let dotColor {
                 ModelDot(color: dotColor)
+            }
+            if let systemImage {
+                Image(systemName: systemImage)
+                    .font(.system(size: 11, weight: .regular))
+                    .foregroundStyle(fg)
             }
             Text(text)
                 .font(mono ? Theme.mono : Theme.fontXS())

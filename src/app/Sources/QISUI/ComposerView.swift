@@ -39,6 +39,7 @@ struct ComposerView: View {
                         app.showModelMenu.toggle()
                         app.showSettingsPopover = false
                         app.showQueuePopover = false
+                        app.showStylePopover = false
                     } label: {
                         HStack(spacing: Theme.s2) {
                             ModelDot(color: Theme.modelColor(for: model.family))
@@ -68,11 +69,17 @@ struct ComposerView: View {
                         }
                     }
 
+                    // Style button right beside the model picker (Krea 2 Turbo only) + upward popover
+                    if app.supportsStyles {
+                        StyleButton(app: app)
+                    }
+
                     // Generation settings button + upward popover
                     Button {
                         app.showSettingsPopover.toggle()
                         app.showModelMenu = false
                         app.showQueuePopover = false
+                        app.showStylePopover = false
                     } label: {
                         HStack(spacing: Theme.s1) {
                             Image(systemName: "slider.horizontal.3")
@@ -168,6 +175,7 @@ struct ComposerView: View {
                                 .lineLimit(1)
                             if app.generateErrorLabel == nil
                                 && app.installState(for: model) != .notDownloaded
+                                && !app.needsStyleDownload
                                 && !(Catalogue.referenceImageBehavior(for: model) == .unsupported && !app.composerReferenceFilenames.isEmpty) {
                                 KbdBadge(text: "⌘↩", dark: true)
                             }

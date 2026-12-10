@@ -532,8 +532,31 @@ while true {
         let height = (obj["height"] as? Int) ?? 512
         let steps = Int(env["FAKE_ENGINE_STEPS"] ?? "") ?? ((obj["steps"] as? Int) ?? 4)
         let images = (obj["images"] as? [[String: Any]]) ?? []
+        // PROTOCOL.md `loras`: krea2 only, objects {modelId, weight 0...2, files}; accepted and echoed in `done`.
+        var echoedLoRAs: [[String: Any]]?
+        var lorasError: String?
+        if let raw = obj["loras"] {
+            if family != "krea2" {
+                lorasError = "loras is only valid for krea2"
+            } else if let list = raw as? [[String: Any]] {
+                var echoed: [[String: Any]] = []
+                for l in list {
+                    guard let mid = l["modelId"] as? String, !mid.isEmpty,
+                          let w = (l["weight"] as? NSNumber)?.doubleValue, w.isFinite, w >= 0, w <= 2,
+                          let files = l["files"] as? [String: String], !files.isEmpty,
+                          files.values.allSatisfy({ $0.hasPrefix("/") })
+                    else { lorasError = "invalid loras entry"; break }
+                    echoed.append(["modelId": mid, "weight": w, "files": files])
+                }
+                if lorasError == nil { echoedLoRAs = echoed }
+            } else {
+                lorasError = "loras must be an array of objects"
+            }
+        }
 
-        if mode == "hang" {
+        if let lorasError {
+            emit(["event": "error", "id": id, "code": "invalid", "message": lorasError])
+        } else if mode == "hang" {
             while true {
                 cond.lock()
                 let q = quitRequested
@@ -616,14 +639,16 @@ while true {
             if wasCancelled {
                 emit(["event": "cancelled", "id": id, "completed": completed])
             } else {
-                emit([
+                var donePayload: [String: Any] = [
                     "event": "done",
                     "id": id,
                     "width": width,
                     "height": height,
                     "seconds": 0.1,
                     "peakMemoryGB": 1.25,
-                ])
+                ]
+                if let echoedLoRAs { donePayload["loras"] = echoedLoRAs }
+                emit(donePayload)
             }
         }
     }

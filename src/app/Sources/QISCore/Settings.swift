@@ -88,6 +88,8 @@ public struct Settings: Codable, Equatable, Sendable {
     /// Persisted Anima variant (`"aesthetic"` or `"turbo"`).
     public var composerAnimaVariant: String?
     public var composerFibo2Variant: String?
+    /// Krea 2 styles applied in the composer, in order (kept like the other per-model composer settings).
+    public var composerStyles: [AppliedStyle]
     /// Persisted Enhance toggle state in the composer.
     public var composerEnhance: Bool
     /// Last chosen upscaler model (`"photo"` or `"illustration"`) per source kind (`"anima"` or `"other"`).
@@ -107,6 +109,7 @@ public struct Settings: Codable, Equatable, Sendable {
         composerResolutionMP: Double? = nil,
         composerAnimaVariant: String? = nil,
         composerFibo2Variant: String? = nil,
+        composerStyles: [AppliedStyle] = [],
         composerEnhance: Bool = false,
         upscaleModelByKind: [String: String] = [:],
         upscaleScale: Int? = nil,
@@ -121,6 +124,7 @@ public struct Settings: Codable, Equatable, Sendable {
         self.composerResolutionMP = composerResolutionMP
         self.composerAnimaVariant = composerAnimaVariant
         self.composerFibo2Variant = composerFibo2Variant
+        self.composerStyles = composerStyles
         self.composerEnhance = composerEnhance
         self.upscaleModelByKind = upscaleModelByKind
         self.upscaleScale = upscaleScale
@@ -140,6 +144,7 @@ public struct Settings: Codable, Equatable, Sendable {
         case composerResolutionMP
         case composerAnimaVariant
         case composerFibo2Variant
+        case composerStyles
         case composerEnhance
         case upscaleModelByKind
         case upscaleScale
@@ -185,6 +190,10 @@ public struct Settings: Codable, Equatable, Sendable {
             String.self,
             forKey: DynamicCodingKey(stringValue: KnownKey.composerFibo2Variant.rawValue)
         )
+        self.composerStyles = try container.decodeIfPresent(
+            [AppliedStyle].self,
+            forKey: DynamicCodingKey(stringValue: KnownKey.composerStyles.rawValue)
+        ) ?? []
         self.composerEnhance = try container.decodeIfPresent(
             Bool.self,
             forKey: DynamicCodingKey(stringValue: KnownKey.composerEnhance.rawValue)
@@ -235,6 +244,9 @@ public struct Settings: Codable, Equatable, Sendable {
         }
         if let composerFibo2Variant {
             try container.encode(composerFibo2Variant, forKey: DynamicCodingKey(stringValue: KnownKey.composerFibo2Variant.rawValue))
+        }
+        if !composerStyles.isEmpty {
+            try container.encode(composerStyles, forKey: DynamicCodingKey(stringValue: KnownKey.composerStyles.rawValue))
         }
         try container.encode(composerEnhance, forKey: DynamicCodingKey(stringValue: KnownKey.composerEnhance.rawValue))
         if !upscaleModelByKind.isEmpty {

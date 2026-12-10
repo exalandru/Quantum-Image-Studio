@@ -72,6 +72,7 @@ struct ToolbarView: View {
                     app.showQueuePopover.toggle()
                     app.showModelMenu = false
                     app.showSettingsPopover = false
+                    app.showStylePopover = false
                 } label: {
                     HStack(spacing: 8) {
                         if runningCount > 0 {

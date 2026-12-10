@@ -143,13 +143,14 @@ public struct MainView: View {
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                                 // Dismiss popovers when clicking outside
-                                if app.showModelMenu || app.showSettingsPopover || app.showQueuePopover {
+                                if app.showModelMenu || app.showSettingsPopover || app.showQueuePopover || app.showStylePopover {
                                     Color.black.opacity(0.001)
                                         .ignoresSafeArea()
                                         .onTapGesture {
                                             app.showModelMenu = false
                                             app.showSettingsPopover = false
                                             app.showQueuePopover = false
+                                            app.showStylePopover = false
                                         }
                                 }
 

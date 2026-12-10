@@ -289,7 +289,7 @@ final class UpscaleTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let paths = Paths(root: root)
         let store = try Store(paths: paths)
-        XCTAssertEqual(try store.schemaVersion(), 2)
+        XCTAssertEqual(try store.schemaVersion(), Store.latestSchemaVersion)
 
         let proj = try store.createProject(title: "Derived Store")
         let srcGen = try store.appendGeneration(

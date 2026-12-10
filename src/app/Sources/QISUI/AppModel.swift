@@ -160,10 +160,15 @@ public final class AppModel {
     public var composerEnhance: Bool = false {
         didSet { persistComposerSettings() }
     }
+    /// Krea 2 styles applied in the composer, in order (persisted with the other composer settings).
+    public var composerStyles: [AppliedStyle] = [] {
+        didSet { persistComposerSettings() }
+    }
     private var suppressComposerPersistence: Bool = true
 
     // Popovers & overlays
     public var showModelMenu: Bool = false
+    public var showStylePopover: Bool = false
     public var showSettingsPopover: Bool = false
     public var showQueuePopover: Bool = false
     public var upscaleTarget: ProjectGroupImage? = nil
@@ -285,6 +290,7 @@ public final class AppModel {
             self.fibo2Variant = savedFibo2
         }
         self.composerEnhance = loadedSettings.composerEnhance
+        self.composerStyles = KreaStyleCatalogue.bundled.sanitized(loadedSettings.composerStyles)
         self.suppressComposerPersistence = false
 
         syncComposerDefaults(for: selectedModelID)
@@ -719,7 +725,69 @@ public final class AppModel {
         settings.composerAnimaVariant = animaVariant
         settings.composerFibo2Variant = fibo2Variant
         settings.composerEnhance = composerEnhance
+        settings.composerStyles = composerStyles
         try? settings.save(to: paths.settingsURL)
+    }
+
+    // MARK: - Krea 2 styles
+
+    public var styleCatalogue: KreaStyleCatalogue { KreaStyleCatalogue.bundled }
+
+    /// The Style button shows for models that take style LoRAs (Krea 2 Turbo).
+    public var supportsStyles: Bool { selectedModel.family == .krea2 }
+
+    /// The composer's styles that count for a job (weight above 0), in order; empty for a model without styles.
+    public var effectiveComposerStyles: [AppliedStyle] {
+        supportsStyles ? styleCatalogue.effective(composerStyles) : []
+    }
+
+    public func appliedStyle(_ id: String) -> AppliedStyle? { composerStyles.first { $0.modelId == id } }
+
+    /// Click on a card: applies the style at its default weight, or removes it.
+    public func toggleStyle(_ id: String) {
+        guard let style = styleCatalogue.style(id) else { return }
+        if let idx = composerStyles.firstIndex(where: { $0.modelId == id }) {
+            composerStyles.remove(at: idx)
+        } else {
+            composerStyles.append(AppliedStyle(modelId: id, weight: KreaStyleCatalogue.clampedWeight(style.defaultWeight)))
+        }
+    }
+
+    public func setStyleWeight(_ id: String, _ weight: Double) {
+        guard let idx = composerStyles.firstIndex(where: { $0.modelId == id }) else { return }
+        composerStyles[idx].weight = KreaStyleCatalogue.clampedWeight((weight * 20).rounded() / 20)
+    }
+
+    public func removeStyle(_ id: String) { composerStyles.removeAll { $0.modelId == id } }
+    public func clearStyles() { composerStyles = [] }
+
+    /// The Models row that holds the styles (they install together as one group).
+    var styleNeed: ModelNeed? { ModelNeed.styles(styleCatalogue.styles.map { AppliedStyle(modelId: $0.modelId, weight: 1) }) }
+
+    /// True when the styles are on disk for this app (the group row is installed as a whole).
+    public var stylesInstalled: Bool { styleNeed.map { modelSource.isInstalled($0) } ?? false }
+
+    /// True when the Krea model is ready but a style that counts is not: Generate becomes "Download style".
+    public var needsStyleDownload: Bool {
+        !effectiveComposerStyles.isEmpty && !stylesInstalled && installState(for: selectedModel) != .notDownloaded
+    }
+
+    /// `235 MB` size tag of a style from the catalogue (nil when the catalogue is not known yet).
+    public func styleSizeLabel(_ id: String) -> String? {
+        guard let bytes = modelSource.models.catalogue?.models.first(where: { $0.modelId == id })?
+            .variants["native"].flatMap({ $0.totalBytes ?? $0.estimatedBytes }), bytes > 0 else { return nil }
+        return Self.formatStyleBytes(bytes)
+    }
+
+    static func formatStyleBytes(_ bytes: Int64) -> String {
+        let mb = Double(bytes) / 1_000_000
+        return mb >= 1000 ? String(format: "%.1f GB", mb / 1000) : "\(Int(mb.rounded())) MB"
+    }
+
+    /// Opens the Models sheet on the styles row (a style that is not installed is installed there).
+    public func openModelsForStyles() {
+        guard let need = styleNeed else { openModels(); return }
+        openModels(focus: focus(for: need, requestedBy: "Styles"))
     }
 
     public var isEnhanceLockedForSelectedModel: Bool {
@@ -1074,6 +1142,9 @@ public final class AppModel {
         if state == .notDownloaded {
             return "Get \(selectedModel.label)…"
         }
+        if needsStyleDownload {
+            return "Download style"
+        }
         if !composerReferenceFilenames.isEmpty {
             switch Catalogue.referenceImageBehavior(for: selectedModel) {
             case .edit(let maxImages) where composerReferenceFilenames.count > maxImages:
@@ -1096,6 +1167,11 @@ public final class AppModel {
         let state = installState(for: model)
         if state == .notDownloaded {
             openModels(forMissing: model)
+            return
+        }
+        if needsStyleDownload {
+            showStylePopover = false
+            openModelsForStyles()
             return
         }
 
@@ -1218,7 +1294,8 @@ public final class AppModel {
             params: params,
             seeds: seeds,
             contextImage: contextImage,
-            createdAt: Date().timeIntervalSince1970
+            createdAt: Date().timeIntervalSince1970,
+            styles: effectiveComposerStyles
         )
 
         do {
@@ -1263,6 +1340,7 @@ public final class AppModel {
         showModelMenu = false
         showSettingsPopover = false
         showQueuePopover = false
+        showStylePopover = false
         refreshWeightsAndDisk()
         let srcGen = sourceGeneration(for: item)
         upscaleModel = Upscalers.initialModel(
@@ -1405,6 +1483,8 @@ public final class AppModel {
                 ?? (generation.rewrittenPrompt != nil || generation.rewriteError != nil)
             composerEnhance = restoredEnhance
         }
+        // Styles come back with the settings (the prompt does not get their triggers: it is the user's text).
+        if resolvedModel.family == .krea2 { composerStyles = styleCatalogue.sanitized(generation.styles) }
         if generation.steps > 0 { steps = generation.steps }
         imageCount = max(1, min(16, generation.n))
 
@@ -1500,7 +1580,8 @@ public final class AppModel {
             params: params,
             seeds: [],
             contextImage: item.storedImage.filename,
-            createdAt: Date().timeIntervalSince1970
+            createdAt: Date().timeIntervalSince1970,
+            styles: sourceGen.styles
         )
 
         do {
@@ -1595,7 +1676,8 @@ public final class AppModel {
             steps: stepsToUse,
             params: generation.params,
             seeds: [],
-            createdAt: Date().timeIntervalSince1970
+            createdAt: Date().timeIntervalSince1970,
+            styles: generation.styles
         )
 
         do {

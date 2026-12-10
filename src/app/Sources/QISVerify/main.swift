@@ -10,6 +10,9 @@ import SwiftUI
 ///      Full workspace capture at 1440x900.
 ///   2. `QIS_DATA_ROOT=<library copy> qis-verify --readme-shots <project-title-prefix> <out-dir>`
 ///      The README screenshots.
+///   4. `QP_STORE_ROOT=<temp store> qis-verify --styles-shots <out-dir>`
+///      The composer with the Style button, the styles popover and a feed entry with style tags (`styles-*.png`), on a fresh
+///      data root. Generates nothing.
 ///   3. `QP_STORE_ROOT=<temp store> qis-verify --models-shots <out-dir>`
 ///      The Models sheet (`models.png`) and the sheet opened from the composer by a missing model (`models-needed.png`),
 ///      through the same `AppModel` calls the toolbar and the Generate button make. Loads no model.
@@ -30,6 +33,12 @@ enum QISVerifyCLI {
                 exit(2)
             }
             mode = .readmeShots(projectTitlePrefix: args[2], outDir: URL(fileURLWithPath: args[3], isDirectory: true))
+        } else if args[1] == "--styles-shots" {
+            guard args.count >= 3 else {
+                fputs("Usage: QP_STORE_ROOT=<temp store> qis-verify --styles-shots <out-dir>\n", stderr)
+                exit(2)
+            }
+            mode = .stylesShots(outDir: URL(fileURLWithPath: args[2], isDirectory: true))
         } else if args[1] == "--models-shots" {
             guard args.count >= 3 else {
                 fputs("Usage: QP_STORE_ROOT=<temp store> qis-verify --models-shots <out-dir>\n", stderr)
@@ -66,6 +75,7 @@ enum VerifyMode {
     case fullWorkspace(outDir: URL)
     case readmeShots(projectTitlePrefix: String, outDir: URL)
     case modelsShots(outDir: URL)
+    case stylesShots(outDir: URL)
 }
 
 @MainActor
@@ -81,7 +91,10 @@ final class VerifyDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let modelPaths: Paths
-        if case .modelsShots = mode {
+        var freshRoot = false
+        if case .modelsShots = mode { freshRoot = true }
+        if case .stylesShots = mode { freshRoot = true }
+        if freshRoot {
             // A fresh app data root: no library, no generations.
             let tmp = FileManager.default.temporaryDirectory
                 .appendingPathComponent("qis-verify-\(UUID().uuidString)", isDirectory: true)
@@ -119,6 +132,8 @@ final class VerifyDelegate: NSObject, NSApplicationDelegate {
                 await runReadmeShotsCapture(app: model, win: win, projectTitlePrefix: prefix, outputDir: outDir)
             case .modelsShots(let outDir):
                 await runModelsShotsCapture(app: model, win: win, outputDir: outDir)
+            case .stylesShots(let outDir):
+                await runStylesShotsCapture(app: model, win: win, outputDir: outDir)
             }
         }
     }
@@ -146,6 +161,52 @@ final class VerifyDelegate: NSObject, NSApplicationDelegate {
         try? await Task.sleep(nanoseconds: 1_500_000_000)
         captureWindowRegion(win: win, to: outputDir.appendingPathComponent("models-needed.png"))
         fputs("[qis-verify] captured models-needed.png (focus: \(app.models.focus?.target ?? "nil") — \(app.models.focus?.reason ?? "nil"))\n", stderr)
+        app.shutdownOnQuit()
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        NSApp.terminate(nil)
+    }
+
+    /// The Krea styles: composer (no style), the popover with two styles applied, the composer with them, and a feed entry
+    /// with its style tags. A fresh data root and the store at `QP_STORE_ROOT`; nothing is generated.
+    private func runStylesShotsCapture(app: AppModel, win: NSWindow, outputDir: URL) async {
+        try? FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
+        setWindowSize(win, width: 1440, height: 900)
+        try? await Task.sleep(nanoseconds: 450_000_000)
+        await app.modelSource.start()
+        app.selectModel("krea-2-turbo")
+        // A finished generation that used two styles, with a small image, for the feed entry's tags.
+        if let project = app.createNewProject(title: "Styles"),
+           let gen = try? app.store.appendGeneration(
+               projectID: project.id, prompt: "a lighthouse at dusk", modelID: "krea-2-turbo", n: 1, width: 1024, height: 1024, steps: 8,
+               params: GenerationParams(aspect: "1:1", orientation: "landscape", enhance: false), seeds: [7],
+               styles: [AppliedStyle(modelId: "krea-2-lora-retroanime", weight: 1.0), AppliedStyle(modelId: "krea-2-lora-sunsetblur", weight: 0.6)]) {
+            _ = try? app.store.transitionGeneration(id: gen.id, to: .running)
+            let name = "\(UUID().uuidString.lowercased()).png"
+            if let src = app.styleCatalogue.styles.first.flatMap({ app.styleCatalogue.previewURL($0) }),
+               let img = NSImage(contentsOf: src), let tiff = img.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
+               let png = rep.representation(using: .png, properties: [:]) {
+                try? FileManager.default.createDirectory(at: app.paths.imagesDir, withIntermediateDirectories: true)
+                try? png.write(to: app.paths.imagesDir.appendingPathComponent(name))
+                _ = try? app.store.addImage(generationID: gen.id, position: 0, filename: name, seed: 7, width: 320, height: 320)
+            }
+            _ = try? app.store.transitionGeneration(id: gen.id, to: .completed)
+            app.selectProject(project.id)
+        }
+        app.prompt = "a lighthouse at dusk"
+        try? await Task.sleep(nanoseconds: 1_200_000_000)
+        app.toast = nil
+        captureWindowRegion(win: win, to: outputDir.appendingPathComponent("styles-1-composer.png"))
+        app.toggleStyle("krea-2-lora-retroanime")
+        app.toggleStyle("krea-2-lora-sunsetblur")
+        app.setStyleWeight("krea-2-lora-sunsetblur", 0.6)
+        app.showStylePopover = true
+        try? await Task.sleep(nanoseconds: 900_000_000)
+        captureWindowRegion(win: win, to: outputDir.appendingPathComponent("styles-2-popover.png"))
+        app.showStylePopover = false
+        try? await Task.sleep(nanoseconds: 600_000_000)
+        captureWindowRegion(win: win, to: outputDir.appendingPathComponent("styles-3-applied.png"))
+        fputs("[qis-verify] captured styles shots (styles: \(app.composerStyles.map(\.modelId)), button: \(app.generateButtonTitle))\n", stderr)
+        app.clearStyles()
         app.shutdownOnQuit()
         try? await Task.sleep(nanoseconds: 150_000_000)
         NSApp.terminate(nil)

@@ -191,6 +191,8 @@ public struct Generation: Codable, Equatable, Sendable, Identifiable {
     public var startedAt: Double?
     public var finishedAt: Double?
     public var images: [StoredImage]
+    /// Krea 2 styles applied to this generation, in order (the `styles` JSON column); empty for every other generation.
+    public var styles: [AppliedStyle]
 
     /// True when this generation is an image-to-image refinement (native or imported from QDS).
     public var isRefinement: Bool {
@@ -254,7 +256,8 @@ public struct Generation: Codable, Equatable, Sendable, Identifiable {
         createdAt: Double,
         startedAt: Double? = nil,
         finishedAt: Double? = nil,
-        images: [StoredImage] = []
+        images: [StoredImage] = [],
+        styles: [AppliedStyle] = []
     ) {
         self.id = id
         self.projectID = projectID
@@ -278,6 +281,7 @@ public struct Generation: Codable, Equatable, Sendable, Identifiable {
         self.startedAt = startedAt
         self.finishedAt = finishedAt
         self.images = images
+        self.styles = styles
     }
 }
 
@@ -409,6 +413,12 @@ public final class Store: @unchecked Sendable {
             ALTER TABLE images ADD COLUMN source_filename TEXT;
             CREATE INDEX IF NOT EXISTS images_by_source
                 ON images (source_filename);
+            """
+        ),
+        Migration(
+            version: 3,
+            sql: """
+            ALTER TABLE generations ADD COLUMN styles TEXT;
             """
         ),
     ]
@@ -635,12 +645,14 @@ public final class Store: @unchecked Sendable {
         params: GenerationParams = GenerationParams(),
         seeds: [Int64],
         contextImage: String? = nil,
+        styles: [AppliedStyle] = [],
         createdAt: Double = Date().timeIntervalSince1970
     ) throws -> Generation {
         let genID = id ?? Self.makeID()
         let resolvedGroupID = groupID ?? genID
         let paramsJSON = try encodeJSON(params)
         let seedsJSON = try encodeJSON(seeds)
+        let stylesJSON: String? = styles.isEmpty ? nil : try encodeJSON(styles)
 
         return try withLock {
             try inTransaction {
@@ -665,8 +677,8 @@ public final class Store: @unchecked Sendable {
                         id, project_id, group_id, prompt, negative_prompt,
                         rewritten_prompt, rewrite_error, model_id, kind, n,
                         width, height, steps, params, seeds, context_image,
-                        status, error, created_at, started_at, finished_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', NULL, ?, NULL, NULL);
+                        status, error, created_at, started_at, finished_at, styles
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', NULL, ?, NULL, NULL, ?);
                     """
                 )
                 defer { sqlite3_finalize(stmt) }
@@ -687,6 +699,7 @@ public final class Store: @unchecked Sendable {
                 bindText(stmt, 15, seedsJSON)
                 bindOptionalText(stmt, 16, contextImage)
                 sqlite3_bind_double(stmt, 17, createdAt)
+                bindOptionalText(stmt, 18, stylesJSON)
                 try stepDone(stmt)
 
                 if project.title == nil {
@@ -728,7 +741,7 @@ public final class Store: @unchecked Sendable {
                     id, project_id, group_id, prompt, negative_prompt,
                     rewritten_prompt, rewrite_error, model_id, kind, n,
                     width, height, steps, params, seeds, context_image,
-                    status, error, created_at, started_at, finished_at
+                    status, error, created_at, started_at, finished_at, styles
                 FROM generations
                 WHERE status = 'queued'
                 ORDER BY created_at ASC, rowid ASC;
@@ -759,7 +772,7 @@ public final class Store: @unchecked Sendable {
                     id, project_id, group_id, prompt, negative_prompt,
                     rewritten_prompt, rewrite_error, model_id, kind, n,
                     width, height, steps, params, seeds, context_image,
-                    status, error, created_at, started_at, finished_at
+                    status, error, created_at, started_at, finished_at, styles
                 FROM generations
                 WHERE status = 'queued'
                 ORDER BY created_at ASC, rowid ASC
@@ -785,7 +798,7 @@ public final class Store: @unchecked Sendable {
                     id, project_id, group_id, prompt, negative_prompt,
                     rewritten_prompt, rewrite_error, model_id, kind, n,
                     width, height, steps, params, seeds, context_image,
-                    status, error, created_at, started_at, finished_at
+                    status, error, created_at, started_at, finished_at, styles
                 FROM generations
                 WHERE status IN ('running', 'queued')
                 ORDER BY CASE WHEN status = 'running' THEN 0 ELSE 1 END, created_at ASC, rowid ASC;
@@ -1009,7 +1022,7 @@ public final class Store: @unchecked Sendable {
                     id, project_id, group_id, prompt, negative_prompt,
                     rewritten_prompt, rewrite_error, model_id, kind, n,
                     width, height, steps, params, seeds, context_image,
-                    status, error, created_at, started_at, finished_at
+                    status, error, created_at, started_at, finished_at, styles
                 FROM generations
                 WHERE project_id = ?
                 ORDER BY created_at ASC, rowid ASC;
@@ -1301,8 +1314,8 @@ public final class Store: @unchecked Sendable {
                         id, project_id, group_id, prompt, negative_prompt,
                         rewritten_prompt, rewrite_error, model_id, kind, n,
                         width, height, steps, params, seeds, context_image,
-                        status, error, created_at, started_at, finished_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                        status, error, created_at, started_at, finished_at, styles
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                     """
                 )
                 defer { sqlite3_finalize(genStmt) }
@@ -1332,6 +1345,7 @@ public final class Store: @unchecked Sendable {
                     sqlite3_bind_double(genStmt, 19, g.createdAt)
                     bindOptionalDouble(genStmt, 20, g.startedAt)
                     bindOptionalDouble(genStmt, 21, g.finishedAt)
+                    bindOptionalText(genStmt, 22, g.styles.isEmpty ? nil : try encodeJSON(g.styles))
                     try stepDone(genStmt)
                     if sqlite3_changes(db) > 0 { genAdded += 1 } else { genSkipped += 1 }
                 }
@@ -1467,7 +1481,7 @@ public final class Store: @unchecked Sendable {
                 id, project_id, group_id, prompt, negative_prompt,
                 rewritten_prompt, rewrite_error, model_id, kind, n,
                 width, height, steps, params, seeds, context_image,
-                status, error, created_at, started_at, finished_at
+                status, error, created_at, started_at, finished_at, styles
             FROM generations
             WHERE id = ?;
             """
@@ -1504,6 +1518,17 @@ public final class Store: @unchecked Sendable {
             throw StoreError.corruptedData("Invalid seeds JSON for generation \(id): \(error)")
         }
 
+        let styles: [AppliedStyle]
+        if let stylesText = columnOptionalText(stmt, 21), !stylesText.isEmpty {
+            do {
+                styles = try JSONDecoder().decode([AppliedStyle].self, from: Data(stylesText.utf8))
+            } catch {
+                throw StoreError.corruptedData("Invalid styles JSON for generation \(id): \(error)")
+            }
+        } else {
+            styles = []
+        }
+
         return Generation(
             id: id,
             projectID: columnText(stmt, 1),
@@ -1526,7 +1551,8 @@ public final class Store: @unchecked Sendable {
             createdAt: sqlite3_column_double(stmt, 18),
             startedAt: columnOptionalDouble(stmt, 19),
             finishedAt: columnOptionalDouble(stmt, 20),
-            images: []
+            images: [],
+            styles: styles
         )
     }
 

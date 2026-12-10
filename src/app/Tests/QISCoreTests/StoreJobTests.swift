@@ -143,13 +143,14 @@ final class StoreJobTests: XCTestCase {
     func testRequirementsFileIsTheBrief() throws {
         let r = ModelSource.bundledRequirements()
         XCTAssertEqual(r.schema, "quantum-requirements/1")
+        let styleIds = KreaStyleCatalogue.bundled.styles.map(\.modelId)
         XCTAssertEqual(r.models.map(\.modelId), [
-            "krea-2-turbo", "qwen-image-2.1", "ideogram-4", "minimax-h3-image", "qwen3-vl-32b-text-encoder", "anima", "fibo-2-dev", "fibo-2-edit-turbo", "moss-image-sft",
+            "krea-2-turbo"] + styleIds + ["qwen-image-2.1", "ideogram-4", "minimax-h3-image", "qwen3-vl-32b-text-encoder", "anima", "fibo-2-dev", "fibo-2-edit-turbo", "moss-image-sft",
             "realesrgan-x4plus", "realesrgan-x4plus-anime-6b", "gemma-4-e4b-it",
         ])
         XCTAssertTrue(r.models.allSatisfy(\.optional), "every QIS model is optional")
-        XCTAssertEqual(r.models.map(\.section), Array(repeating: "Image models", count: 9) + ["Upscale", "Upscale", "Enhance"])
-        XCTAssertEqual(r.models.filter { $0.section == "Image models" }.compactMap(\.sectionHint), Array(repeating: "install the ones you create with", count: 9))
+        XCTAssertEqual(r.models.map(\.section), Array(repeating: "Image models", count: 18) + ["Upscale", "Upscale", "Enhance"])
+        XCTAssertEqual(r.models.filter { $0.section == "Image models" }.compactMap(\.sectionHint), Array(repeating: "install the ones you create with", count: 18))
         XCTAssertEqual(r.models.filter { $0.group == "H3-Image" }.map(\.modelId), ["minimax-h3-image", "qwen3-vl-32b-text-encoder"], "one Models row for H3-Image and its encoder")
         XCTAssertEqual(r.models.filter { $0.group == "Fibo 2" }.map(\.modelId), ["fibo-2-dev", "fibo-2-edit-turbo"], "one Models row for both Fibo models")
         let byId = Dictionary(uniqueKeysWithValues: r.models.map { ($0.modelId, $0) })
@@ -171,7 +172,7 @@ final class StoreJobTests: XCTestCase {
         XCTAssertEqual(models.requirementKey, "com.exalandru.qis")
         XCTAssertEqual(models.sections.map(\.title), ["Image models", "Upscale", "Enhance"])
         XCTAssertEqual(models.sections[0].hint, "install the ones you create with")
-        XCTAssertEqual(models.rows.map(\.id), ["krea-2-turbo", "qwen-image-2.1", "ideogram-4", "H3-Image", "anima", "Fibo 2", "moss-image-sft", "realesrgan-x4plus", "realesrgan-x4plus-anime-6b", "gemma-4-e4b-it"])
+        XCTAssertEqual(models.rows.map(\.id), ["krea-2-turbo", "Krea 2 styles", "qwen-image-2.1", "ideogram-4", "H3-Image", "anima", "Fibo 2", "moss-image-sft", "realesrgan-x4plus", "realesrgan-x4plus-anime-6b", "gemma-4-e4b-it"])
         let fibo = try XCTUnwrap(models.row("Fibo 2"))
         XCTAssertEqual(fibo.modelIds, ["fibo-2-dev", "fibo-2-edit-turbo"])
         XCTAssertFalse(fibo.isRequired); XCTAssertEqual(fibo.variants, [.q8])

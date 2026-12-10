@@ -52,6 +52,9 @@ Each model keeps its own licence; QIS shows it in the Models sheet and asks you 
 | [MOSS-Image](https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT) | OpenMOSS | Apache-2.0 |
 | Enhance rewriter: [Gemma 4 E4B](https://huggingface.co/mlx-community/gemma-4-e4b-it-4bit) | Google / MLX Community | Apache-2.0 |
 | Upscalers: Real-ESRGAN ×4 (photo, anime) | Real-ESRGAN / MLX Community | BSD-3 |
+| Krea 2 styles (nine LoRAs, Style button next to the Krea 2 Turbo picker) | Krea | Krea 2 Community (a Derivative of Krea 2 Turbo: its content filter applies) |
+
+The style thumbnails in the composer are preview images by Krea, from the Krea 2 LoRA collection; they are shown only to pick a style.
 
 QIS itself is Apache-2.0 (see [LICENSE](LICENSE)).
 
