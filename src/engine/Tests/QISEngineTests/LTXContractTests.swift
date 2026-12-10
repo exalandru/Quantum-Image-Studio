@@ -59,7 +59,7 @@ final class LTXContractTests: XCTestCase {
 
     func testLtx25IsAFamilyOfTheOneEngine() {
         XCTAssertTrue(QISModelFamily.allNames.contains("ltx25"))
-        XCTAssertEqual(QISQuantizationPredicate.supportedBits(for: .ltx25), [8, 6])
+        XCTAssertEqual(QISQuantizationPredicate.supportedBits(for: .ltx25), [8, 6, 4])
         // LTX is published, never converted on the device: the generic file-map converter does not know it
         XCTAssertNil(QISModelConverter.fileMapRequirements(for: .ltx25))
         XCTAssertThrowsError(try QISModelConverter.validateFileMap(family: .ltx25, files: ModelFiles([:])))
@@ -203,8 +203,8 @@ final class LTXContractTests: XCTestCase {
             return try LTXSource(job: JobWeights(models: [model]))
         }
         let q8 = try source(bits: 8), q6 = try source(bits: 6), q4 = try source(bits: 4)
-        XCTAssertTrue(LTXResidency.isEligible(q8)); XCTAssertTrue(LTXResidency.isEligible(q6)); XCTAssertFalse(LTXResidency.isEligible(q4))
-        XCTAssertEqual(LTXResidency.identity(q6)?.model, "ltx25-q6")
+        XCTAssertTrue(LTXResidency.isEligible(q8)); XCTAssertTrue(LTXResidency.isEligible(q6)); XCTAssertTrue(LTXResidency.isEligible(q4), "q4 is the smallest: resident like the others")
+        XCTAssertEqual(LTXResidency.identity(q6)?.model, "ltx25-q6"); XCTAssertEqual(LTXResidency.identity(q4)?.model, "ltx25-q4")
         XCTAssertNotEqual(LTXResidency.identity(q8)?.fingerprint, LTXResidency.identity(q6)?.fingerprint)
         let official = LTXSource(officialRoot: tempDir, tokenizerDir: tempDir)
         XCTAssertTrue(official.official); XCTAssertEqual(official.bits, 0); XCTAssertFalse(LTXResidency.isEligible(official), "the bf16 snapshot is load-encode-free")

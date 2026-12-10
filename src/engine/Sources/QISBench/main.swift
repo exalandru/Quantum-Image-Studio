@@ -45,7 +45,7 @@ private func printUsage() {
           qis-bench flux3 --prompt "..." --width 1024 --height 1024 --steps 16 --seed 42 --out /path/x.png [--reference /path/ref.png ...] [--converted /path | --original --snapshot /path] [--save-latent /path.safetensors]
           qis-bench anima --variant aesthetic|turbo --prompt "..." [--negative-prompt "..."] --width 1024 --height 1024 [--steps N] [--guidance G] --seed 42 --out /path/x.png [--init-image /path/in.png [--strength 0.4]] [--converted /path | --original --snapshot /path [--companion /path]] [--save-latent /path.safetensors]
           qis-bench moss --prompt "..." [--negative-prompt "..."] --width 1024 --height 1024 [--steps 50] [--guidance 3.0] --seed 42 --out /path/x.png [--converted /path | --original --snapshot /path]
-          qis-bench convert ltx25 --root /path/LTX-2.5 [--tokenizer /path/LTX-2.5-Diffusers/tokenizer] --bits 8|6 --out /path/dir [--model-id ID] [--source-revision V]
+          qis-bench convert ltx25 --root /path/LTX-2.5 [--tokenizer /path/LTX-2.5-Diffusers/tokenizer] --bits 8|6|4 --out /path/dir [--model-id ID] [--source-revision V]
           qis-bench ltx25 --prompt "..." --out /path/x.mp4 [--width 768 --height 512 --frames 121 --fps 24 --seed 42] [--first /path/a.png [--last /path/b.png]] [--converted /path | --root /path/LTX-2.5 [--tokenizer /path]]
           qis-bench upscale --model photo|illustration --input /path/in.png --scale 2|4 --out /path/out.png [--weights /path/dir]
         """

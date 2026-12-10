@@ -4,9 +4,9 @@ import QISUI
 import XCTest
 
 final class AnimaOrientationPreviewTests: XCTestCase {
-    // MARK: - 1. Anima Catalogue & Installer (no 4 bits, ever, any RAM)
+    // MARK: - 1. Anima Catalogue & Installer (q4 is a mixed-4-bit estimate; the bigger widths win wherever they fit)
 
-    func testAnimaCatalogueEntryAndNoFourBitsAcrossAllRAMTiers() throws {
+    func testAnimaCatalogueEntryAndFourBitsIsAnEstimateAcrossAllRAMTiers() throws {
         // Single Anima entry in catalogue (no separate anima-turbo entry)
         let animaEntries = Catalogue.models.filter { $0.family == .anima }
         XCTAssertEqual(animaEntries.count, 1)
@@ -22,18 +22,22 @@ final class AnimaOrientationPreviewTests: XCTestCase {
         XCTAssertTrue(anima.capabilities.supportsNegativePrompt)
         XCTAssertTrue(anima.capabilities.supportsGuidance)
 
-        // Footprints table has 8 and 6 (both measured overnight 2026-11-28), never 4
+        // Footprints table: 8 and 6 measured overnight 2026-11-28; 4 (mixed q4) is an ESTIMATE from the tensor shapes (`measured: false`)
         let table = try FootprintTable.loadBundled()
         let fp8 = try XCTUnwrap(table.footprint(modelID: "anima", bits: 8))
         let fp6 = try XCTUnwrap(table.footprint(modelID: "anima", bits: 6))
         XCTAssertTrue(fp8.measured)
         XCTAssertTrue(fp6.measured)
-        XCTAssertNil(table.footprint(modelID: "anima", bits: 4))
+        let fp4 = try XCTUnwrap(table.footprint(modelID: "anima", bits: 4))
+        XCTAssertFalse(fp4.measured)
+        XCTAssertLessThan(fp4.convertedBytes, fp6.convertedBytes)
+        XCTAssertLessThan(fp4.peakMemoryGB, fp6.peakMemoryGB)
 
-        // Recommendation across EVERY RAM tier: 4 bits is NEVER recommended (no 4-bit footprint, the converter refuses it)
+        // Recommendation across EVERY RAM tier: the largest width that fits wins, so 4 bits is not recommended where 8 or 6 fit,
+        // and where even q4 (6.78 + 8 GB headroom) does not fit, nothing is (the 4-bit estimate adds no tier below 14.8 GB)
         for ramGB in [8.0, 12.0, 14.0, 16.0, 24.0, 32.0, 48.0, 64.0, 96.0, 128.0] {
             let bits = PrecisionRecommendation.recommendedBits(storeModel: "anima", offered: [8, 6, 4], physicalMemoryGB: ramGB, footprints: table)
-            XCTAssertNotEqual(bits, 4, "Anima must never recommend 4 bits at \(ramGB) GB")
+            XCTAssertNotEqual(bits, 4, "Anima q4 is never the recommended width at \(ramGB) GB")
             if ramGB >= 16.0 {
                 // 7.19 + 8 = 15.19 <= 16 -> 8 bits fits even on a 16 GB Mac
                 XCTAssertEqual(bits, 8, "Expected 8 bits for Anima at \(ramGB) GB")

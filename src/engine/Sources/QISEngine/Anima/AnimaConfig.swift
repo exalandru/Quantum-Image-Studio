@@ -52,7 +52,52 @@ public enum AnimaConstants {
     public static let defaultHeight = 1024
     public static let checkpointPrefix = "model.diffusion_model."
     public static let adapterPrefix = "model.diffusion_model.llm_adapter."
-    public static let allowedQuantizationBits: Set<Int> = [8, 6]
+    public static let allowedQuantizationBits: Set<Int> = [8, 6, 4]
+}
+
+/// Which Anima Linears a 4-bit model stores at 8 bits (`MODEL-FORMAT.md`, the Anima row). A uniform 4-bit Anima degrades severely
+/// (`8967a1a`), so q4 is MIXED: the bulk Linears of both DiTs (self-attention, the feed-forward) are stored at 4 bits and the
+/// kinds below at 8; q8 and q6 stay uniform. The engine reads each Linear's width from its stored shapes.
+///
+/// Protected at 8 bits inside a q4 model, with the reason:
+/// - the whole Qwen3-0.6B text encoder: every prompt passes through it and its error reaches all 28 cross-attentions; at 0.44 B
+///   parameters it costs only 0.22 GB more than at 4 bits;
+/// - `time_embed.*`: the timestep embedding and its adaLN projection feed every block;
+/// - `norm1/2/3.linear_*` in every block: the adaLN-LoRA modulation (shift / scale / gate) multiplies the whole residual stream;
+/// - `norm_out.*` and `proj_out`: the output head, nothing downstream corrects its error;
+/// - `attn2.*` (cross-attention to the text) in every block: the only path from the prompt into the image;
+/// - every Linear of the first and the last block (`transformer_blocks.0`, `.27`): they translate between the patch
+///   embedding / the output head and the residual stream.
+/// Not Linears of this table and bf16 in every model: `patch_embed` (68 input columns), the norms, and the whole `llm_adapter`
+/// (`text_conditioner/`).
+public enum AnimaQuantPolicy {
+    /// Blocks at each end of the stack whose Linears all stay at 8 bits in a q4 model.
+    public static let protectedEdgeBlocks = 1
+    public static let protectedTopLevel = ["time_embed.", "norm_out.", "proj_out."]
+
+    /// True when `key` (canonical diffusers name, e.g. `transformer_blocks.3.attn2.to_k.weight`) is stored at 8 bits in a q4 model.
+    public static func isProtectedInQ4(key: String, numLayers: Int = AnimaTransformerConfig.default.numLayers) -> Bool {
+        if protectedTopLevel.contains(where: { key.hasPrefix($0) }) { return true }
+        guard key.hasPrefix("transformer_blocks.") else { return false }
+        let rest = key.dropFirst("transformer_blocks.".count)
+        guard let dot = rest.firstIndex(of: "."), let index = Int(rest[..<dot]) else { return false }
+        if index < protectedEdgeBlocks || index >= numLayers - protectedEdgeBlocks { return true }
+        let tail = rest[rest.index(after: dot)...]
+        return tail.hasPrefix("attn2.") || tail.hasPrefix("norm1.") || tail.hasPrefix("norm2.") || tail.hasPrefix("norm3.")
+    }
+
+    /// Width a quantizable weight is stored at in a model converted at `bits`.
+    public static func storedBits(component: QISComponentName, key: String, requested bits: Int) -> Int {
+        guard bits == 4 else { return bits }
+        switch component {
+        case .textEncoder:
+            return 8
+        case .transformerAesthetic, .transformerTurbo:
+            return isProtectedInQ4(key: key) ? 8 : 4
+        default:
+            return bits
+        }
+    }
 }
 
 /// Configuration for Anima's 2B Cosmos-Predict2 DiT (`src/server/qds/anima/config.py`).

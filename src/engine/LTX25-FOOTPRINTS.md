@@ -59,3 +59,16 @@ Stage seconds after the P4 changes, q8, single runs (`build/agents/p4/warmB768.s
 |---|---|---|---|---|---|---|---|---|
 | 768x512 (6144 tokens), request 2 | 2.4 | 0.0 | 24.6 | 0.3 | 36.8 | 0.8 | 7.2 | 72.6 |
 | 1344x768 (16128 tokens), request 1 | 7.1 | 0.7 | 62.5 | 0.8 | 118.8 | 0.8 | 25.6 | 216.9 |
+
+## q4 (mixed 4-bit) estimates: `measured: false`
+
+Nothing below was run (GPU busy, no conversion of real models). Derived from the measured q8 / q6 rows above and the tensor shapes of `LTX25-QUANT-TABLE.md`: from q6 to q4 exactly the DiT block Linears (18.55 G parameters, summed from the table's shapes x 48 blocks) and the Gemma `q_proj` / `gate_proj` (3.85 G, the remainder of the 5.6 GB that q8 -> q6 saves at 0.25 B per parameter) lose 0.25 B per parameter (4 bits + the bf16 scale and bias of each group of 64 = 0.5625 B instead of 0.8125), 22.4 G x 0.25 = **5.6 GB**. The Gemma k / v / up / down kinds are at 8 bits in both, the connectors, `o_proj`, embeddings, VAEs, upscaler and tokenizer are unchanged.
+
+| precision | size | warm resident set (MLX active, GB) | process peak footprint 768x512 (GB) | DiT load peak (GB) | `measured` |
+|---|---|---|---|---|---|
+| q8 | 44.2 GB | 43.9 | 59.1 | 20.6 | true |
+| q6 | 38.6 GB | 38.3 | 53.5 | 16.0 | true |
+| **q4 (estimate)** | **33.0 GB** | **32.7** | **47.9** | **11.4** | **false** |
+
+The q4 row is q6 minus 5.6 GB in every size column (the q8 -> q6 step moves all four columns by 5.6 GB, 5.6 GB, 5.6 GB and 4.6 GB: the DiT load by the DiT's 18.55 G parameters only). Per-stage MLX peaks at 768x512 would be about text 13.1 (Gemma's q / gate save 1 GB), DiT load 11.4, stage 1 12.3, stage 2 13.3, video decode 18.2 (unchanged: it does not depend on the weights). Speed: q6 was not faster than q8 (the stage times above), so no speed claim is made for q4. Quality: not measured.
+

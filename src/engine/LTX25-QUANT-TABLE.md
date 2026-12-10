@@ -66,6 +66,22 @@ Kept bf16 at q8: connectors, text_encoder:self_attn.o_proj
 
 Exceed at q6 (and pass at q8): text_encoder:mlp.down_proj, text_encoder:mlp.up_proj, text_encoder:self_attn.k_proj, text_encoder:self_attn.v_proj — stored at **8 bits** inside the 6-bit directory (mixed precision; the loader derives each Linear's width from its stored shapes), so the q6 directory is never larger than the q8 one. Kept bf16 at q6: connectors, text_encoder:self_attn.o_proj.
 
+## q4 (mixed 4-bit): a decision, not a measurement
+
+q4 was NOT measured: `qis-bench ltx25 --measure-quant` still runs q8 and q6 only, and the GPU is busy. The suite rule (every quantized model offers q4, Portal `docs/VISION.md`) fixes the layout; the quality runs listed in the q4 report decide whether it ships. The `4` row of `LTXQuantTable` is therefore equal to the q6 row (the generator script is no longer in the repository; the row was written by hand and says so in its header):
+
+| Kind | q4 storage | Reason |
+|---|---|---|
+| DiT block Linears (all 34 kinds, video and audio, 48 blocks each; 18.55 G parameters) | **4 bits** | the bulk of the size (the 6 GB the rule is about); the q6 joint check passed (0.86x video / 0.87x audio) but 4 bits quantize about 4x coarser than 6 (16 levels instead of 64), so the joint DiT distance will exceed the bf16 reference at q4: whether it is acceptable is a quality question for the GPU runs, audio reported separately |
+| Gemma `self_attn.q_proj`, `mlp.gate_proj` | **4 bits** | the two Gemma kinds that passed at q6 (q6 ratios 0.76 / 0.47 video / audio, 0.48 / 0.00) |
+| Gemma `self_attn.k_proj`, `v_proj`, `mlp.up_proj`, `mlp.down_proj` | **8 bits** | the q6 table's 8-bit kinds: they already exceeded the bf16 distance at 6 bits (1.33-2.38x), 4 bits would be worse |
+| text connectors (`*_embeddings_connector`) | bf16 | 4.22x / 3.29x at q6 |
+| Gemma `self_attn.o_proj` | bf16 | 1.81x at q6, 1.02x even at q8 |
+| embeddings, norms, scale/shift tables, timestep embedders + AdaLN heads, patchify / proj_out, `text_embedding_projection.*` | bf16 | never candidates (see Rule) |
+| audio VAE, vocoder, video VAE, latent upscaler | bf16, byte copies | not Linears of this table; unchanged at every width |
+
+The loader needs nothing new: each Linear's width comes from its stored shapes and must be the job's `bits` (4) or 8. Size: **about 33.0 GB** (estimate: q6 38.6 GB minus 0.25 B per parameter x the 22.4 G parameters that go from 6 to 4 bits; q8 minus q6 gives the same 22.4 G from 5.6 GB, and the DiT block Linears alone count 18.55 G from the table's shapes, so the Gemma q / gate Linears are 3.85 G), see `LTX25-FOOTPRINTS.md`.
+
 ## Linear-output level (evidence for the section above)
 
 Per-Linear-kind relL2 of the output at the real activations (bf16 compute vs fp32 compute). 'bf16 ref' = bf16 rounding of the Linear itself.

@@ -16,7 +16,7 @@ func ltx25SourceFromConvertedDirectory(_ dir: URL) throws -> LTXSource {
 
 private func ltxLog(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
 
-/// `qis-bench convert ltx25 --root <official snapshot> [--tokenizer <dir>] --bits 8|6 --out <dir> [--model-id ID] [--source-revision V]`
+/// `qis-bench convert ltx25 --root <official snapshot> [--tokenizer <dir>] --bits 8|6|4 --out <dir> [--model-id ID] [--source-revision V]`
 /// (the publishing CLI; the engine does not convert LTX on the device): writes the components and `qis-model.json`.
 func runConvertLTX25(_ args: [String]) throws {
     func opt(_ n: String) -> String? { args.firstIndex(of: n).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } }
@@ -25,7 +25,7 @@ func runConvertLTX25(_ args: [String]) throws {
         exit(2)
     }
     guard let bits = Int(opt("--bits") ?? "8"), QISQuantizationPredicate.supportedBits(for: .ltx25).contains(bits) else {
-        fputs("Invalid --bits for ltx25 (allowed: 8, 6)\n", stderr)
+        fputs("Invalid --bits for ltx25 (allowed: 8, 6, 4)\n", stderr)
         exit(2)
     }
     let root = URL(fileURLWithPath: rootPath, isDirectory: true)
@@ -59,7 +59,8 @@ func runLTX25(_ args: [String]) async throws {
         switch which {
         case "velocity-compare":
             try LTXQuantMeasure.velocityCompare(root: root, q8: URL(fileURLWithPath: opt("--q8", "$QUANTUM_DEV_DATA/QFM/models/ltx25-q8")!),
-                                                q6: URL(fileURLWithPath: opt("--q6", "$QUANTUM_DEV_DATA/QFM/models/ltx25-q6")!), out: o)
+                                                q6: URL(fileURLWithPath: opt("--q6", "$QUANTUM_DEV_DATA/QFM/models/ltx25-q6")!),
+                                                q4: opt("--q4").map { URL(fileURLWithPath: $0) }, out: o)
         case "dit": try LTXQuantMeasure.dit(root: root, out: o)
         case "dit-model": try LTXQuantMeasure.ditModel(root: root, out: o, only: opt("--only"))
         default: try LTXQuantMeasure.text(root: root, out: o)

@@ -173,16 +173,20 @@ public final class AnimaTransformer {
                    groupSize: groupSize
                )
             {
+                let ownBits = QISQuantizationPredicate.storedBits(
+                    family: .anima, component: .transformerAesthetic, key: key, requested: bits
+                )
                 let (wq, scales, biases) = QISQuantizationPredicate.quantizeWeight(
                     tensor,
-                    bits: bits,
+                    bits: ownBits,
                     groupSize: groupSize
                 )
                 quant[key] = QuantizedWeightStore.QuantizedWeight(
                     wq: wq,
                     scales: scales,
                     biases: biases,
-                    originalShape: tensor.shape
+                    originalShape: tensor.shape,
+                    bits: ownBits == bits ? nil : ownBits
                 )
             } else {
                 dense[key] = tensor.asType(.bfloat16)
@@ -209,7 +213,8 @@ public final class AnimaTransformer {
             shardURLs: shardURLs,
             bits: bits,
             groupSize: groupSize,
-            denseDType: { _ in .bfloat16 }
+            denseDType: { _ in .bfloat16 },
+            mixedWidth8: true  // a q4 model keeps its protected Linears at 8 bits (`AnimaQuantPolicy`)
         )
         try self.init(store: store, config: config)
     }

@@ -66,7 +66,8 @@ public final class AnimaConditioner {
             prequantizedShards: try model.safetensorsURLs(for: .textEncoder),
             bits: try model.bits(for: .textEncoder),
             groupSize: try model.groupSize(for: .textEncoder),
-            config: encoderConfig
+            config: encoderConfig,
+            mixedWidth8: true  // a q4 Anima model keeps its text encoder at 8 bits (`AnimaQuantPolicy`)
         )
         let adapterURL = try model.safetensorsURLs(for: .textConditioner)[0]
         let adapter = try AnimaTextAdapter(safetensors: adapterURL, config: adapterConfig)

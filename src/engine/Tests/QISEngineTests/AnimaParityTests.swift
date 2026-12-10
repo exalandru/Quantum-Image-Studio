@@ -240,9 +240,9 @@ final class AnimaParityTests: XCTestCase {
         }
     }
 
-    // MARK: - 6. Converter Round Trip (8-bit and 6-bit with both DiTs, 4-bit refused)
+    // MARK: - 6. Converter Round Trip (8-bit, 6-bit and mixed 4-bit with both DiTs; needs the real snapshot, GPU)
 
-    func testConverterRoundTrip8And6BitsAndRefuses4Bits() throws {
+    func testConverterRoundTrip8And6And4Bits() throws {
         let paths = try TestPaths.requireAnimaPaths()
         let tempRoot = FileManager.default.temporaryDirectory
             .appendingPathComponent("qis-anima-conv-test-\(UUID().uuidString)", isDirectory: true)
@@ -251,27 +251,20 @@ final class AnimaParityTests: XCTestCase {
 
         let source = QISConvertSource(root: paths.snapshotRoot, companion: paths.companionRoot)
 
-        // 4-bit must be refused by the converter.
-        let outQ4 = tempRoot.appendingPathComponent("anima-q4", isDirectory: true)
+        // 5 bits is refused by the converter (8, 6 and 4 are the widths; 4 is mixed, `AnimaQuantPolicy`).
+        let outQ5 = tempRoot.appendingPathComponent("anima-q5", isDirectory: true)
         XCTAssertThrowsError(
-            try QISModelConverter.convert(family: .anima, source: source, bits: 4, out: outQ4)
-        ) { err in
-            guard case QISConvertError.invalidBitsForFamily(let fam, let bits, _) = err else {
-                XCTFail("expected invalidBitsForFamily, got \(err)")
-                return
-            }
-            XCTAssertEqual(fam, .anima)
-            XCTAssertEqual(bits, 4)
-        }
-        XCTAssertFalse(FileManager.default.fileExists(atPath: outQ4.path))
+            try QISModelConverter.convert(family: .anima, source: source, bits: 5, out: outQ5)
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: outQ5.path))
 
-        // 8-bit and 6-bit round trip: convert once, verify manifest has shared components + both DiTs,
-        // and verify bit-exact parity of both DiTs + text encoder against direct at-load quantization.
+        // 8-, 6- and mixed 4-bit round trip: convert once, verify manifest has shared components + both DiTs,
+        // and verify bit-exact parity of both DiTs against direct at-load quantization (same per-key widths).
         let sampleLatent = AnimaLatentCreator.createNoise(seed: 7, height: 512, width: 512).asType(.bfloat16)
         let sampleEmbeds = MLXArray.zeros([1, 512, 1024], dtype: .bfloat16)
         eval(sampleLatent, sampleEmbeds)
 
-        for bits in [8, 6] {
+        for bits in [8, 6, 4] {
             let outDir = tempRoot.appendingPathComponent("anima-q\(bits)", isDirectory: true)
             let result = try QISModelConverter.convert(
                 family: .anima,

@@ -43,16 +43,31 @@ public enum QISQuantizationPredicate {
     public static let defaultGroupSize = 64
     public static let supportedBits: Set<Int> = [8, 6, 4]
 
-    /// Allowed quantization bit widths for a specific model family.
-    /// Anima allows 8 and 6 bits only (4-bit degrades Anima severely).
+    /// Allowed quantization bit widths for a specific model family: every family offers 8, 6 and 4. Anima and LTX-2.5 at 4 are
+    /// MIXED 4-bit (the bulk Linears at 4, the sensitive kinds at 8; `AnimaQuantPolicy`, `LTXQuantPredicate`): a uniform 4-bit
+    /// Anima degrades severely (`8967a1a`).
     public static func supportedBits(for family: QISModelFamily) -> Set<Int> {
         switch family {
         case .anima:
             return AnimaConstants.allowedQuantizationBits
-        case .krea2, .ideogram4, .ideogram46, .h3image, .qwen21, .flux3, .fibo2, .moss:
+        case .krea2, .ideogram4, .ideogram46, .h3image, .qwen21, .flux3, .fibo2, .moss, .ltx25:
             return supportedBits
-        case .ltx25:
-            return [8, 6]
+        }
+    }
+
+    /// The width one tensor is stored at inside a model converted at `requested` bits: the request itself, except where a family
+    /// keeps a sensitive kind at 8 inside a 4-bit model (Anima: `AnimaQuantPolicy`). LTX-2.5 has its own table (`LTXQuantPredicate`).
+    public static func storedBits(
+        family: QISModelFamily,
+        component: QISComponentName,
+        key: String,
+        requested bits: Int
+    ) -> Int {
+        switch family {
+        case .anima:
+            return AnimaQuantPolicy.storedBits(component: component, key: key, requested: bits)
+        default:
+            return bits
         }
     }
 

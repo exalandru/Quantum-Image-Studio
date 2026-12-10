@@ -149,13 +149,15 @@ public final class Qwen3TextEncoder {
         prequantizedShards shardURLs: [URL],
         bits: Int,
         groupSize: Int = QuantizedWeightStore.defaultGroupSize,
-        config: Qwen3TextConfig = .krea2
+        config: Qwen3TextConfig = .krea2,
+        mixedWidth8: Bool = false
     ) throws {
         let store = try QuantizedWeightStore.loadPrequantizedShards(
             shardURLs: shardURLs,
             bits: bits,
             groupSize: groupSize,
-            denseDType: { _ in .bfloat16 }
+            denseDType: { _ in .bfloat16 },
+            mixedWidth8: mixedWidth8
         )
         try self.init(quantizedStore: store, config: config)
         try store.finish()

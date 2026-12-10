@@ -82,6 +82,17 @@ public final class QuantizedWeightStore {
         public let scales: MLXArray
         public let biases: MLXArray?
         public let originalShape: [Int]
+        /// This Linear's own width when it differs from the store's (mixed precision: a model below 8 bits keeps some
+        /// Linears at 8, read from the stored shapes); nil = the store's `bits`.
+        public let bits: Int?
+
+        public init(wq: MLXArray, scales: MLXArray, biases: MLXArray?, originalShape: [Int], bits: Int? = nil) {
+            self.wq = wq
+            self.scales = scales
+            self.biases = biases
+            self.originalShape = originalShape
+            self.bits = bits
+        }
     }
 
     public static let defaultGroupSize = 64
@@ -135,11 +146,15 @@ public final class QuantizedWeightStore {
         bits: Int,
         groupSize: Int = QuantizedWeightStore.defaultGroupSize,
         isKeyNeeded: ((String) -> Bool)? = nil,
-        denseDType: ((String) -> DType)? = nil
+        denseDType: ((String) -> DType)? = nil,
+        mixedWidth8: Bool = false
     ) throws -> QuantizedWeightStore {
         var dense: [String: MLXArray] = [:]
         var quant: [String: QuantizedWeight] = [:]
         var checkedFacts = false
+        // Mixed precision (Anima q4): a model below 8 bits may hold some Linears at 8 bits. Every Linear's width is then derived
+        // from its own shapes and must be the job's `bits` or 8; without the flag the first Linear is the check, as before.
+        let allowedWidths: Set<Int> = bits < 8 ? [bits, 8] : [bits]
 
         for shardURL in shardURLs {
             let shardTensors = try loadSafetensors(shardURL)
@@ -161,7 +176,20 @@ public final class QuantizedWeightStore {
                     throw WeightError.missing(wKey)
                 }
                 let qBiases = shardTensors[bKey]
-                if !checkedFacts {
+                var ownBits: Int? = nil
+                if mixedWidth8 {
+                    guard wq.ndim == 2, scales.ndim == 2, wq.dim(0) == scales.dim(0), scales.dim(-1) > 0, groupSize > 0,
+                          (wq.dim(-1) * 32) % (scales.dim(-1) * groupSize) == 0,
+                          allowedWidths.contains(wq.dim(-1) * 32 / (scales.dim(-1) * groupSize))
+                    else {
+                        throw QISWeightsError(
+                            "the job says \(bits)-bit, group \(groupSize), but \(prefix) has packed \(wq.shape) and scales \(scales.shape)"
+                        )
+                    }
+                    let own = wq.dim(-1) * 32 / (scales.dim(-1) * groupSize)
+                    ownBits = own == bits ? nil : own
+                    checkedFacts = true
+                } else if !checkedFacts {
                     // The job's bits / groupSize are facts about these tensors; one quantized Linear is enough to check them
                     // (every Linear of a model is quantized with the same facts).
                     try Self.verifyQuantization(prefix: prefix, packed: wq, scales: scales, bits: bits, groupSize: groupSize)
@@ -174,7 +202,8 @@ public final class QuantizedWeightStore {
                     wq: wq,
                     scales: scales,
                     biases: qBiases,
-                    originalShape: origShape
+                    originalShape: origShape,
+                    bits: ownBits
                 )
             }
 
@@ -348,7 +377,7 @@ public final class QuantizedWeightStore {
                 qBiases: q.biases,
                 linearBias: bias,
                 groupSize: groupSize,
-                bits: bits,
+                bits: q.bits ?? bits,
                 dtype: .bfloat16
             )
         }

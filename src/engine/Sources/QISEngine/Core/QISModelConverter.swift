@@ -231,6 +231,9 @@ public enum QISModelConverter {
                             originalDType: orig
                         )
                     },
+                    storedBits: { key, _ in
+                        QISQuantizationPredicate.storedBits(family: family, component: .textEncoder, key: key, requested: bits)
+                    },
                     configFilesToCopy: plan.textEncoderConfigFiles,
                     bytesWrittenSoFar: &totalBytesWritten,
                     shouldCancel: shouldCancel,
@@ -295,6 +298,9 @@ public enum QISModelConverter {
                             originalDType: orig
                         )
                     },
+                    storedBits: { key, _ in
+                        QISQuantizationPredicate.storedBits(family: .anima, component: .transformerAesthetic, key: key, requested: bits)
+                    },
                     configFilesToCopy: [],
                     bytesWrittenSoFar: &totalBytesWritten,
                     shouldCancel: shouldCancel,
@@ -331,6 +337,9 @@ public enum QISModelConverter {
                                 key: key,
                                 originalDType: orig
                             )
+                        },
+                        storedBits: { key, _ in
+                            QISQuantizationPredicate.storedBits(family: .anima, component: .transformerTurbo, key: key, requested: bits)
                         },
                         configFilesToCopy: [],
                         bytesWrittenSoFar: &totalBytesWritten,
@@ -624,6 +633,7 @@ public enum QISModelConverter {
         quantizeComponent: Bool = true,
         shouldQuantize: (String, [Int]) -> Bool,
         denseTargetDType: (String, SafetensorsDType) -> SafetensorsDType = { _, orig in orig.isFP8 ? .bf16 : orig },
+        storedBits: ((String, [Int]) -> Int)? = nil,
         configFilesToCopy: [QISConvertFile] = [],
         bytesWrittenSoFar: inout Int64,
         shouldCancel: (() -> Bool)? = nil,
@@ -660,6 +670,8 @@ public enum QISModelConverter {
             let fp8ScaleKey: String?
             let quantize: Bool
             let targetDenseDType: SafetensorsDType
+            /// Width this tensor is stored at: the component's `bits` unless `storedBits` says otherwise (mixed precision).
+            let bits: Int
             let outputTensors: [PlannedOutputTensor]
         }
 
@@ -718,9 +730,13 @@ public enum QISModelConverter {
             let quant = quantizeComponent && shouldQuantize(plannedKey, plannedShape)
             if quant {
                 let prefix = String(plannedKey.dropLast(".weight".count))
+                let itemBits = storedBits?(plannedKey, plannedShape) ?? bits
+                guard QISQuantizationPredicate.supportedBits.contains(itemBits) else {
+                    throw QISConvertError.invalidBits(itemBits)
+                }
                 let shapes = QISQuantizationPredicate.quantizedShapes(
                     originalShape: plannedShape,
-                    bits: bits,
+                    bits: itemBits,
                     groupSize: groupSize
                 )
                 logicalItems.append(
@@ -730,6 +746,7 @@ public enum QISModelConverter {
                         fp8ScaleKey: scaleKey,
                         quantize: true,
                         targetDenseDType: .bf16,
+                        bits: itemBits,
                         outputTensors: [
                             PlannedOutputTensor(name: "\(prefix).weight", dtype: .u32, shape: shapes.weight),
                             PlannedOutputTensor(name: "\(prefix).scales", dtype: .bf16, shape: shapes.scales),
@@ -746,6 +763,7 @@ public enum QISModelConverter {
                         fp8ScaleKey: scaleKey,
                         quantize: false,
                         targetDenseDType: targetDT,
+                        bits: bits,
                         outputTensors: [
                             PlannedOutputTensor(name: plannedKey, dtype: targetDT, shape: plannedShape),
                         ]
@@ -827,7 +845,7 @@ public enum QISModelConverter {
                     if item.quantize {
                         let (wq, scales, biases) = QISQuantizationPredicate.quantizeWeight(
                             tensor,
-                            bits: bits,
+                            bits: item.bits,
                             groupSize: groupSize
                         )
                         eval(wq, scales, biases)

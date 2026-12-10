@@ -3,7 +3,7 @@ import MLX
 
 /// Models kept in memory between requests (brief P4, part A).
 ///
-/// Only a store model at 8 or 6 bits is resident: Gemma + connectors + DiT + VAEs + upsampler + vocoder together
+/// Only a store model at 8, 6 or 4 bits is resident: Gemma + connectors + DiT + VAEs + upsampler + vocoder together
 /// are ~44 GB (q8) and fit with margin on a 96 GB machine. The bf16 official snapshot keeps the old rule (load,
 /// encode, free): bf16 Gemma + DiT do not fit together with margin.
 /// The pipeline fills the slots; the owner (the server's runner) calls `release()` on `unload`, on memory pressure,
@@ -24,9 +24,9 @@ public final class LTXResidency {
 
     public init() {}
 
-    /// Only store models published at 8 or 6 bits are kept (see above); the official bf16 snapshot is not.
+    /// Only store models published at 8, 6 or 4 bits are kept (see above); the official bf16 snapshot is not.
     public static func isEligible(_ source: LTXSource) -> Bool {
-        !source.official && (source.bits == 8 || source.bits == 6)
+        !source.official && (source.bits == 8 || source.bits == 6 || source.bits == 4)
     }
 
     /// `model` is the name announced in the `resident` event (`ltx25-q8`); the fingerprint changes with the job's files.

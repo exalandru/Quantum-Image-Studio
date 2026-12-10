@@ -33,7 +33,9 @@ public enum LTXQuantPredicate {
 
     /// Bits this tensor is stored at, nil = stays bf16. A kind that exceeds the bf16 reference distance at the requested
     /// width (6) but not at 8 is stored at 8 bits (mixed precision; the loader derives each Linear's width from its
-    /// stored shapes), so the 6-bit directory is never larger than the 8-bit one.
+    /// stored shapes), so the 6-bit directory is never larger than the 8-bit one. At 4 bits the same rule applies with the
+    /// q6 kinds as the protected set (`LTXQuantTable`): the DiT block Linears and the Gemma `q_proj` / `gate_proj` are stored
+    /// at 4 bits, the four Gemma kinds of the q6 table at 8, the connectors and `o_proj` stay bf16.
     public static func storedBits(component: String, key: String, shape: [Int], requested bits: Int) -> Int? {
         guard shape.count == 2, shape[1] % groupSize == 0, let k = kind(component: component, key: key) else { return nil }
         if !(LTXQuantTable.keepBF16[bits]?.contains(k) ?? true) { return bits }
@@ -56,7 +58,7 @@ public enum LTXQuantPredicate {
 public struct ConvertOptions {
     public var root: URL            // official snapshot (`LTX-2.5`)
     public var tokenizerDir: URL    // licensed tokenizer files (`LTX-2.5-Diffusers/tokenizer`)
-    public var bits: Int            // 8 or 6
+    public var bits: Int            // 8, 6 or 4 (mixed: `LTXQuantTable`)
     public var out: URL
     public var modelId = "ltx-2.5-distilled"
     public var sourceRepo = "Lightricks/LTX-2.5"
@@ -73,13 +75,13 @@ public struct ConvertResult {
     public var seconds: Double
     /// The record written as `qis-model.json` (the store manifest is made from it).
     public var manifest: QISModelManifest
-    /// Linear kinds that stayed bf16 at this width / kinds stored at 8 bits inside a 6-bit model (publication notes; the engine
+    /// Linear kinds that stayed bf16 at this width / kinds stored at 8 bits inside a 6- or 4-bit model (publication notes; the engine
     /// does not need them: it reads each Linear's width from its stored shapes).
     public var keepBF16Kinds: [String]
     public var storedAt8Kinds: [String]
 }
 
-/// Official snapshot -> MLX affine (8 or 6 bit, group 64) components. Tensor by tensor (read one tensor, cast, `quantized`, eval,
+/// Official snapshot -> MLX affine (8, 6 or 4 bit, group 64) components. Tensor by tensor (read one tensor, cast, `quantized`, eval,
 /// park in a bounded dict, stream a shard out with the shared `SafetensorsSingleShardWriter`); writes `<out>.partial` and renames
 /// it on success. The quantization table is LTX's own (per Linear kind, `QUANT-TABLE.md`); the readers/writers are the shared ones.
 public enum LTXConverter {
@@ -109,7 +111,7 @@ public enum LTXConverter {
     public static func convert(
         _ o: ConvertOptions, progress: (ConvertProgress) -> Void = { _ in }, isCancelled: () -> Bool = { false }, log: (String) -> Void = { _ in }
     ) throws -> ConvertResult {
-        guard o.bits == 8 || o.bits == 6 else { throw LTXError.message("bits must be 8 or 6, got \(o.bits)") }
+        guard o.bits == 8 || o.bits == 6 || o.bits == 4 else { throw LTXError.message("bits must be 8, 6 or 4, got \(o.bits)") }
         let t0 = Date()
         let paths = LTXModelPaths(root: o.root, tokenizerDir: o.tokenizerDir)
         let fm = FileManager.default

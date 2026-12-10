@@ -7,6 +7,11 @@
       "defaultWidth": 1024,
       "family": "anima",
       "precisions": {
+        "4": {
+          "convertedBytes": 4165672935,
+          "measured": false,
+          "peakMemoryGB": 6.78
+        },
         "6": {
           "convertedBytes": 4386069623,
           "measured": true,
@@ -134,6 +139,11 @@
       "defaultWidth": 768,
       "family": "ltx25",
       "precisions": {
+        "4": {
+          "convertedBytes": 33000000000,
+          "measured": false,
+          "peakMemoryGB": 47.9
+        },
         "6": {
           "convertedBytes": 38600000000,
           "measured": true,

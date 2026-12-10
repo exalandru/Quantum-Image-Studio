@@ -1465,7 +1465,7 @@ final class QISEngineServerTests: XCTestCase {
         XCTAssertEqual(engine.waitForExit(timeout: 5.0), 0)
     }
 
-    /// Protocol validation tests for `anima` (`variant` required on generate & convert, 4-bit refused,
+    /// Protocol validation tests for `anima` (`variant` required on generate & convert, bits 8/6/4 accepted,
     /// dimensions 512..1536 multiples of 16, negativePrompt & guidance accepted).
     func testAnimaProtocolValidation() throws {
         let exe = try engineExecutableURL()
@@ -1594,13 +1594,13 @@ final class QISEngineServerTests: XCTestCase {
         XCTAssertEqual(ev6["id"] as? String, "a6")
         XCTAssertEqual(ev6["code"] as? String, "invalid")
 
-        // 7. convert for anima with bits=4 -> invalid (only 8 and 6 allowed)
+        // 7. convert for anima with bits=5 -> invalid (8, 6 and 4 are allowed; 4 is mixed 4-bit, `AnimaQuantPolicy`)
         try engine.sendJSON([
             "cmd": "convert",
             "id": "a7",
             "family": "anima",
             "weights": convertInput(animaInputs),
-            "bits": 4,
+            "bits": 5,
             "out": convOut,
         ])
         let ev7 = try XCTUnwrap(try engine.nextEvent())
@@ -1608,8 +1608,8 @@ final class QISEngineServerTests: XCTestCase {
         XCTAssertEqual(ev7["id"] as? String, "a7")
         XCTAssertEqual(ev7["code"] as? String, "invalid")
 
-        // 8. convert for anima with bits=8 and bits=6 + files missing on disk -> weights
-        for (reqId, bits) in [("a8a", 8), ("a8b", 6)] {
+        // 8. convert for anima with bits=8, 6 and 4 + files missing on disk -> weights (the bits themselves are accepted)
+        for (reqId, bits) in [("a8a", 8), ("a8b", 6), ("a8c", 4)] {
             try engine.sendJSON([
                 "cmd": "convert",
                 "id": reqId,

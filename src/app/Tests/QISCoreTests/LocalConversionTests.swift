@@ -122,9 +122,10 @@ final class LocalConversionTests: XCTestCase {
         let row = try XCTUnwrap(rig.models.rows.first { $0.modelIds.contains("anima") })
         XCTAssertTrue(row.inCatalogue && row.isLocalConversion)
         XCTAssertEqual(row.title, "Anima")
-        XCTAssertEqual(row.variants, [.q8, .q6], "the engine converts Anima at 8 or 6 bits only")
+        XCTAssertEqual(row.variants, [.q8, .q6, .q4], "the engine converts Anima at 8, 6 and (mixed) 4 bits")
         XCTAssertEqual(row.sizes[.q8], 5_474_295_783, "produced bytes at 8 bits (footprints.json, measured)")
         XCTAssertEqual(row.sizes[.q6], 4_386_069_623)
+        XCTAssertEqual(row.sizes[.q4], 4_165_672_935, "produced bytes at 4 bits: the mixed-q4 ESTIMATE from the tensor shapes (footprints.json, measured: false)")
         XCTAssertEqual(row.downloadSizes[.q8], TestStoreEnv.animaSource.downloadBytes)
         XCTAssertEqual(row.licenseNames, ["CircleStone Labs Non-Commercial License v1.2"])
         XCTAssertNil(row.installedVariant)
@@ -136,8 +137,16 @@ final class LocalConversionTests: XCTestCase {
         let table = FootprintTable.shared
         XCTAssertEqual(AnimaConverter.producedBytes(bits: 8, footprints: table), 5_474_295_783)
         XCTAssertEqual(AnimaConverter.producedBytes(bits: 6, footprints: table), 4_386_069_623)
-        // A width the table lacks: linear through the 8- and 6-bit points, (5 474 295 783 − 4 386 069 623) / 2 = 544 113 080 per bit.
-        XCTAssertEqual(AnimaConverter.producedBytes(bits: 4, footprints: table), 5_474_295_783 - 4 * 544_113_080)
+        // 4 bits is in the table as an estimate (mixed q4, computed from the tensor shapes), `measured: false`.
+        XCTAssertEqual(AnimaConverter.producedBytes(bits: 4, footprints: table), 4_165_672_935)
+        XCTAssertEqual(table.footprint(modelID: "anima", bits: 4)?.measured, false)
+        XCTAssertLessThan(AnimaConverter.producedBytes(bits: 4, footprints: table), AnimaConverter.producedBytes(bits: 6, footprints: table))
+        // A width the table lacks falls back to linear through the 8- and 6-bit points (the table-less formula).
+        let sparse = FootprintTable(models: ["anima": ModelFootprints(
+            family: "anima", defaultWidth: 1024, defaultHeight: 1024,
+            precisions: ["8": PrecisionFootprint(convertedBytes: 5_474_295_783, peakMemoryGB: 7.19, measured: true),
+                         "6": PrecisionFootprint(convertedBytes: 4_386_069_623, peakMemoryGB: 6.85, measured: true)])])
+        XCTAssertEqual(AnimaConverter.producedBytes(bits: 4, footprints: sparse), 5_474_295_783 - 4 * 544_113_080)
         let real = UpstreamSource.anima
         XCTAssertEqual(real.downloadBytes, 9_824_274_666, "= the former catalogue's 9 824 256 407 + the 18 259 B licence text")
         XCTAssertEqual(real.files.count, 11)
