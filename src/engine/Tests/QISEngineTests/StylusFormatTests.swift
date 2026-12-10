@@ -1,0 +1,83 @@
+import Foundation
+import MLXLMCommon
+import XCTest
+@testable import QISEngine
+
+/// Unit tests of the Stylus prompt format: the target table, the message builder, the token budgets,
+/// the anima repetition penalty and the `stylus.json` marker rule (the single source of truth of the format).
+final class StylusFormatTests: XCTestCase {
+    private func roleContents(_ messages: [Chat.Message]) -> [(role: String, content: String)] {
+        messages.map { ("\($0.role)", $0.content) }
+    }
+
+    func testStylusNameTableCoversEveryTarget() {
+        let expected: [RewriteTarget: String] = [
+            .krea2: "krea-2",
+            .qwen21: "qwen-image-2.1",
+            .flux3: "flux-3-klein",
+            .h3image: "minimax-h3-image",
+            .anima: "anima",
+            .ideogram4: "ideogram-4",
+            .fibo2: "fibo-2",
+            .moss: "moss-image",
+        ]
+        XCTAssertEqual(Set(expected.keys), Set(RewriteTarget.allCases), "the table must cover every target")
+        for target in RewriteTarget.allCases {
+            XCTAssertEqual(target.stylusName, expected[target], "stylusName of \(target.rawValue)")
+        }
+    }
+
+    func testStylusMessagesAreTheSystemPromptAndTheTargetTurn() {
+        let messages = roleContents(StylusPrompts.messages(target: .flux3, prompt: "idea"))
+        XCTAssertEqual(messages.count, 2)
+        XCTAssertEqual(messages[0].role, "system")
+        XCTAssertEqual(messages[0].content, StylusPrompts.systemPrompt)
+        XCTAssertEqual(messages[1].role, "user")
+        XCTAssertEqual(messages[1].content, "Target: flux-3-klein\n\nidea")
+    }
+
+    func testStylusTokenBudgetsFollowHFUsage() {
+        for target in [RewriteTarget.qwen21, .ideogram4, .fibo2] {
+            XCTAssertEqual(StylusPrompts.maxTokens(for: target), 1800, "JSON budget of \(target.rawValue)")
+        }
+        for target in [RewriteTarget.krea2, .flux3, .h3image, .anima, .moss] {
+            XCTAssertEqual(StylusPrompts.maxTokens(for: target), 700, "prose budget of \(target.rawValue)")
+        }
+    }
+
+    func testRepetitionPenaltyIsAnimaOnly() {
+        XCTAssertEqual(StylusPrompts.repetitionPenalty(for: .anima)?.penalty, 1.1)
+        XCTAssertEqual(StylusPrompts.repetitionPenalty(for: .anima)?.contextSize, 64)
+        for target in RewriteTarget.allCases where target != .anima {
+            XCTAssertNil(StylusPrompts.repetitionPenalty(for: target), "no penalty for \(target.rawValue)")
+        }
+    }
+
+    func testPromptFormatIsDetectedFromTheMarker() throws {
+        // No marker: today's Gemma path.
+        XCTAssertEqual(try PromptRewriterSession.promptFormat(markerURL: nil), .gemma)
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("stylus-format-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let marker = dir.appendingPathComponent("stylus.json")
+
+        try #"{"model":"stylus-4b","version":"1.5","promptFormat":1}"#.write(to: marker, atomically: true, encoding: .utf8)
+        XCTAssertEqual(try PromptRewriterSession.promptFormat(markerURL: marker), .stylus)
+
+        try #"{"model":"stylus-4b","version":"1.5","promptFormat":2}"#.write(to: marker, atomically: true, encoding: .utf8)
+        XCTAssertThrowsError(try PromptRewriterSession.promptFormat(markerURL: marker)) { error in
+            XCTAssertEqual(error as? StylusMarkerError, .unknownPromptFormat(2))
+        }
+
+        try #"{"model":"stylus-4b"}"#.write(to: marker, atomically: true, encoding: .utf8)
+        XCTAssertThrowsError(try PromptRewriterSession.promptFormat(markerURL: marker)) { error in
+            XCTAssertEqual(error as? StylusMarkerError, .invalid)
+        }
+    }
+
+    func testRewriterSlotAcceptsTheStoreAndTheCustomFolderIds() {
+        XCTAssertEqual(PromptRewriterSession.acceptedModelIds, ["gemma-4-e4b-it", "custom-rewriter", "stylus-4b"])
+    }
+}

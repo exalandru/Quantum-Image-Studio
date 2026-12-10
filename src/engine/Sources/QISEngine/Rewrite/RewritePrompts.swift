@@ -29,6 +29,28 @@ public enum RewriteTarget: String, CaseIterable, Codable, Equatable, Sendable {
         }
     }
 
+    /// The target name Stylus expects for this target (QuantumStylus/docs/HF-USAGE.md target table).
+    public var stylusName: String {
+        switch self {
+        case .krea2:
+            return "krea-2"
+        case .qwen21:
+            return "qwen-image-2.1"
+        case .flux3:
+            return "flux-3-klein"
+        case .h3image:
+            return "minimax-h3-image"
+        case .anima:
+            return "anima"
+        case .ideogram4:
+            return "ideogram-4"
+        case .fibo2:
+            return "fibo-2"
+        case .moss:
+            return "moss-image"
+        }
+    }
+
     /// Whether the QDS medium/register rule applies to this target's system prompt.
     public var usesRegisterRule: Bool {
         switch self {

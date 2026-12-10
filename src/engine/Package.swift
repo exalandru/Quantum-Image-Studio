@@ -67,6 +67,7 @@ let package = Package(
             dependencies: [
                 "QISEngine",
                 .product(name: "MLX", package: "mlx-swift"),
+                .product(name: "MLXLMCommon", package: "mlx-swift-lm"),
             ],
             exclude: ["Fixtures"],
             swiftSettings: [.swiftLanguageMode(.v5)]

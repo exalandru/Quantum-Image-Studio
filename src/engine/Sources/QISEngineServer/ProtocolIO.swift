@@ -111,7 +111,8 @@ struct UpscaleRequest {
 /// Validated `rewrite` request parameters.
 struct RewriteRequest {
     let id: String
-    /// The single store model of the job (`gemma-4-e4b-it`).
+    /// The single store model of the job: `gemma-4-e4b-it` (the store) or `custom-rewriter` / `stylus-4b`
+    /// (a developer folder). The prompt format comes from the job's `model/stylus.json` marker, not from the id.
     let model: JobModel
     let target: RewriteTarget
     let prompt: String
@@ -1167,6 +1168,14 @@ enum RequestValidator {
         guard jobWeights.models.count == 1 else {
             throw RequestValidationError(id: id, code: .invalid, message: "rewrite takes exactly one weights.models entry")
         }
+        let rewriteModel = jobWeights.models[0]
+        guard PromptRewriterSession.acceptedModelIds.contains(rewriteModel.modelId) else {
+            throw RequestValidationError(
+                id: id,
+                code: .invalid,
+                message: "rewrite model '\(rewriteModel.modelId)' is not a rewriter (expected one of: \(PromptRewriterSession.acceptedModelIds.joined(separator: ", ")))"
+            )
+        }
 
         guard let targetRaw = obj["target"] as? String else {
             throw RequestValidationError(id: id, code: .invalid, message: "missing required string field 'target'")
@@ -1193,7 +1202,7 @@ enum RequestValidator {
 
         return RewriteRequest(
             id: id,
-            model: jobWeights.models[0],
+            model: rewriteModel,
             target: target,
             prompt: prompt
         )

@@ -162,7 +162,8 @@ final class EngineRunner {
     }
 
     private func acquireRewriter(id: String, model: JobModel) async throws -> PromptRewriterSession {
-        let key = "\(model.bits)/\(model.groupSize)/\(model.files.signature)"
+        // The key carries the model id: the store Gemma and a custom-folder rewriter are different residents.
+        let key = "\(model.modelId)/\(model.bits)/\(model.groupSize)/\(model.files.signature)"
         if let existing = residentRewriter, existing.key == key {
             return existing.session
         }

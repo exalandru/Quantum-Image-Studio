@@ -44,6 +44,8 @@ public final class PromptRewriterSession: @unchecked Sendable {
     public let container: ModelContainer
     public let loadSeconds: Double
     public let loadPeakMemoryGB: Double
+    /// The prompt format this session serves, detected from the model's `stylus.json` marker at load time.
+    public let promptFormat: PromptFormat
     private let view: ViewDirectory?
 
     private init(
@@ -51,6 +53,7 @@ public final class PromptRewriterSession: @unchecked Sendable {
         container: ModelContainer,
         loadSeconds: Double,
         loadPeakMemoryGB: Double,
+        promptFormat: PromptFormat,
         view: ViewDirectory? = nil
     ) {
         self.view = view
@@ -58,6 +61,7 @@ public final class PromptRewriterSession: @unchecked Sendable {
         self.container = container
         self.loadSeconds = loadSeconds
         self.loadPeakMemoryGB = loadPeakMemoryGB
+        self.promptFormat = promptFormat
     }
 
     /// Removes the view directory of a store job (unload / engine exit). The model stays usable until released.
@@ -65,6 +69,20 @@ public final class PromptRewriterSession: @unchecked Sendable {
 
     /// The logical paths of the store model the rewriter needs (`gemma-4-e4b-it`: `model/…` config + weights, `tokenizer/…`).
     public static let storeModelId = "gemma-4-e4b-it"
+
+    /// The model ids the rewriter slot of a `rewrite` job accepts: the store Gemma, and the developer's custom folder
+    /// (the app's Settings toggle builds a job with `custom-rewriter`; a published Stylus would carry `stylus-4b`).
+    public static let acceptedModelIds: [String] = [storeModelId, "custom-rewriter", "stylus-4b"]
+
+    /// The format a set of rewriter files serves: the `stylus.json` marker (a job's `model/stylus.json`, a folder's
+    /// `stylus.json`) with the supported `promptFormat` selects the Stylus format; no marker is the Gemma path.
+    public static func promptFormat(markerURL: URL?) throws -> PromptFormat {
+        guard let marker = try StylusMarker.load(from: markerURL) else { return .gemma }
+        guard marker.promptFormat == StylusMarker.supportedPromptFormat else {
+            throw StylusMarkerError.unknownPromptFormat(marker.promptFormat)
+        }
+        return .stylus
+    }
 
     /// What the files of a store job must hold.
     public static func validate(_ files: ModelFiles) throws {
@@ -142,6 +160,7 @@ public final class PromptRewriterSession: @unchecked Sendable {
         viewRoot: URL = ViewDirectory.defaultRoot
     ) async throws -> PromptRewriterSession {
         try validate(files)
+        let format = try promptFormat(markerURL: files.map["model/" + StylusMarker.fileName])
         let weights = try files.requiredURLs(under: "model/", suffix: ".safetensors")
         try verifyQuantizationHeaders(weights, bits: bits, groupSize: groupSize)
         let view = try ViewDirectory(key: viewName, links: try withoutDraftHead(try viewLinks(files)), root: viewRoot)
@@ -154,6 +173,7 @@ public final class PromptRewriterSession: @unchecked Sendable {
                 container: container,
                 loadSeconds: elapsed,
                 loadPeakMemoryGB: Double(Memory.peakMemory) / 1e9,
+                promptFormat: format,
                 view: view
             )
         } catch {
@@ -165,6 +185,7 @@ public final class PromptRewriterSession: @unchecked Sendable {
     /// Parity / CLI form: loads a local MLX-Swift-LM text-only model directory (e.g. `gemma-4-e4b-it-4bit`). A directory with an
     /// MTP draft head (oMLX `-mtp` build) is loaded through a view without it, like the store form.
     public static func load(from modelDirectory: URL, viewRoot: URL = ViewDirectory.defaultRoot) async throws -> PromptRewriterSession {
+        let format = try promptFormat(markerURL: modelDirectory.appendingPathComponent(StylusMarker.fileName))
         let entries = try FileManager.default.contentsOfDirectory(at: modelDirectory, includingPropertiesForKeys: nil)
         let all = Dictionary(uniqueKeysWithValues: entries.map { ($0.lastPathComponent, $0) })
         let links = try withoutDraftHead(all)
@@ -181,6 +202,7 @@ public final class PromptRewriterSession: @unchecked Sendable {
                 container: container,
                 loadSeconds: elapsed,
                 loadPeakMemoryGB: Double(Memory.peakMemory) / 1e9,
+                promptFormat: format,
                 view: view
             )
         } catch {
@@ -197,6 +219,8 @@ public final class PromptRewriterSession: @unchecked Sendable {
         topP: Float,
         seed: UInt64,
         enableThinking: Bool = false,
+        repetitionPenalty: Float? = nil,
+        repetitionContextSize: Int = 20,
         shouldCancel: (@Sendable () -> Bool)? = nil
     ) async throws -> RawGenerationResult {
         if shouldCancel?() == true {
@@ -208,7 +232,9 @@ public final class PromptRewriterSession: @unchecked Sendable {
         let params = GenerateParameters(
             maxTokens: maxTokens,
             temperature: temperature,
-            topP: topP
+            topP: topP,
+            repetitionPenalty: repetitionPenalty,
+            repetitionContextSize: repetitionContextSize
         )
         let additionalContext: [String: any Sendable] = [
             "enable_thinking": enableThinking,
@@ -284,8 +310,9 @@ public final class PromptRewriterSession: @unchecked Sendable {
         )
     }
 
-    /// Full rewrite pipeline: builds target system prompt (with QDS register rule), runs deterministic
-    /// generation with thinking off, verifies guarantees, and retries once carrying any error to the model.
+    /// Full rewrite pipeline: builds the messages for the session's format (Stylus: verbatim system prompt + `Target:`
+    /// turn; Gemma: the per-target system prompt with the QDS register rule), runs deterministic generation with
+    /// thinking off, verifies guarantees, and retries once carrying any error to the model.
     public func rewrite(
         target: RewriteTarget,
         prompt: String,
@@ -296,23 +323,43 @@ public final class PromptRewriterSession: @unchecked Sendable {
             throw QISCancelled()
         }
         let t0 = CFAbsoluteTimeGetCurrent()
-        let systemPrompt = try RewritePrompts.buildSystemPrompt(
-            target: target,
-            userPrompt: prompt,
-            promptsDirectory: promptsDirectory
-        )
-        let messages: [Chat.Message] = [
-            .system(systemPrompt),
-            .user(prompt),
-        ]
+
+        // Messages and sampling parameters follow the session's format (detected from the model's files at load).
+        let messages: [Chat.Message]
+        let maxTokens: Int
+        let temperature: Float
+        let repetition: (penalty: Float, contextSize: Int)?
+        switch promptFormat {
+        case .gemma:
+            let systemPrompt = try RewritePrompts.buildSystemPrompt(
+                target: target,
+                userPrompt: prompt,
+                promptsDirectory: promptsDirectory
+            )
+            messages = [
+                .system(systemPrompt),
+                .user(prompt),
+            ]
+            maxTokens = target.maxTokens
+            temperature = target.temperature
+            repetition = nil
+        case .stylus:
+            messages = StylusPrompts.messages(target: target, prompt: prompt)
+            maxTokens = StylusPrompts.maxTokens(for: target)
+            // Greedy decoding is what the Stylus evaluation uses (HF-USAGE).
+            temperature = 0
+            repetition = StylusPrompts.repetitionPenalty(for: target)
+        }
 
         let first = try await generateRaw(
             messages: messages,
-            maxTokens: target.maxTokens,
-            temperature: target.temperature,
+            maxTokens: maxTokens,
+            temperature: temperature,
             topP: target.topP,
             seed: target.seed,
             enableThinking: false,
+            repetitionPenalty: repetition?.penalty,
+            repetitionContextSize: repetition?.contextSize ?? 20,
             shouldCancel: shouldCancel
         )
 
@@ -336,19 +383,19 @@ public final class PromptRewriterSession: @unchecked Sendable {
                 throw QISCancelled()
             }
             let retryMessage = RewriteGuarantees.buildRetryMessage(target: target, reasons: firstReasons)
-            let retryMessages: [Chat.Message] = [
-                .system(systemPrompt),
-                .user(prompt),
+            let retryMessages: [Chat.Message] = messages + [
                 .assistant(first.text),
                 .user(retryMessage),
             ]
             let second = try await generateRaw(
                 messages: retryMessages,
-                maxTokens: target.maxTokens,
+                maxTokens: maxTokens,
                 temperature: target.retryTemperature,
                 topP: target.topP,
                 seed: target.retrySeed,
                 enableThinking: false,
+                repetitionPenalty: repetition?.penalty,
+                repetitionContextSize: repetition?.contextSize ?? 20,
                 shouldCancel: shouldCancel
             )
             totalPromptTokens += second.promptTokens
