@@ -2,11 +2,14 @@
 
 ![Prompts](assets/screenshots/prompts.png)
 
-Quantum Image Studio (QIS) is a native macOS app that generates images entirely on your Mac. No account, no per-image cost,
-and no prompt or image ever leaves the machine. Models run on Apple Silicon through MLX, inside a small engine process
-that ships in the app.
+Quantum Image Studio (QIS) is a native macOS app that generates images and short video clips, with sound, entirely on
+your Mac. No account, no per-clip or per-image cost, and no prompt or image ever leaves the machine. Models run on Apple
+Silicon through MLX, inside a small engine process that ships in the app.
 
 - **Prompts**: a prompt box, a model picker and a feed of everything you generated, with live progress and cancel.
+- **Video**: LTX-2.5 clips from a prompt, a first frame, or a first and last frame, with sound. Image | Video switch in
+  the composer, projects that mix images and clips, a gallery filter, one queue. Quantum Film Maker was merged into QIS
+  (one app, one engine); QFM is retired.
 - **Gallery**: every picture of a project in justified rows that keep each image's own shape.
 - **Light Table**: one image on a stage, the project as a filmstrip, prompt, settings and actions alongside.
 - Reference images for editing and image-to-image on the models that support them, a local **Enhance** prompt rewriter,
@@ -47,6 +50,7 @@ Each model keeps its own licence; QIS shows it in the Models sheet and asks you 
 | [FLUX 3 Image Klein](https://huggingface.co/black-forest-labs/flux-3-image-klein) | Black Forest Labs | FLUX Kommunity |
 | [Ideogram 4](https://huggingface.co/ideogram-ai/ideogram-4-fp8) | Ideogram | Ideogram |
 | [H3-Image](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image) | MiniMax | MiniMax Community |
+| [LTX-2.5 distilled](https://huggingface.co/Lightricks/LTX-2.5) (video with sound) | Lightricks | LTX-2.x Community License: free below a revenue threshold, commercial agreement above it; the model is gated on Hugging Face |
 | [Anima](https://huggingface.co/circlestone-labs/Anima) | Circlestone Labs | Anima |
 | [Fibo 2.0](https://huggingface.co/briaai/Fibo-2.0-dev) | Bria | CC BY-NC 4.0 (non-commercial) |
 | [MOSS-Image](https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT) | OpenMOSS | Apache-2.0 |
