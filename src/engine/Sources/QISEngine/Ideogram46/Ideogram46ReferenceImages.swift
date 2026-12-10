@@ -28,7 +28,7 @@ public enum Ideogram46ReferenceImages {
               let w = props[kCGImagePropertyPixelWidth] as? Int,
               let h = props[kCGImagePropertyPixelHeight] as? Int, w > 0, h > 0
         else {
-            throw UpscaleError.imageReadFailed("could not read the size of the image at \(url.path)")
+            throw ImageIOError.imageReadFailed("could not read the size of the image at \(url.path)")
         }
         return (w, h)
     }

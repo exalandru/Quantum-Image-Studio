@@ -21,13 +21,14 @@ line goes to stderr (the host redirects it to `logs/engine.log`).
 
 | `cmd` | Fields | Meaning |
 |---|---|---|
-| `generate` | see below | Run one prompt for one or more seeds: images (the image families) or clips (`ltx25`, video with sound). Rejected with `error` (`code: "busy"`) while another `generate`, `convert`, `upscale`, or `rewrite` runs. |
-| `convert` | see below | On-device conversion (`h3image`, `anima` only; `ltx25` is published ready-made and refused): stream-convert the upstream files, given as a file map, to MLX affine prequantized components plus the converter's `qis-model.json` record in `out` (`MODEL-FORMAT.md`). Rejected with `error` (`code: "busy"`) while a `generate`, `convert`, `upscale`, or `rewrite` runs (one GPU job). Unloads any resident model (including any resident upscaler and rewriter) first. |
-| `upscale` | see below | Upscale a PNG with Real-ESRGAN (`photo` or `illustration`, scale `2` or `4`). May run while a diffusion model stays resident. Rejected with `error` (`code: "busy"`) while a `generate`, `convert`, `upscale`, or `rewrite` runs. |
-| `rewrite` | see below | Expand a user prompt for a target image model using the local rewriter LLM (the store Gemma 4 E4B, or a developer folder model). Rejected with `error` (`code: "busy"`) while a `generate`, `convert`, `upscale`, or `rewrite` runs. |
-| `cancel` | `id` | Cooperative: honoured between load phases, between denoising steps, between tensors during `convert`, between tiles during `upscale`, and between tokens during `rewrite`. A stale id is ignored. |
-| `unload` | — | Release every loaded model including any resident upscaler and rewriter (`Memory.clearCache()`), answer `unloaded`. Rejected while busy. |
+| `generate` | see below | Run one prompt for one or more seeds: images (the image families) or clips (`ltx25`, video with sound). Rejected with `error` (`code: "busy"`) while another `generate`, `convert`, or `rewrite` runs. |
+| `convert` | see below | On-device conversion (`h3image`, `anima` only; `ltx25` is published ready-made and refused): stream-convert the upstream files, given as a file map, to MLX affine prequantized components plus the converter's `qis-model.json` record in `out` (`MODEL-FORMAT.md`). Rejected with `error` (`code: "busy"`) while a `generate`, `convert`, or `rewrite` runs (one GPU job). Unloads any resident model (including any resident rewriter) first. |
+| `rewrite` | see below | Expand a user prompt for a target image model using the local rewriter LLM (the store Gemma 4 E4B, or a developer folder model). Rejected with `error` (`code: "busy"`) while a `generate`, `convert`, or `rewrite` runs. |
+| `cancel` | `id` | Cooperative: honoured between load phases, between denoising steps, between tensors during `convert`, and between tokens during `rewrite`. A stale id is ignored. |
+| `unload` | — | Release every loaded model including any resident rewriter (`Memory.clearCache()`), answer `unloaded`. Rejected while busy. |
 | `quit` | — | Exit after the current step/tensor boundary (a running request ends with `cancelled`). |
+
+Any other `cmd` (the former `upscale` included: upscaling belongs to Quantum Upscaler) is answered with `error`, `code: "invalid"`, `message: "unknown command '<cmd>'"` and the request's `id` when it has one.
 
 `generate` fields:
 
@@ -128,17 +129,6 @@ The pipeline is two-stage: Gemma 4 -> connectors -> 8 half-resolution steps -> x
 
 There is no `variant`: Anima converts **both** transformers (`transformer_aesthetic/`, `transformer_turbo/`) plus the shared text encoder, `text_conditioner/`, tokenizers and VAE in one run (one model with a toggle); `h3image` converts transformer + VAE + tokenizer and **no text encoder** (the published `qwen3-vl-32b-text-encoder` is used, ADR 0006). `out` then holds the component folders and `qis-model.json` (paths, bytes, sha256, bits, groupSize, per component), which the app turns into a store manifest. Progress: `convert_progress` events; cancel honoured between tensors; terminal `converted`.
 
-`upscale` fields:
-
-| Field | Type | Required | Notes |
-|---|---|---|---|
-| `id` | string | yes | Echoed on every event of this request. |
-| `model` | `"photo"` \| `"illustration"` | yes | `photo` = `realesrgan-x4plus` (23 RRDB blocks, 33.5 MB); `illustration` = `realesrgan-x4plus-anime` (6 RRDB blocks, 9.0 MB). |
-| `weights` | object | yes | `{"models": [one entry]}`; its `files` map holds `model/model.safetensors` (NHWC, unquantized, no conversion; `bits` and `groupSize` are `0`). The engine asks for exactly that logical path and does not look at the file name. |
-| `input` | string | yes | Absolute path to the input `.png` file. Refused with `code: "invalid"` if the native ×4 render exceeds `8192 × 8192` pixels (`67,108,864`, checked on rendered pixels regardless of `scale`). |
-| `scale` | `2` \| `4` | yes | Output scale factor. The network always renders at native ×4 (`tile = 192`, `tile_pad = 10`); `scale: 2` resamples the ×4 result down with separable Lanczos-3. |
-| `out` | string | yes | Absolute `.png` output path, written atomically (`<out>.part` then rename); `<out>.part` is removed on cancel or error. |
-
 `rewrite` fields:
 
 | Field | Type | Required | Notes |
@@ -159,7 +149,7 @@ Guarantees enforced in Swift before returning `done` (each failure triggers at m
 ## `weights`: the job contract
 
 Every request that loads model files (`generate` for every family including img2img, edit and references,
-`upscale`, `rewrite`) carries `weights` as a list of **store models**, each with a map from **logical path** to an
+`rewrite`) carries `weights` as a list of **store models**, each with a map from **logical path** to an
 absolute file. The engine knows nothing about how the store lays bytes out: a file may have no extension, a
 hash for a name, and nothing next to it. Code asks for `"transformer/diffusion_pytorch_model-00001-of-00002.safetensors"`
 and gets the path the job gave for exactly that logical path.
@@ -168,7 +158,7 @@ and gets the path the job gave for exactly that logical path.
 "weights": { "models": [
   { "modelId": "krea-2-turbo",          // store model id
     "variant": "q8",                    // store variant (q8 | q6 | q4 | native); informational
-    "bits": 8, "groupSize": 64,         // the manifest's quantization; 0 / 0 for native models (Real-ESRGAN)
+    "bits": 8, "groupSize": 64,         // the manifest's quantization; 0 / 0 for native (unquantized) models
     "files": { "<logical path>": "/abs/path/of/the/file", ... } }
 ] }
 ```
@@ -245,7 +235,6 @@ Logical paths each family reads (a model may hold more files, e.g. `config.json`
 | `moss` | `moss-image-sft` | as `krea2` |
 | `h3image` | `minimax-h3-image` (local conversion) + `qwen3-vl-32b-text-encoder` (published) | `transformer/`, `vae/`, `tokenizer/` from the first, `text_encoder/` from the second (the tokenizer files are the same blobs in both) |
 | `anima` | `anima` (local conversion, both DiTs) | `text_encoder/`, `text_conditioner/`, `transformer_aesthetic/` and `transformer_turbo/` (the request's `variant` picks one), `vae/`, `tokenizer/`, `t5_tokenizer/` |
-| upscale | `realesrgan-x4plus`, `realesrgan-x4plus-anime-6b`, `realesr-general-x4v3`, `realesr-general-wdn-x4v3` | `model/model.safetensors` |
 | rewrite | `gemma-4-e4b-it`, or `custom-rewriter` / `stylus-4b` (a developer folder) | `model/config.json`, `model/*.safetensors`, `model/stylus.json` (Stylus only), `tokenizer/{tokenizer,tokenizer_config}.json` |
 
 One example per family (abridged: a real job lists every shard; `…` stands for the rest of one component's files):
@@ -279,10 +268,6 @@ One example per family (abridged: a real job lists every shard; `…` stands for
 {"cmd":"generate","id":"g7","family":"anima","variant":"turbo", …,"weights":{"models":[{"modelId":"anima","variant":"q8","bits":8,"groupSize":64,"files":{
    "text_encoder/…":"…","text_conditioner/…":"…","transformer_aesthetic/…":"…","transformer_turbo/…":"…","vae/…":"…","tokenizer/…":"…","t5_tokenizer/…":"…"}}]}}
 
-// upscale — one native model
-{"cmd":"upscale","id":"u1","model":"photo","input":"/abs/in.png","scale":4,"out":"/abs/out.png",
- "weights":{"models":[{"modelId":"realesrgan-x4plus","variant":"native","bits":0,"groupSize":0,"files":{"model/model.safetensors":"/store/blobs/77ab…"}}]}}
-
 // rewrite — the Gemma rewriter
 {"cmd":"rewrite","id":"r1","target":"krea2","prompt":"a red mug","weights":{"models":[{"modelId":"gemma-4-e4b-it","variant":"q8","bits":8,"groupSize":64,"files":{
    "model/config.json":"…","model/model-00001-of-00002.safetensors":"…","model/model-00002-of-00002.safetensors":"…","model/model.safetensors.index.json":"…",
@@ -294,7 +279,7 @@ One example per family (abridged: a real job lists every shard; `…` stands for
    "vae_diffusers/diffusion_pytorch_model.safetensors":"/store/tmp/dl/v","tokenizer/tokenizer.json":"/store/tmp/dl/t1","tokenizer/tokenizer_config.json":"/store/tmp/dl/t2"}}}
 ```
 
-Golden request fixtures (one per family, plus upscale, rewrite and both conversions) live in
+Golden request fixtures (one per family, plus rewrite and both conversions) live in
 `Tests/QISEngineTests/Fixtures/` and are decoded by `JobContractTests` and the server tests.
 
 `qis-engine --self-check` (no weights, no GPU) checks that the packaged engine finds its run-time resources: the SwiftPM
@@ -318,16 +303,15 @@ Every event has `"event"`. Request events also have `"id"`.
 | `preview` | `id`, `image` (0-based index in `images`), `step` (1-based), `steps`, `path` (absolute `.jpg` path); `ltx25`: `clip` instead of `image`, `step` / `steps` are **overall** (1...11: `denoise` then `refine`) | After each denoising step when `preview: true` was requested. Files live in a per-request temp dir (`ltx25`: `$TMPDIR/qis-engine-<pid>/<id>/`) and are removed before the terminal event, so the host reads or copies a preview when it arrives. `ltx25`: the JPEG is the projected x0 of the middle latent frame (latent grid x 8, bilinear) through one fitted 3 x 128 linear map (see "Live preview map of `ltx25`"). |
 | `image` | `id`, `image`, `seed`, `out`, `seconds` (this image: denoise + decode) | One entry of `images` is written. |
 | `clip` | `id`, `clip` (0-based index in `clips`), `seed`, `out`, `poster` (when requested), `seconds`, `frames`, `hasAudio` | `ltx25`: one entry of `clips` is written (the MP4, and the poster, after the rename). |
-| `done` | `id`, `seconds` (wall, request), `peakMemoryGB`, plus `width`/`height` (for `generate`/`upscale`), `frames`, `fps` and `clips` (`ltx25`: the finished `clip` entries `{clip, seed, out, poster?, frames, hasAudio}`; image families carry their results in the `image` events; for `ltx25` `peakMemoryGB` is the process' peak physical footprint, `ri_lifetime_max_phys_footprint`), or `prompt` (non-Ideogram `rewrite`) / `caption` (Ideogram `rewrite`), `promptTokens`, `generationTokens`, `retried` | Every entry of `generate` was written, `upscale` completed, or `rewrite` succeeded. |
-| `progress` | `id`, `tile` (1-based), `tiles` | After each tile during `upscale`. |
+| `done` | `id`, `seconds` (wall, request), `peakMemoryGB`, plus `width`/`height` (for `generate`), `frames`, `fps` and `clips` (`ltx25`: the finished `clip` entries `{clip, seed, out, poster?, frames, hasAudio}`; image families carry their results in the `image` events; for `ltx25` `peakMemoryGB` is the process' peak physical footprint, `ri_lifetime_max_phys_footprint`), or `prompt` (non-Ideogram `rewrite`) / `caption` (Ideogram `rewrite`), `promptTokens`, `generationTokens`, `retried` | Every entry of `generate` was written, or `rewrite` succeeded. |
 | `convert_progress` | `id`, `component`, `tensor`, `tensors`, `bytesWritten` | After each tensor/file during `convert`. |
 | `converted` | `id`, `out`, `bytes`, `seconds`, `peakMemoryGB` | `convert` completed and `<out>.partial/` was renamed to `<out>`. |
-| `cancelled` | `id`, `completed` (present for `generate`: indices already written) | After a `cancel` (or `quit`) was honoured. For `generate`, completed files stay; for `convert`, `<out>.partial/` is removed; for `upscale`, `<out>.part` is removed. |
+| `cancelled` | `id`, `completed` (present for `generate`: indices already written) | After a `cancel` (or `quit`) was honoured. For `generate`, completed files stay; for `convert`, `<out>.partial/` is removed. |
 | `error` | `id` (absent for unparseable lines), `code` (`busy` \| `invalid` \| `weights` \| `internal`), `message`, `completed` (indices already written, when any) | Failure. Same file cleanup rule as `cancelled`. |
 | `resident` | `model` (`"<family>-q<bits>"`, e.g. `"ltx25-q8"`, `"krea2-q8"`; `"<family>-original"` for the parity form; or `null`), `activeGB` (MLX active memory, decimal GB), `reason` (`load` \| `unload` \| `model_change` \| `memory_pressure`) | The resident generation family changed (see Residency). No `id`. |
 | `unloaded` | — | Answer to `unload` (after its `resident`, if any). |
 
-Exactly one terminal event (`done` | `cancelled` | `error`) per accepted `generate` or `upscale`, and one
+Exactly one terminal event (`done` | `cancelled` | `error`) per accepted `generate` or `rewrite`, and one
 terminal event (`converted` | `cancelled` | `error`) per accepted `convert`.
 
 The engine is free again BEFORE a `generate`'s terminal event is written, so a host that sends its next request on seeing `done` is accepted, not `busy`. `.part` files and the preview directory are removed before it.
@@ -350,7 +334,7 @@ cancelled or fails after loading leaves what it loaded resident (announced as `l
 while the last `resident` event carried a model and owns the idle policy: after its idle delay (default 300 s, `Settings.defaultEngineIdleSeconds`) it stops the engine with `quit` (`EngineHost.checkIdle`), it does not send `unload`.
 
 **Memory pressure** (the system's memory-pressure warning / critical) releases the resident generation family of
-ANY kind, the upscaler and the rewriter: idle, at once; busy, when the running request ends, before its terminal event.
+ANY kind and the rewriter: idle, at once; busy, when the running request ends, before its terminal event.
 
 Every image pipeline releases its text encoder (`Memory.clearCache()`) immediately after prompt encoding,
 before the denoising loop, so the text encoder never coexists with denoising or stays resident
@@ -371,17 +355,9 @@ What stays resident between requests of the same family (emits no `loading` on t
 | `h3image` | `vae` only (`transformer` is released after each request so it never coexists with the conditioner on the next request) |
 | `ltx25` | Everything, for a store job at 8, 6 or 4 bits (about 44 GB active for q8, `LTX25-FOOTPRINTS.md`): Gemma 4 + connectors, DiT, video encoder / decoder, audio VAE + vocoder, latent upsampler. The official bf16 snapshot (`weights.root`) keeps the load-encode-free rule (bf16 Gemma + DiT do not fit together with margin) and is never resident. A second request on the same job loads nothing and prints no `loading` / `loaded`. |
 
-### Upscaler Second Resident Slot & Memory Budget
-
-`upscale` may run while any diffusion model above remains resident — it does **not** unload the resident diffusion model. The upscaler occupies a separate resident slot holding at most one `RRDBNet` (`photo`: 33.5 MB, `illustration`: 9.0 MB; catalogue cap 200 MB).
-
-- **MLX activation peak**: bounded by `tile = 192`, `tile_pad = 10` (~1.5 GB regardless of input resolution); `Memory.clearCache()` runs after each `upscale` to return transient tile buffers to the OS.
-- **Host image buffer**: each tile is quantised to `uint8` as it lands (1 byte per channel = 3 bytes/pixel), capped by `MAX_RENDER_PIXELS = 8192 × 8192` (~201 MB at the limit, ~28 MB at `1024×576 → 4096×2304`, ~99 MB at `1920×1072 → 7680×4288`).
-- `unload` releases the resident diffusion model, any resident upscaler, and any resident rewriter. `convert` calls `unload` before starting.
-
 ### Rewriter Resident Slot & Memory Policy
 
-The local prompt rewriter LLM (Gemma 4 E4B, ~4.9 GB weights at 4-bit) occupies its own resident slot (`residentRewriter`), separate from the diffusion model and upscaler:
+The local prompt rewriter LLM (Gemma 4 E4B, ~4.9 GB weights at 4-bit) occupies its own resident slot (`residentRewriter`), separate from the diffusion model:
 - **Co-residency**: on Macs with ≥ 48 GB physical RAM, the rewriter stays resident across `rewrite` and image `generate` calls (every image family except `h3image`) so consecutive enhanced generations pay zero LLM load time.
 - **Release under memory demand**: the engine releases `residentRewriter` (`Memory.clearCache()`) before any `h3image` generation (which peaks near 70+ GB), before any image `generate` on Macs with < 48 GB RAM, before `convert`, on `unload`, and when the engine exits on idle (`EngineRunner.releaseRewriterIfNeeded`, called from the image path only). An `ltx25` `generate` does **not** call it (`EngineRunner+LTX25.swift`): a resident rewriter stays loaded beside the video family.
 - **Measured peaks (M3 Max 96 GB, `gemma-4-e4b-it-4bit`)**: standalone `rewrite` peak 4.93–5.16 GB MLX memory across all 6 targets (`krea2` 5.04 GB, `qwen21` 5.06 GB, `flux3` 5.16 GB, `h3image` 5.16 GB, `anima` 5.05 GB, `ideogram4` 4.93 GB).

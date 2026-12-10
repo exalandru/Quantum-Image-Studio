@@ -4,12 +4,6 @@ import QISEngine
 
 /// Owns the single resident model family and executes generation requests on the worker thread.
 final class EngineRunner {
-    private struct ResidentUpscaler {
-        let model: UpscalerModel
-        let weightsFile: URL
-        let net: RRDBNet
-    }
-
     private struct ResidentRewriter {
         /// Identity of the job's files and facts (the same job loads once).
         let key: String
@@ -29,9 +23,6 @@ final class EngineRunner {
     /// Marks the engine free (the host's next request is accepted, not `busy`). Called right before a generate's terminal event is
     /// written, after the residency announcements.
     var freeEngine: () -> Void = {}
-    /// Separate second resident slot for Real-ESRGAN (9-34 MB) so `upscale` can run
-    /// while a diffusion model stays resident.
-    private var residentUpscaler: ResidentUpscaler?
     /// Separate resident slot for the local prompt rewriter LLM (Gemma 4 E4B, ~4.9 GB).
     /// Released on `unload`, `convert`, engine idle exit, before `h3image`, or on Macs with < 48 GB RAM
     /// when a diffusion model needs the memory.
@@ -69,10 +60,9 @@ final class EngineRunner {
         }
     }
 
-    /// `unload`, `convert`: releases the resident family (announced as `resident`), the upscaler and the rewriter.
+    /// `unload`, `convert`: releases the resident family (announced as `resident`) and the rewriter.
     func unload() {
         residency.release(reason: .unload)
-        residentUpscaler = nil
         dropRewriter()
         Memory.clearCache()
     }
@@ -81,7 +71,6 @@ final class EngineRunner {
     /// was running has just ended and its terminal event follows.
     func releaseUnderMemoryPressure(announce: Bool = true) {
         residency.release(reason: .memoryPressure, announce: announce)
-        residentUpscaler = nil
         dropRewriter()
         Memory.clearCache()
     }
@@ -180,88 +169,6 @@ final class EngineRunner {
         writer.emitComponentLoaded(id: id, component: "rewriter", seconds: session.loadSeconds)
         residentRewriter = ResidentRewriter(key: key, session: session)
         return session
-    }
-
-    func runUpscale(_ req: UpscaleRequest, shouldCancel: @escaping () -> Bool) {
-        let reqStart = CFAbsoluteTimeGetCurrent()
-        let outURL = URL(fileURLWithPath: req.outPath)
-        let partURL = URL(fileURLWithPath: req.outPath + ".part")
-        let inputURL = URL(fileURLWithPath: req.inputPath)
-
-        Memory.peakMemory = 0
-
-        do {
-            if shouldCancel() { throw QISCancelled() }
-
-            let net = try acquireUpscaler(model: req.model, weightsFile: req.weightsFile)
-            if shouldCancel() { throw QISCancelled() }
-
-            let metrics = try UpscalePipeline.upscalePNG(
-                model: net,
-                spec: req.model.spec,
-                inputURL: inputURL,
-                outputURL: partURL,
-                scale: req.scale,
-                shouldCancel: shouldCancel,
-                onTile: { [writer] tile, tiles in
-                    writer.emitUpscaleProgress(id: req.id, tile: tile, tiles: tiles)
-                }
-            )
-
-            if shouldCancel() {
-                try? FileManager.default.removeItem(at: partURL)
-                throw QISCancelled()
-            }
-            try atomicRename(from: partURL, to: outURL)
-
-            let wallSeconds = CFAbsoluteTimeGetCurrent() - reqStart
-            let peakMemoryGB = Double(Memory.peakMemory) / 1e9
-            Memory.clearCache()
-            writer.emitDone(
-                id: req.id,
-                width: metrics.outputWidth,
-                height: metrics.outputHeight,
-                seconds: wallSeconds,
-                peakMemoryGB: peakMemoryGB
-            )
-        } catch is QISCancelled {
-            try? FileManager.default.removeItem(at: partURL)
-            Memory.clearCache()
-            writer.emitCancelled(id: req.id, completed: nil)
-        } catch let err as UpscaleError {
-            try? FileManager.default.removeItem(at: partURL)
-            Memory.clearCache()
-            switch err {
-            case .weightsFileMissing, .tensorMismatch, .shapeMismatch:
-                writer.emitError(id: req.id, code: .weights, message: err.description)
-            case .invalidModel, .invalidScale, .invalidDimensions, .imageReadFailed, .invalidImageShape:
-                writer.emitError(id: req.id, code: .invalid, message: err.description)
-            case .nonFiniteOutput, .imageWriteFailed:
-                writer.emitError(id: req.id, code: .internal, message: err.description)
-            }
-        } catch let err as QISWeightsError {
-            try? FileManager.default.removeItem(at: partURL)
-            Memory.clearCache()
-            writer.emitError(id: req.id, code: .weights, message: err.message)
-        } catch {
-            try? FileManager.default.removeItem(at: partURL)
-            Memory.clearCache()
-            logError("upscale request \(req.id) failed: \(error)")
-            writer.emitError(id: req.id, code: .internal, message: "\(error)")
-        }
-    }
-
-    private func acquireUpscaler(model: UpscalerModel, weightsFile: URL) throws -> RRDBNet {
-        if let existing = residentUpscaler,
-           existing.model == model,
-           existing.weightsFile == weightsFile
-        {
-            return existing.net
-        }
-        residentUpscaler = nil
-        let net = try RRDBNet.load(spec: model.spec, fileURL: weightsFile)
-        residentUpscaler = ResidentUpscaler(model: model, weightsFile: weightsFile, net: net)
-        return net
     }
 
     func runConvert(_ req: ConvertRequest, shouldCancel: @escaping () -> Bool) {

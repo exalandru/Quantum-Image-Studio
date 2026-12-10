@@ -25,12 +25,6 @@ private let defaultAnimaSnapshotPath =
 private let defaultMossSnapshotPath =
     "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--OpenMOSS-Team--MOSS-Image-SFT/snapshots/f972bd4b4b9e3852133cc5da954d87bc32cd8fb9"
 
-private let defaultEsrganPhotoDir =
-    "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--mlx-community--Real-ESRGAN-x4plus/snapshots/16c284e716eeec6a5634154c813b9148d35e8ea8"
-
-private let defaultEsrganIllustrationDir =
-    "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--mlx-community--Real-ESRGAN-x4plus-anime-6B/snapshots/5fa0cb713afb4daa2c4146c615f10cec886a8759"
-
 private func printUsage() {
     print(
         """
@@ -47,7 +41,6 @@ private func printUsage() {
           qis-bench moss --prompt "..." [--negative-prompt "..."] --width 1024 --height 1024 [--steps 50] [--guidance 3.0] --seed 42 --out /path/x.png [--converted /path | --original --snapshot /path]
           qis-bench convert ltx25 --root /path/LTX-2.5 [--tokenizer /path/LTX-2.5-Diffusers/tokenizer] --bits 8|6|4 --out /path/dir [--model-id ID] [--source-revision V]
           qis-bench ltx25 --prompt "..." --out /path/x.mp4 [--width 768 --height 512 --frames 121 --fps 24 --seed 42] [--first /path/a.png [--last /path/b.png]] [--converted /path | --root /path/LTX-2.5 [--tokenizer /path]]
-          qis-bench upscale --model photo|illustration --input /path/in.png --scale 2|4 --out /path/out.png [--weights /path/dir]
         """
     )
 }
@@ -1029,88 +1022,6 @@ private func runAnima(_ args: [String]) throws {
     print("  out:        \(outURL.path)")
 }
 
-private func runUpscale(_ args: [String]) throws {
-    var model: UpscalerModel = .photo
-    var inputPath: String?
-    var outPath: String?
-    var weightsPath: String?
-    var scale = 4
-
-    var i = 1
-    while i < args.count {
-        let flag = args[i]
-        guard i + 1 < args.count else {
-            fputs("Missing value for \(flag)\n", stderr)
-            printUsage()
-            exit(2)
-        }
-        let val = args[i + 1]
-        switch flag {
-        case "--model":
-            guard let m = UpscalerModel(rawValue: val) else {
-                fputs("Invalid --model: \(val) (expected photo or illustration)\n", stderr)
-                exit(2)
-            }
-            model = m
-        case "--input": inputPath = val
-        case "--out": outPath = val
-        case "--weights": weightsPath = val
-        case "--scale":
-            guard let s = Int(val), UpscalerSpec.supportedScales.contains(s) else {
-                fputs("Invalid --scale: \(val) (expected 2 or 4)\n", stderr)
-                exit(2)
-            }
-            scale = s
-        default:
-            fputs("Unknown option: \(flag)\n", stderr)
-            printUsage()
-            exit(2)
-        }
-        i += 2
-    }
-
-    guard let inputPath, let outPath else {
-        fputs("Both --input and --out are required.\n", stderr)
-        printUsage()
-        exit(2)
-    }
-
-    let resolvedWeights: String = weightsPath ?? {
-        switch model {
-        case .photo:
-            return ProcessInfo.processInfo.environment["QIS_ESRGAN_PHOTO_DIR"] ?? defaultEsrganPhotoDir
-        case .illustration:
-            return ProcessInfo.processInfo.environment["QIS_ESRGAN_ILLUSTRATION_DIR"] ?? defaultEsrganIllustrationDir
-        }
-    }()
-
-    Memory.peakMemory = 0
-    let loadStart = CFAbsoluteTimeGetCurrent()
-    let net = try RRDBNet.load(
-        spec: model.spec,
-        directoryOrFile: URL(fileURLWithPath: resolvedWeights, isDirectory: true)
-    )
-    let loadSeconds = CFAbsoluteTimeGetCurrent() - loadStart
-
-    let metrics = try UpscalePipeline.upscalePNG(
-        model: net,
-        spec: model.spec,
-        inputURL: URL(fileURLWithPath: inputPath),
-        outputURL: URL(fileURLWithPath: outPath),
-        scale: scale,
-        loadSeconds: loadSeconds
-    )
-
-    let peakGB = Double(metrics.peakMemoryBytes) / 1e9
-    print("qis-bench upscale (\(model.rawValue), \(metrics.inputWidth)x\(metrics.inputHeight) -> \(metrics.outputWidth)x\(metrics.outputHeight), scale=x\(scale), tiles=\(metrics.tiles))")
-    print(String(format: "  load:       %.3f s", metrics.loadSeconds))
-    print(String(format: "  upscale:    %.3f s", metrics.upscaleSeconds))
-    print(String(format: "  resample:   %.3f s", metrics.resampleSeconds))
-    print(String(format: "  total:      %.3f s", metrics.totalSeconds + metrics.loadSeconds))
-    print(String(format: "  peakMemory: %.2f GB (%lld bytes)", peakGB, Int64(metrics.peakMemoryBytes)))
-    print("  out:        \(outPath)")
-}
-
 private func runMoss(_ args: [String]) throws {
     var prompt: String?
     var negativePrompt = ""
@@ -1212,7 +1123,6 @@ private func run() throws {
     case "flux3": try runFlux3(args)
     case "anima": try runAnima(args)
     case "moss": try runMoss(args)
-    case "upscale": try runUpscale(args)
     case "na3d-spike": runNA3DSpike(args)
     case "ltx25":
         let done = DispatchSemaphore(value: 0)

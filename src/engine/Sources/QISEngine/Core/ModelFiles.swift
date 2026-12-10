@@ -91,7 +91,7 @@ public struct ModelFiles: Equatable, Sendable {
 public struct JobModel: Equatable, Sendable {
     public let modelId: String
     public let variant: String
-    /// The store manifest's `quantization.bits` (0 = not quantized, e.g. Real-ESRGAN).
+    /// The store manifest's `quantization.bits` (0 = not quantized).
     public let bits: Int
     public let groupSize: Int
     public let files: ModelFiles

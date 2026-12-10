@@ -99,17 +99,6 @@ struct ConvertRequest {
     let outPath: String
 }
 
-/// Validated `upscale` request parameters.
-struct UpscaleRequest {
-    let id: String
-    let model: UpscalerModel
-    /// The file the job gave for `model/model.safetensors`.
-    let weightsFile: URL
-    let inputPath: String
-    let scale: Int
-    let outPath: String
-}
-
 /// Validated `rewrite` request parameters.
 struct RewriteRequest {
     let id: String
@@ -309,19 +298,6 @@ final class EventWriter {
             "height": height,
             "seconds": seconds,
             "peakMemoryGB": peakMemoryGB,
-        ])
-    }
-
-    func emitUpscaleProgress(
-        id: String,
-        tile: Int,
-        tiles: Int
-    ) {
-        emit([
-            "event": "progress",
-            "id": id,
-            "tile": tile,
-            "tiles": tiles,
         ])
     }
 
@@ -1098,67 +1074,6 @@ enum RequestValidator {
         )
     }
 
-    static func parseAndValidateUpscale(_ obj: [String: Any]) throws -> UpscaleRequest {
-        guard let id = obj["id"] as? String, !id.isEmpty else {
-            throw RequestValidationError(
-                id: nil,
-                code: .invalid,
-                message: "upscale requires a non-empty string field 'id'"
-            )
-        }
-
-        guard let modelRaw = obj["model"] as? String else {
-            throw RequestValidationError(id: id, code: .invalid, message: "missing required string field 'model'")
-        }
-        guard let model = UpscalerModel(rawValue: modelRaw) else {
-            throw RequestValidationError(
-                id: id,
-                code: .invalid,
-                message: "unknown upscaler model '\(modelRaw)' (expected 'photo' or 'illustration')"
-            )
-        }
-
-        let jobWeights = try parseStoreWeights(id: id, obj["weights"], what: "upscale")
-        guard jobWeights.models.count == 1 else {
-            throw RequestValidationError(id: id, code: .invalid, message: "upscale takes exactly one weights.models entry")
-        }
-
-        guard let inputPath = obj["input"] as? String, !inputPath.isEmpty, inputPath.hasPrefix("/") else {
-            throw RequestValidationError(id: id, code: .invalid, message: "upscale 'input' must be an absolute file path")
-        }
-
-        guard let scale = parseStrictInt(obj["scale"]), UpscalerSpec.supportedScales.contains(scale) else {
-            throw RequestValidationError(id: id, code: .invalid, message: "upscale 'scale' must be 2 or 4")
-        }
-
-        guard let outPath = obj["out"] as? String,
-              outPath.hasPrefix("/"),
-              outPath.hasSuffix(".png"),
-              !outPath.hasSuffix("/.png")
-        else {
-            throw RequestValidationError(id: id, code: .invalid, message: "upscale 'out' must be an absolute '.png' path")
-        }
-
-        let weightsFile: URL
-        do {
-            weightsFile = try jobWeights.models[0].files.url(UpscalerSpec.storeLogicalPath)
-        } catch {
-            throw RequestValidationError(id: id, code: .weights, message: "\(error)")
-        }
-        guard fileExists(inputPath) else {
-            throw RequestValidationError(id: id, code: .invalid, message: "upscale input file not found: \(inputPath)")
-        }
-
-        return UpscaleRequest(
-            id: id,
-            model: model,
-            weightsFile: weightsFile,
-            inputPath: inputPath,
-            scale: scale,
-            outPath: outPath
-        )
-    }
-
     static func parseAndValidateRewrite(_ obj: [String: Any]) throws -> RewriteRequest {
         guard let id = obj["id"] as? String, !id.isEmpty else {
             throw RequestValidationError(
@@ -1221,7 +1136,7 @@ enum RequestValidator {
         )
     }
 
-    /// `weights` of a request that takes the store shape only (`upscale`, `rewrite`): `{models: [...]}`.
+    /// `weights` of a request that takes the store shape only (`rewrite`): `{models: [...]}`.
     private static func parseStoreWeights(id: String, _ raw: Any?, what: String) throws -> JobWeights {
         guard let weights = raw as? [String: Any] else {
             throw RequestValidationError(

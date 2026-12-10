@@ -209,13 +209,7 @@ final class JobContractTests: XCTestCase {
         XCTAssertThrowsError(try onlyTurbo.validate(animaVariant: .aesthetic))
     }
 
-    func testUpscalerAndRewriterFixtures() throws {
-        let up = try loadFixture("upscale-realesrgan")
-        let upWeights = try JobWeights.parse(try XCTUnwrap(up["weights"] as? [String: Any]))
-        XCTAssertEqual(upWeights.models.count, 1)
-        XCTAssertEqual(upWeights.models[0].bits, 0)
-        XCTAssertNoThrow(try upWeights.models[0].files.url(UpscalerSpec.storeLogicalPath))
-
+    func testRewriterFixture() throws {
         let rw = try loadFixture("rewrite-gemma")
         let rwWeights = try JobWeights.parse(try XCTUnwrap(rw["weights"] as? [String: Any]))
         XCTAssertNoThrow(try PromptRewriterSession.validate(rwWeights.models[0].files))

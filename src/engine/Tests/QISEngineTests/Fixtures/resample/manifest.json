@@ -1,0 +1,329 @@
+{
+ "pillow": "13.0.0",
+ "cases": [
+  {
+   "name": "vshrink_strong_rgb_bicubic",
+   "filter": "bicubic",
+   "channels": 3,
+   "srcWidth": 40,
+   "srcHeight": 96,
+   "dstWidth": 36,
+   "dstHeight": 20
+  },
+  {
+   "name": "vshrink_strong_rgb_lanczos",
+   "filter": "lanczos",
+   "channels": 3,
+   "srcWidth": 40,
+   "srcHeight": 96,
+   "dstWidth": 36,
+   "dstHeight": 20
+  },
+  {
+   "name": "vshrink_strong_plane_bicubic",
+   "filter": "bicubic",
+   "channels": 1,
+   "srcWidth": 40,
+   "srcHeight": 96,
+   "dstWidth": 36,
+   "dstHeight": 20
+  },
+  {
+   "name": "vshrink_strong_plane_lanczos",
+   "filter": "lanczos",
+   "channels": 1,
+   "srcWidth": 40,
+   "srcHeight": 96,
+   "dstWidth": 36,
+   "dstHeight": 20
+  },
+  {
+   "name": "hshrink_strong_rgb_bicubic",
+   "filter": "bicubic",
+   "channels": 3,
+   "srcWidth": 96,
+   "srcHeight": 40,
+   "dstWidth": 20,
+   "dstHeight": 36
+  },
+  {
+   "name": "hshrink_strong_rgb_lanczos",
+   "filter": "lanczos",
+   "channels": 3,
+   "srcWidth": 96,
+   "srcHeight": 40,
+   "dstWidth": 20,
+   "dstHeight": 36
+  },
+  {
+   "name": "hshrink_strong_plane_bicubic",
+   "filter": "bicubic",
+   "channels": 1,
+   "srcWidth": 96,
+   "srcHeight": 40,
+   "dstWidth": 20,
+   "dstHeight": 36
+  },
+  {
+   "name": "hshrink_strong_plane_lanczos",
+   "filter": "lanczos",
+   "channels": 1,
+   "srcWidth": 96,
+   "srcHeight": 40,
+   "dstWidth": 20,
+   "dstHeight": 36
+  },
+  {
+   "name": "vshrink_hgrow_rgb_bicubic",
+   "filter": "bicubic",
+   "channels": 3,
+   "srcWidth": 30,
+   "srcHeight": 80,
+   "dstWidth": 45,
+   "dstHeight": 30
+  },
+  {
+   "name": "vshrink_hgrow_rgb_lanczos",
+   "filter": "lanczos",
+   "channels": 3,
+   "srcWidth": 30,
+   "srcHeight": 80,
+   "dstWidth": 45,
+   "dstHeight": 30
+  },
+  {
+   "name": "vshrink_hgrow_plane_bicubic",
+   "filter": "bicubic",
+   "channels": 1,
+   "srcWidth": 30,
+   "srcHeight": 80,
+   "dstWidth": 45,
+   "dstHeight": 30
+  },
+  {
+   "name": "vshrink_hgrow_plane_lanczos",
+   "filter": "lanczos",
+   "channels": 1,
+   "srcWidth": 30,
+   "srcHeight": 80,
+   "dstWidth": 45,
+   "dstHeight": 30
+  },
+  {
+   "name": "hshrink_vgrow_rgb_bicubic",
+   "filter": "bicubic",
+   "channels": 3,
+   "srcWidth": 80,
+   "srcHeight": 30,
+   "dstWidth": 30,
+   "dstHeight": 45
+  },
+  {
+   "name": "hshrink_vgrow_rgb_lanczos",
+   "filter": "lanczos",
+   "channels": 3,
+   "srcWidth": 80,
+   "srcHeight": 30,
+   "dstWidth": 30,
+   "dstHeight": 45
+  },
+  {
+   "name": "hshrink_vgrow_plane_bicubic",
+   "filter": "bicubic",
+   "channels": 1,
+   "srcWidth": 80,
+   "srcHeight": 30,
+   "dstWidth": 30,
+   "dstHeight": 45
+  },
+  {
+   "name": "hshrink_vgrow_plane_lanczos",
+   "filter": "lanczos",
+   "channels": 1,
+   "srcWidth": 80,
+   "srcHeight": 30,
+   "dstWidth": 30,
+   "dstHeight": 45
+  },
+  {
+   "name": "both_shrink_rgb_bicubic",
+   "filter": "bicubic",
+   "channels": 3,
+   "srcWidth": 64,
+   "srcHeight": 64,
+   "dstWidth": 30,
+   "dstHeight": 28
+  },
+  {
+   "name": "both_shrink_rgb_lanczos",
+   "filter": "lanczos",
+   "channels": 3,
+   "srcWidth": 64,
+   "srcHeight": 64,
+   "dstWidth": 30,
+   "dstHeight": 28
+  },
+  {
+   "name": "both_shrink_plane_bicubic",
+   "filter": "bicubic",
+   "channels": 1,
+   "srcWidth": 64,
+   "srcHeight": 64,
+   "dstWidth": 30,
+   "dstHeight": 28
+  },
+  {
+   "name": "both_shrink_plane_lanczos",
+   "filter": "lanczos",
+   "channels": 1,
+   "srcWidth": 64,
+   "srcHeight": 64,
+   "dstWidth": 30,
+   "dstHeight": 28
+  },
+  {
+   "name": "vonly_shrink_rgb_bicubic",
+   "filter": "bicubic",
+   "channels": 3,
+   "srcWidth": 32,
+   "srcHeight": 64,
+   "dstWidth": 32,
+   "dstHeight": 20
+  },
+  {
+   "name": "vonly_shrink_rgb_lanczos",
+   "filter": "lanczos",
+   "channels": 3,
+   "srcWidth": 32,
+   "srcHeight": 64,
+   "dstWidth": 32,
+   "dstHeight": 20
+  },
+  {
+   "name": "vonly_shrink_plane_bicubic",
+   "filter": "bicubic",
+   "channels": 1,
+   "srcWidth": 32,
+   "srcHeight": 64,
+   "dstWidth": 32,
+   "dstHeight": 20
+  },
+  {
+   "name": "vonly_shrink_plane_lanczos",
+   "filter": "lanczos",
+   "channels": 1,
+   "srcWidth": 32,
+   "srcHeight": 64,
+   "dstWidth": 32,
+   "dstHeight": 20
+  },
+  {
+   "name": "honly_shrink_rgb_bicubic",
+   "filter": "bicubic",
+   "channels": 3,
+   "srcWidth": 64,
+   "srcHeight": 32,
+   "dstWidth": 20,
+   "dstHeight": 32
+  },
+  {
+   "name": "honly_shrink_rgb_lanczos",
+   "filter": "lanczos",
+   "channels": 3,
+   "srcWidth": 64,
+   "srcHeight": 32,
+   "dstWidth": 20,
+   "dstHeight": 32
+  },
+  {
+   "name": "honly_shrink_plane_bicubic",
+   "filter": "bicubic",
+   "channels": 1,
+   "srcWidth": 64,
+   "srcHeight": 32,
+   "dstWidth": 20,
+   "dstHeight": 32
+  },
+  {
+   "name": "honly_shrink_plane_lanczos",
+   "filter": "lanczos",
+   "channels": 1,
+   "srcWidth": 64,
+   "srcHeight": 32,
+   "dstWidth": 20,
+   "dstHeight": 32
+  },
+  {
+   "name": "upscale_rgb_bicubic",
+   "filter": "bicubic",
+   "channels": 3,
+   "srcWidth": 20,
+   "srcHeight": 16,
+   "dstWidth": 50,
+   "dstHeight": 40
+  },
+  {
+   "name": "upscale_rgb_lanczos",
+   "filter": "lanczos",
+   "channels": 3,
+   "srcWidth": 20,
+   "srcHeight": 16,
+   "dstWidth": 50,
+   "dstHeight": 40
+  },
+  {
+   "name": "upscale_plane_bicubic",
+   "filter": "bicubic",
+   "channels": 1,
+   "srcWidth": 20,
+   "srcHeight": 16,
+   "dstWidth": 50,
+   "dstHeight": 40
+  },
+  {
+   "name": "upscale_plane_lanczos",
+   "filter": "lanczos",
+   "channels": 1,
+   "srcWidth": 20,
+   "srcHeight": 16,
+   "dstWidth": 50,
+   "dstHeight": 40
+  },
+  {
+   "name": "equal_rgb_bicubic",
+   "filter": "bicubic",
+   "channels": 3,
+   "srcWidth": 24,
+   "srcHeight": 24,
+   "dstWidth": 24,
+   "dstHeight": 24
+  },
+  {
+   "name": "equal_rgb_lanczos",
+   "filter": "lanczos",
+   "channels": 3,
+   "srcWidth": 24,
+   "srcHeight": 24,
+   "dstWidth": 24,
+   "dstHeight": 24
+  },
+  {
+   "name": "equal_plane_bicubic",
+   "filter": "bicubic",
+   "channels": 1,
+   "srcWidth": 24,
+   "srcHeight": 24,
+   "dstWidth": 24,
+   "dstHeight": 24
+  },
+  {
+   "name": "equal_plane_lanczos",
+   "filter": "lanczos",
+   "channels": 1,
+   "srcWidth": 24,
+   "srcHeight": 24,
+   "dstWidth": 24,
+   "dstHeight": 24
+  }
+ ]
+}

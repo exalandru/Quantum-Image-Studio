@@ -18,7 +18,7 @@ src/app/                 SwiftPM package "QIS" (macOS 14+)
   Info.plist  Makefile   bundle metadata (version 3.0.0, build 300) and the .app assembly
 src/engine/              SwiftPM package: MLX engine
   Sources/QISEngine      model families (Krea2 (+LoRA), Qwen21, Flux3, Ideogram4, Ideogram46 (+IdeogramShared), H3Image, Anima,
-                         Fibo2, Moss), LTX25 (video + audio), VAE, text encoders, Upscale, Rewrite (prompt rewriter session,
+                         Fibo2, Moss), LTX25 (video + audio), VAE, text encoders, Rewrite (prompt rewriter session,
                          guarantees, prompts), converter, latent previews
   Sources/QISEngineServer  `qis-engine --serve`, JSON lines on stdio (see PROTOCOL.md)
   Sources/QISRewrite     `qis-rewrite`: dev CLI around the engine's Rewrite module; prompts live in Resources/rewrite/*.txt
@@ -65,7 +65,7 @@ goldens dumped from the reference, stage by stage (text encoder, transformer ste
   `setup-venv.sh:37`).
 - `tools/goldens/<family>_capture.py --out <goldens dir>/<family>` writes `.safetensors` goldens; the Swift parity
   tests load them through `Goldens` (`QIS_GOLDENS`).
-- Families without an mflux implementation (Anima, Qwen-Image 2.1, Real-ESRGAN) use the frozen reference port of the retired
+- Families without an mflux implementation (Anima, Qwen-Image 2.1) use the frozen reference port of the retired
   QDS server in `tools/goldens/reference/qds/`. Run those capture scripts with `PYTHONPATH=tools/goldens/reference`.
 - `fit_latent_rgb.py` fits the latent-to-RGB projection used for live previews from the goldens.
 

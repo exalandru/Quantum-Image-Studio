@@ -36,7 +36,7 @@ build-app:
 test: test-engine test-app
 
 # The goldens were captured with MLX's Winograd convolution off (the Python side never
-# uses it); with it on, every conv-heavy parity test (VAEs, Real-ESRGAN) drifts past its bound.
+# uses it); with it on, every conv-heavy parity test (VAEs) drifts past its bound.
 #
 # Both suites run through scripts/swift-test-guarded.sh: it kills the run when the summed PHYSICAL footprint (MLX/Metal memory
 # included, unlike RSS) of the test process tree exceeds TEST_MEM_LIMIT_GB, and prints the peak. Defaults are per suite
