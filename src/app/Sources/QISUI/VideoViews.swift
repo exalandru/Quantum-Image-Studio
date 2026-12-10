@@ -75,6 +75,7 @@ struct ClipEntryCard: View {
                     } else {
                         Tag(text: "no sound")
                     }
+                    Tag(text: "\(root.params.effectiveVideoDecoder.label) decoder", mono: true)
                     Tag(text: "\(clipCount) clip\(clipCount == 1 ? "" : "s")", mono: true)
                     if let t = measuredSeconds {
                         Tag(text: "\(AppModel.formatDuration(t)) · measured", mono: true)

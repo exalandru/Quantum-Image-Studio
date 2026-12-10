@@ -491,6 +491,8 @@ struct SegmentedPill<T: Hashable>: View {
     @Binding var selection: T
     var compact: Bool = false
     var disabled: Bool = false
+    /// Options that cannot be picked right now (dimmed; the caller says why).
+    var isDisabled: (T) -> Bool = { _ in false }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -502,6 +504,7 @@ struct SegmentedPill<T: Hashable>: View {
                         .font(Theme.fontSM())
                         .lineLimit(1)
                         .foregroundStyle(selection == option ? Theme.text : Theme.muted)
+                        .opacity(isDisabled(option) ? 0.4 : 1.0)
                         .padding(.horizontal, compact ? 9 : 12)
                         .frame(maxHeight: .infinity)
                         .background(
@@ -511,7 +514,7 @@ struct SegmentedPill<T: Hashable>: View {
                         )
                 }
                 .buttonStyle(.qisPlain)
-                .disabled(disabled)
+                .disabled(disabled || isDisabled(option))
             }
         }
         .padding(2)

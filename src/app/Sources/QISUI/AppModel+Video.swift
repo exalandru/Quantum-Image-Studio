@@ -192,6 +192,12 @@ extension AppModel {
         }
     }
 
+    /// Whether the installed LTX-2.5 has the decoder's file. Before the installed files are known (nil) the choice stays open.
+    func videoDecoderAvailable(_ decoder: LTXVideoDecoderPreference) -> Bool {
+        guard let files = ltxInstalledFiles else { return true }
+        return VideoCatalogue.videoDecoderField(decoder, weightFiles: files) != nil
+    }
+
     // MARK: - Generate (video)
 
     var videoGenerateButtonTitle: String {
@@ -229,6 +235,10 @@ extension AppModel {
             showToast("Could not create project")
             return
         }
+        if !videoDecoderAvailable(request.decoder) {
+            flashGenerateError("\(request.decoder.label) decoder needs the LTX-2.5 update in Models")
+            return
+        }
         promptError = false
         generateErrorLabel = nil
         do {
@@ -249,7 +259,7 @@ extension AppModel {
     // MARK: - Turn to video, Reuse, frames
 
     /// "Turn to video": the composer switches to Video with the default video model, the image as the first frame, its prompt
-    /// prefilled. Nothing is queued until Generate. The user's duration, size, sound and clip count carry over.
+    /// prefilled. Nothing is queued until Generate. The user's duration, size, sound, decoder and clip count carry over.
     public func turnToVideo(item: ProjectGroupImage) {
         let from = VideoComposerState.turnToVideo(from: item.generation, image: item.storedImage)
         var state = from
@@ -257,6 +267,7 @@ extension AppModel {
         state.durationSeconds = videoComposer.durationSeconds
         state.sound = videoComposer.sound
         state.clipCount = videoComposer.clipCount
+        state.decoder = videoComposer.decoder
         videoComposer = state
         videoFirstFromImage = true
         prompt = from.prompt.isEmpty ? item.root.prompt : from.prompt

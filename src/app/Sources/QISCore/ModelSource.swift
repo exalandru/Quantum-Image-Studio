@@ -303,6 +303,20 @@ public final class ModelSource {
             throw ModelSourceError.notInstalled(need.title)
         }
     }
+
+    /// The logical paths of the installed manifest of `need`'s first model (the composer's Decoder row asks which video
+    /// decoder files the installed model has); nil when the need is not installed or its manifest cannot be read.
+    public func installedFilePaths(for need: ModelNeed) async -> Set<String>? {
+        guard let variant = installedVariant(for: need), let id = need.modelIds.first else { return nil }
+        let installs = try? await models.store.installs()
+        guard let entry = installs?.installed
+            .filter({ $0.modelId == id && $0.variant == variant })
+            .max(by: { $0.release < $1.release }),
+            let data = try? Data(contentsOf: models.store.layout.manifestURL(modelId: id, variant: variant, release: entry.release)),
+            let manifest = try? ModelManifest.decode(from: data)
+        else { return nil }
+        return Set(manifest.components.values.flatMap { $0.files.map(\.path) } + manifest.files.keys)
+    }
 }
 
 /// Holds the queue's job counter so the Models controller (created before the queue) can ask it.

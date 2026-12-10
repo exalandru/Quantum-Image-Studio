@@ -943,6 +943,24 @@ private struct VideoSettingsPopover: View {
                         .font(Theme.fontXS()).foregroundStyle(Theme.faint)
                 }
             }
+            if c.model.family == .ltx25 {
+                row("Decoder") {
+                    VStack(alignment: .leading, spacing: Theme.s1) {
+                        SegmentedPill(
+                            options: LTXVideoDecoderPreference.allCases, label: { $0.label },
+                            selection: $app.videoComposer.decoder, compact: true,
+                            isDisabled: { !app.videoDecoderAvailable($0) }
+                        )
+                        Text(c.decoder == .quality
+                             ? "Diffusion decoder: sharper and steadier, about +15 s per 5 s at 768p"
+                             : "Conv decoder")
+                            .font(Theme.fontXS()).foregroundStyle(Theme.muted)
+                        if !app.videoDecoderAvailable(.quality) {
+                            Text("Needs the LTX-2.5 update in Models").font(Theme.fontXS()).foregroundStyle(Theme.warn)
+                        }
+                    }
+                }
+            }
             row("Seed") {
                 HStack(spacing: Theme.s2) {
                     QISSwitch(isOn: $app.videoSeedRandom)

@@ -17,6 +17,8 @@ public struct VideoComposerState: Equatable, Sendable {
     public var lastFrame: String?
     /// The seed of the first clip (the others follow); nil = the queue draws one.
     public var seed: Int64?
+    /// The LTX decoder the next clip request asks for (per job; captured into the job at Generate). Default Fast.
+    public var decoder: LTXVideoDecoderPreference
 
     public init(
         modelID: String = VideoCatalogue.defaultModelID,
@@ -28,7 +30,8 @@ public struct VideoComposerState: Equatable, Sendable {
         clipCount: Int = 1,
         firstFrame: String? = nil,
         lastFrame: String? = nil,
-        seed: Int64? = nil
+        seed: Int64? = nil,
+        decoder: LTXVideoDecoderPreference = .fast
     ) {
         self.modelID = modelID
         self.prompt = prompt
@@ -40,6 +43,7 @@ public struct VideoComposerState: Equatable, Sendable {
         self.firstFrame = firstFrame
         self.lastFrame = lastFrame
         self.seed = seed
+        self.decoder = decoder
     }
 
     // MARK: Derived
@@ -102,7 +106,7 @@ public struct VideoComposerState: Equatable, Sendable {
         )
     }
 
-    /// "Reuse settings" of a video generation: prompt, canvas, duration, sound, frames and the first seed. `nil` for an image.
+    /// "Reuse settings" of a video generation: prompt, canvas, duration, sound, decoder, frames and the first seed. `nil` for an image.
     public static func reusing(settingsOf generation: Generation) -> VideoComposerState? {
         guard generation.medium == .video else { return nil }
         let spec = VideoCatalogue.ltx25Spec
@@ -123,7 +127,8 @@ public struct VideoComposerState: Equatable, Sendable {
             clipCount: min(max(1, generation.n), spec.maxClips),
             firstFrame: generation.params.firstFrame ?? generation.contextImage,
             lastFrame: generation.params.lastFrame,
-            seed: generation.seeds.first
+            seed: generation.seeds.first,
+            decoder: generation.params.effectiveVideoDecoder
         )
     }
 
@@ -163,7 +168,8 @@ public struct VideoComposerState: Equatable, Sendable {
             height: c.height,
             steps: spec.totalSteps,
             params: GenerationParams(
-                aspect: aspect.rawValue, frames: frames, fps: fps, audio: sound, firstFrame: firstFrame, lastFrame: lastFrame
+                aspect: aspect.rawValue, frames: frames, fps: fps, audio: sound, firstFrame: firstFrame, lastFrame: lastFrame,
+                videoDecoder: decoder
             ),
             seeds: seeds,
             contextImage: firstFrame,

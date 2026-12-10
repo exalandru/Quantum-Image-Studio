@@ -1190,6 +1190,13 @@ public final class GenerationQueue: @unchecked Sendable {
             return
         }
         do {
+            let weights = try genLease.engineWeights()
+            // The decoder the job captured at enqueue. The installed model must have its file: the job fails rather than
+            // decoding with another decoder than the one its result is labelled with.
+            let choice = runningJob.params.effectiveVideoDecoder
+            guard let decoder = VideoCatalogue.videoDecoderField(choice, weightFiles: Set(weights.models.flatMap { $0.files.keys })) else {
+                throw VideoDecoderUnavailable(choice: choice)
+            }
             request = try VideoCatalogue.buildRequest(
                 id: runningJob.id,
                 prompt: runningJob.prompt,
@@ -1201,8 +1208,9 @@ public final class GenerationQueue: @unchecked Sendable {
                 firstFrame: first.path,
                 lastFrame: last.path,
                 clips: targets,
-                weights: try genLease.engineWeights(),
-                preview: true
+                weights: weights,
+                preview: true,
+                videoDecoder: decoder
             )
         } catch {
             await genLease.release()
@@ -1573,5 +1581,14 @@ private final class ClipRecorder: @unchecked Sendable {
                 if let p = t.poster { try? fm.removeItem(atPath: p) }
             }
         }
+    }
+}
+
+/// A video job asks for an LTX decoder whose file the installed model does not have (the composer disables the choice,
+/// but the model can change between Generate and the job's start).
+struct VideoDecoderUnavailable: LocalizedError {
+    let choice: LTXVideoDecoderPreference
+    var errorDescription: String? {
+        "The installed LTX-2.5 has no \(choice == .quality ? "Quality (diffusion)" : "Fast (conv)") decoder: update LTX-2.5 in Models, or pick the other decoder."
     }
 }

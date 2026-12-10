@@ -56,6 +56,11 @@ public struct GenerationParams: Codable, Equatable, Sendable {
     public var audio: Bool?
     public var firstFrame: String?
     public var lastFrame: String?
+    /// Video generations: the LTX decoder captured when the job was queued. `nil` (older jobs) reads as Fast.
+    public var videoDecoder: LTXVideoDecoderPreference?
+
+    /// The decoder the job uses: its captured choice, or Fast for a job queued before the choice existed.
+    public var effectiveVideoDecoder: LTXVideoDecoderPreference { videoDecoder ?? .fast }
 
     enum CodingKeys: String, CodingKey {
         case sampler
@@ -78,6 +83,7 @@ public struct GenerationParams: Codable, Equatable, Sendable {
         case audio
         case firstFrame = "first_frame"
         case lastFrame = "last_frame"
+        case videoDecoder = "video_decoder"
     }
 
     public init(
@@ -100,7 +106,8 @@ public struct GenerationParams: Codable, Equatable, Sendable {
         fps: Int? = nil,
         audio: Bool? = nil,
         firstFrame: String? = nil,
-        lastFrame: String? = nil
+        lastFrame: String? = nil,
+        videoDecoder: LTXVideoDecoderPreference? = nil
     ) {
         self.sampler = sampler
         self.preset = preset
@@ -122,6 +129,7 @@ public struct GenerationParams: Codable, Equatable, Sendable {
         self.audio = audio
         self.firstFrame = firstFrame
         self.lastFrame = lastFrame
+        self.videoDecoder = videoDecoder
     }
 }
 

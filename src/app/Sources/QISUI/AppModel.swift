@@ -472,8 +472,17 @@ public final class AppModel {
     }
 
     public func refreshWeightsAndDisk() {
-        Task { await modelSource.reload() }
+        Task {
+            await modelSource.reload()
+            // The installed LTX-2.5 files: the composer's Decoder row offers Quality only when its file is there.
+            if let need = ModelNeed.generation(VideoCatalogue.defaultModel, variant: nil) {
+                ltxInstalledFiles = await modelSource.installedFilePaths(for: need)
+            }
+        }
     }
+
+    /// The installed LTX-2.5 model's files (nil: not installed or unreadable). Read by `videoDecoderAvailable`.
+    public var ltxInstalledFiles: Set<String>?
 
     func syncEngineState() {
         let runningJob = activeGenerations.first(where: { $0.status == .running })

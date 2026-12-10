@@ -145,6 +145,17 @@ public enum VideoCatalogue {
     public static let ltx25StoreModelID = "ltx-2.5-distilled"
     public static let defaultModelID = ltx25StoreModelID
 
+    /// The two video decoders' files in the model (`PROTOCOL.md` `videoDecoder`): DiffVAE (`diffusion`) and conv.
+    public static let ltx25DiffusionDecoderFile = "video_vae/ltx-2.5-video-vae-bf16.safetensors"
+    public static let ltx25ConvDecoderFile = "video_vae/ltx-2.5-video-vae-conv-bf16.safetensors"
+
+    /// The `videoDecoder` field of an LTX job, or nil when the preference cannot be honoured with the model's files
+    /// (the field is then omitted and the engine picks its default; the composer's Decoder row says so).
+    public static func videoDecoderField(_ preference: LTXVideoDecoderPreference, weightFiles: Set<String>) -> String? {
+        let file = preference == .quality ? ltx25DiffusionDecoderFile : ltx25ConvDecoderFile
+        return weightFiles.contains(file) ? preference.wireValue : nil
+    }
+
     public static let ltx25Spec = VideoFamilySpec(
         label: "LTX-2.5",
         summary: "Video and sound in one pass · prompt, first and last frame",
@@ -205,7 +216,8 @@ public enum VideoCatalogue {
         lastFrame: String?,
         clips: [EngineClipTarget],
         weights: EngineWeights,
-        preview: Bool? = true
+        preview: Bool? = true,
+        videoDecoder: String? = nil
     ) throws -> EngineVideoRequest {
         let spec = ltx25Spec
         guard !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw CatalogueRequestError.emptyRequestID }
@@ -247,9 +259,22 @@ public enum VideoCatalogue {
         }
         return EngineVideoRequest(
             id: id, weights: weights, prompt: prompt, width: width, height: height, frames: frames, fps: fps, audio: audio,
-            firstFrame: firstFrame, lastFrame: lastFrame, clips: clips, preview: preview
+            firstFrame: firstFrame, lastFrame: lastFrame, clips: clips, preview: preview, videoDecoder: videoDecoder
         )
     }
+}
+
+/// The LTX decoder a video job asks for, chosen per job in the composer (default Fast). `fast` = the conv decoder,
+/// `quality` = the diffusion (DiffVAE) decoder: sharper and steadier, slower.
+public enum LTXVideoDecoderPreference: String, Codable, CaseIterable, Equatable, Sendable {
+    case fast
+    case quality
+
+    /// The composer's segment label.
+    public var label: String { self == .quality ? "Quality" : "Fast" }
+
+    /// The `videoDecoder` value on the wire (`PROTOCOL.md`): Quality = `diffusion`, Fast = `conv`.
+    public var wireValue: String { self == .quality ? "diffusion" : "conv" }
 }
 
 // MARK: - Wire request
@@ -282,10 +307,13 @@ public struct EngineVideoRequest: Codable, Equatable, Sendable {
     public var lastFrame: String?
     public var clips: [EngineClipTarget]
     public var preview: Bool?
+    /// `diffusion` | `conv` (`PROTOCOL.md`); nil = omitted, the engine's default decoder.
+    public var videoDecoder: String?
 
     public init(
         id: String, weights: EngineWeights, prompt: String, width: Int, height: Int, frames: Int, fps: Int, audio: Bool,
-        firstFrame: String? = nil, lastFrame: String? = nil, clips: [EngineClipTarget], preview: Bool? = nil
+        firstFrame: String? = nil, lastFrame: String? = nil, clips: [EngineClipTarget], preview: Bool? = nil,
+        videoDecoder: String? = nil
     ) {
         self.cmd = "generate"
         self.id = id
@@ -301,6 +329,7 @@ public struct EngineVideoRequest: Codable, Equatable, Sendable {
         self.lastFrame = lastFrame
         self.clips = clips
         self.preview = preview
+        self.videoDecoder = videoDecoder
     }
 
     public func toJSONData() throws -> Data {
