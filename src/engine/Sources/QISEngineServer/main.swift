@@ -43,6 +43,8 @@ enum WorkItem {
     case upscale(UpscaleRequest)
     case rewrite(RewriteRequest)
     case unload
+    /// System memory pressure while idle: release every resident model, announce `resident`; no terminal event, no `unloaded`.
+    case pressure
 }
 
 signal(SIGPIPE, SIG_IGN)
@@ -88,6 +90,46 @@ let initialParent = getppid()
 
 // Emit `ready` before reading anything from stdin.
 writer.emitReady()
+
+// Memory pressure from the system (`warning` / `critical`): the resident models go, whatever the family (image or video). Idle: now,
+// as a work item (so it never races a request); busy: when the running request ends, before its terminal event.
+var pressureWhileBusy = false
+runner.consumePressure = {
+    condition.lock()
+    defer { condition.unlock() }
+    let p = pressureWhileBusy
+    pressureWhileBusy = false
+    return p
+}
+// The engine is free BEFORE a generate's terminal event is written (a host that sends its next request on seeing `done` never gets
+// `busy`): the runner calls this right before it emits the terminal event; the loop below then must not touch the state again.
+var freedEarly = false
+runner.freeEngine = {
+    condition.lock()
+    busy = false
+    activeRequestId = nil
+    cancelRequested = false
+    lastActivity = Date()
+    freedEarly = true
+    condition.unlock()
+}
+let pressureSource = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .global())
+pressureSource.setEventHandler {
+    logError("memory pressure: releasing resident models")
+    condition.lock()
+    if busy {
+        pressureWhileBusy = true
+        condition.unlock()
+    } else {
+        busy = true
+        activeRequestId = nil
+        pendingWork = .pressure
+        lastActivity = Date()
+        condition.broadcast()
+        condition.unlock()
+    }
+}
+pressureSource.resume()
 
 // Reader thread: reads JSON-line requests from stdin.
 Thread.detachNewThread {
@@ -374,13 +416,26 @@ while true {
     case .unload:
         runner.unload()
         writer.emitUnloaded()
+    case .pressure:
+        runner.releaseUnderMemoryPressure()
     }
 
     condition.lock()
-    busy = false
-    activeRequestId = nil
-    cancelRequested = false
-    lastActivity = Date()
+    let dropNow = pressureWhileBusy
+    pressureWhileBusy = false
+    condition.unlock()
+    // Pressure that arrived during a request: drop before the next one (the request's own terminal event is already out).
+    if dropNow { runner.releaseUnderMemoryPressure() }
+
+    condition.lock()
+    if freedEarly {
+        freedEarly = false  // already free (a new request may be running: leave its state alone)
+    } else {
+        busy = false
+        activeRequestId = nil
+        cancelRequested = false
+        lastActivity = Date()
+    }
     let shouldQuit = quitRequested
     condition.unlock()
 

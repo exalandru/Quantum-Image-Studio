@@ -271,7 +271,7 @@ final class QISEngineServerTests: XCTestCase {
         XCTAssertEqual(ready["protocol"] as? Int, 1)
         XCTAssertNotNil(ready["pid"] as? Int)
         let families = try XCTUnwrap(ready["families"] as? [String])
-        XCTAssertEqual(Set(families), Set(["krea2", "ideogram4", "ideogram46", "h3image", "qwen21", "flux3", "anima", "fibo2", "moss"]))
+        XCTAssertEqual(Set(families), Set(["krea2", "ideogram4", "ideogram46", "h3image", "qwen21", "flux3", "anima", "fibo2", "moss", "ltx25"]))
 
         try engine.sendRaw("this is not json\n")
         let err = try XCTUnwrap(try engine.nextEvent(timeout: 5.0))
@@ -1163,7 +1163,7 @@ final class QISEngineServerTests: XCTestCase {
             .deletingLastPathComponent() // Tests
             .appendingPathComponent("QISEngineTests/Fixtures", isDirectory: true)
         let names = try FileManager.default.contentsOfDirectory(atPath: fixtures.path).filter { $0.hasSuffix(".json") }.sorted()
-        XCTAssertEqual(names.count, 14, "\(names)")
+        XCTAssertEqual(names.count, 16, "\(names)")  // was 14 while 15 fixtures existed (krea2-loras); + generate-ltx25
 
         let exe = try engineExecutableURL()
         let engine = try EngineProcess(executableURL: exe)

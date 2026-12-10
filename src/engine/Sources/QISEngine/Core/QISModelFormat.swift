@@ -12,6 +12,8 @@ public enum QISModelFamily: String, Codable, CaseIterable, Sendable {
     case anima = "anima"
     case fibo2 = "fibo2"
     case moss = "moss"
+    /// LTX-2.5 distilled text/image-to-video with joint audio (`LTX25/`). Produces clips (MP4), not images.
+    case ltx25 = "ltx25"
 
     public static let allNames: [String] = allCases.map(\.rawValue)
 }
@@ -28,6 +30,10 @@ public enum QISComponentName: String, Codable, CaseIterable, Sendable {
     case vae = "vae"
     case tokenizer = "tokenizer"
     case t5Tokenizer = "t5_tokenizer"
+    // LTX-2.5 (one model, one file map: `transformer/`, `text_encoder/`, `video_vae/`, `audio_vae/`, `upscaler/`, `tokenizer/`).
+    case videoVae = "video_vae"
+    case audioVae = "audio_vae"
+    case upscaler = "upscaler"
 }
 
 /// Single source of truth for per-family quantization predicates, target dtypes, and the shared
@@ -45,6 +51,8 @@ public enum QISQuantizationPredicate {
             return AnimaConstants.allowedQuantizationBits
         case .krea2, .ideogram4, .ideogram46, .h3image, .qwen21, .flux3, .fibo2, .moss:
             return supportedBits
+        case .ltx25:
+            return [8, 6]
         }
     }
 
@@ -90,7 +98,7 @@ public enum QISQuantizationPredicate {
         }
 
         switch component {
-        case .vae, .tokenizer, .t5Tokenizer, .textConditioner:
+        case .vae, .tokenizer, .t5Tokenizer, .textConditioner, .videoVae, .audioVae, .upscaler:
             return false
 
         case .textEncoder:
@@ -134,6 +142,10 @@ public enum QISQuantizationPredicate {
                 // Matches `AnimaWeightDefinition.quantization_predicate`: every 2D `.weight`
                 // with `shape[1] % 64 == 0` (`patch_embed.proj.weight` has in=68 so excluded above).
                 return true
+
+            case .ltx25:
+                // LTX-2.5 is quantized by `LTXConverter` (per Linear kind, `LTXQuantPredicate`), never by this predicate.
+                return false
 
             case .h3image:
                 // Matches `H3ImageTransformer.shouldQuantizeWeight`: quantize block & refiner

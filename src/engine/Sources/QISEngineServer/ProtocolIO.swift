@@ -20,6 +20,8 @@ enum EngineFamily: String, CaseIterable {
     case anima = "anima"
     case fibo2 = "fibo2"
     case moss = "moss"
+    /// Video family (LTX-2.5): `generate` writes `clips` (MP4), not `images`.
+    case ltx25 = "ltx25"
 
     static let allNames: [String] = allCases.map(\.rawValue)
 }
@@ -28,6 +30,24 @@ enum EngineFamily: String, CaseIterable {
 struct ImageTarget {
     let seed: UInt64
     let outPath: String
+}
+
+/// One `(seed, out, poster?)` entry in an `ltx25` `generate` request's `clips` array.
+struct ClipTarget {
+    let seed: UInt64
+    let outPath: String
+    /// Absolute `.jpg` path for the poster (frame 0, long edge <= 640 px); nil = no poster written.
+    let posterPath: String?
+}
+
+/// The video part of an `ltx25` `generate` request.
+struct VideoJob {
+    let frames: Int
+    let fps: Int
+    let audio: Bool
+    let firstFrame: URL?
+    let lastFrame: URL?
+    let clips: [ClipTarget]
 }
 
 /// Weights specification for `generate`: the store job (`weights.models[]`, production) or an original snapshot (parity tests).
@@ -58,6 +78,8 @@ struct GenerateRequest {
     let preview: Bool
     /// Krea 2 only: LoRAs applied at run time (`loras` of the job).
     let loras: [JobLoRA]
+    /// `ltx25` only (`images` is empty then).
+    let video: VideoJob?
 }
 
 /// Validated `convert` request parameters.
@@ -349,7 +371,7 @@ func logError(_ message: String) {
 
 // MARK: - Strict JSON number helpers
 
-private func parseStrictInt(_ value: Any?) -> Int? {
+func parseStrictInt(_ value: Any?) -> Int? {
     guard let num = value as? NSNumber else { return nil }
     if CFGetTypeID(num) == CFBooleanGetTypeID() { return nil }
     let d = num.doubleValue
@@ -359,7 +381,7 @@ private func parseStrictInt(_ value: Any?) -> Int? {
     return num.intValue
 }
 
-private func parseStrictUInt64(_ value: Any?) -> UInt64? {
+func parseStrictUInt64(_ value: Any?) -> UInt64? {
     guard let num = value as? NSNumber else { return nil }
     if CFGetTypeID(num) == CFBooleanGetTypeID() { return nil }
     // Reject negative numbers and non-integers.
@@ -370,7 +392,7 @@ private func parseStrictUInt64(_ value: Any?) -> UInt64? {
     return num.uint64Value
 }
 
-private func parseStrictDouble(_ value: Any?) -> Double? {
+func parseStrictDouble(_ value: Any?) -> Double? {
     guard let num = value as? NSNumber else { return nil }
     if CFGetTypeID(num) == CFBooleanGetTypeID() { return nil }
     let d = num.doubleValue
@@ -437,6 +459,13 @@ enum RequestValidator {
                 }
                 companionPath = comp
             }
+            if let rawTok = weights["tokenizer"] {
+                // LTX-2.5 parity form only: the licensed tokenizer files next to the official snapshot.
+                guard family == .ltx25, let tok = rawTok as? String, !tok.isEmpty, tok.hasPrefix("/") else {
+                    throw RequestValidationError(id: id, code: .invalid, message: "weights.tokenizer is an absolute path string, only for family 'ltx25'")
+                }
+                companionPath = tok
+            }
             weightsSpec = .original(root: root, textEncoder: textEncoderPath, companion: companionPath)
         } else {
             throw RequestValidationError(
@@ -448,6 +477,10 @@ enum RequestValidator {
 
         guard let prompt = obj["prompt"] as? String else {
             throw RequestValidationError(id: id, code: .invalid, message: "missing required string field 'prompt'")
+        }
+
+        if family == .ltx25 {
+            return try parseAndValidateLTX25(obj, id: id, weights: weightsSpec, prompt: prompt)
         }
 
         guard let width = parseStrictInt(obj["width"]),
@@ -541,6 +574,10 @@ enum RequestValidator {
         }
 
         switch family {
+        case .ltx25:
+            // Handled before this point (`parseAndValidateLTX25`).
+            throw RequestValidationError(id: id, code: .internal, message: "ltx25 is validated as a video job")
+
         case .krea2:
             if width < 8 || height < 8 || width % 8 != 0 || height % 8 != 0 {
                 throw RequestValidationError(
@@ -833,7 +870,7 @@ enum RequestValidator {
                 // No count limit: the model's limit is a token budget (20 480, checked below). The array bound is the number of
                 // smallest references (256 x 256 = 8 x 8 tokens) that fit in it.
                 maxRefs = Ideogram46Limits.default.maxReferenceTokens / 64
-            case .krea2, .ideogram4, .h3image, .anima, .moss:
+            case .krea2, .ideogram4, .h3image, .anima, .moss, .ltx25:
                 throw RequestValidationError(
                     id: id,
                     code: .invalid,
@@ -944,7 +981,8 @@ enum RequestValidator {
             initImage: initImage,
             references: references,
             preview: preview,
-            loras: loras
+            loras: loras,
+            video: nil
         )
     }
 
@@ -1415,6 +1453,18 @@ enum RequestValidator {
                 throw RequestValidationError(id: id, code: .weights, message: "missing fibo2 vae weights: \(paths.vaeFile.path)")
             }
 
+        case .ltx25:
+            // The official bf16 snapshot (parity form): the five files and the licensed tokenizer files.
+            let tokDir = companionPath.map { URL(fileURLWithPath: $0, isDirectory: true) }
+                ?? rootURL.deletingLastPathComponent().appendingPathComponent("LTX-2.5-Diffusers/tokenizer", isDirectory: true)
+            let p = LTXModelPaths(root: rootURL, tokenizerDir: tokDir)
+            for (label, url) in [("transformer", p.transformer), ("text_encoder", p.textEncoder), ("video_vae", p.videoVAE), ("audio_vae", p.audioVAE),
+                                 ("upscaler", p.spatialUpscaler), ("tokenizer.json", tokDir.appendingPathComponent("tokenizer.json")),
+                                 ("tokenizer_config.json", tokDir.appendingPathComponent("tokenizer_config.json"))]
+                where !fileExists(url.path) {
+                throw RequestValidationError(id: id, code: .weights, message: "missing ltx25 \(label) weights: \(url.path)")
+            }
+
         case .moss:
             let paths = MossModelPaths(root: rootURL)
             guard isDirectory(paths.transformerDirectory.path) else {
@@ -1457,5 +1507,117 @@ enum RequestValidator {
         let dir = (indexPath as NSString).deletingLastPathComponent
         let missing = Set(map.values).sorted().filter { !fileExists((dir as NSString).appendingPathComponent($0)) }
         return missing.isEmpty ? nil : missing
+    }
+}
+
+// MARK: - ltx25 (video)
+
+extension RequestValidator {
+    /// Fields of an image `generate` that do not exist for the distilled video model (fixed schedule, no CFG, no reference slots).
+    private static let ltx25RejectedKeys = [
+        "negativePrompt", "steps", "guidance", "references", "init", "loras", "sampler", "preset", "variant", "minArea", "images",
+    ]
+
+    /// `generate` for family `ltx25`: `{width, height, frames, fps, audio?, firstFrame?, lastFrame?, clips: [{seed, out, poster?}], preview?}`.
+    static func parseAndValidateLTX25(_ obj: [String: Any], id: String, weights: WeightsSpec, prompt: String) throws -> GenerateRequest {
+        func bad(_ m: String) -> RequestValidationError { RequestValidationError(id: id, code: .invalid, message: m) }
+        for k in ltx25RejectedKeys where obj[k] != nil {
+            throw bad("'\(k)' is not supported by family ltx25 (distilled, fixed schedule, no CFG, no reference slots; results are 'clips')")
+        }
+        guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw bad("missing or empty string field 'prompt'") }
+        guard let width = parseStrictInt(obj["width"]), let height = parseStrictInt(obj["height"]),
+              let frames = parseStrictInt(obj["frames"]), let fps = parseStrictInt(obj["fps"])
+        else { throw bad("missing or invalid integer fields 'width'/'height'/'frames'/'fps'") }
+        var probe = LTXGenerationRequest(prompt: prompt)
+        probe.width = width; probe.height = height; probe.frames = frames; probe.fps = Double(fps)
+        do { try LTXDistilledPipeline.validate(probe) } catch { throw bad("\(error)") }
+        guard fps <= 120 else { throw bad("fps must be 1...120") }
+
+        func existingImage(_ key: String) throws -> URL? {
+            guard let raw = obj[key] else { return nil }
+            guard let p = raw as? String, p.hasPrefix("/"), p.count > 1 else { throw bad("\(key) must be an absolute path string") }
+            guard FileManager.default.fileExists(atPath: p) else { throw bad("\(key) file not found: \(p)") }
+            return URL(fileURLWithPath: p)
+        }
+        let first = try existingImage("firstFrame"), last = try existingImage("lastFrame")
+        if last != nil && first == nil { throw bad("lastFrame requires firstFrame") }
+
+        func strictBool(_ key: String, default d: Bool) throws -> Bool {
+            guard let raw = obj[key] else { return d }
+            guard let n = raw as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else { throw bad("\(key) must be a boolean") }
+            return n.boolValue
+        }
+        let audio = try strictBool("audio", default: true)
+        let preview = try strictBool("preview", default: false)
+
+        guard let raw = obj["clips"] as? [Any], (1 ... 8).contains(raw.count) else { throw bad("clips must be an array of 1...8 entries") }
+        var clips: [ClipTarget] = []
+        var seen = Set<String>()
+        for (i, e) in raw.enumerated() {
+            guard let d = e as? [String: Any], let seed = parseStrictUInt64(d["seed"]) else { throw bad("clips[\(i)].seed must be a uint64") }
+            guard let out = d["out"] as? String, out.hasPrefix("/"), out.hasSuffix(".mp4"), !out.hasSuffix("/.mp4") else {
+                throw bad("clips[\(i)].out must be an absolute '.mp4' path")
+            }
+            var poster: String?
+            if let rawPoster = d["poster"] {
+                guard let p = rawPoster as? String, p.hasPrefix("/"), p.hasSuffix(".jpg"), !p.hasSuffix("/.jpg") else {
+                    throw bad("clips[\(i)].poster must be an absolute '.jpg' path")
+                }
+                poster = p
+            }
+            for path in [out] + (poster.map { [$0] } ?? []) {
+                guard seen.insert(URL(fileURLWithPath: path).standardizedFileURL.path).inserted else { throw bad("duplicate output path in clips: \(path)") }
+            }
+            clips.append(ClipTarget(seed: seed, outPath: out, posterPath: poster))
+        }
+
+        switch weights {
+        case .models(let jobWeights):
+            try validateModelWeights(id: id, family: .ltx25, weights: jobWeights, animaVariant: nil)
+        case .original(let root, _, let companion):
+            try validateWeights(id: id, family: .ltx25, root: root, textEncoderPath: nil, companionPath: companion)
+        }
+
+        return GenerateRequest(
+            id: id, family: .ltx25, weights: weights, prompt: prompt, negativePrompt: nil, width: width, height: height, images: [],
+            steps: 0, sampler: .erSDE, preset: "", variant: nil, fibo2Variant: nil, minArea: H3ImageConstants.defaultMinGenerationArea,
+            guidance: 0, initImage: nil, references: [], preview: preview, loras: [],
+            video: VideoJob(frames: frames, fps: fps, audio: audio, firstFrame: first, lastFrame: last, clips: clips))
+    }
+}
+
+// MARK: - Events of the video family and of residency
+
+extension EventWriter {
+    /// A generation family became resident / was released. `model` is e.g. "ltx25-q8" (nil = nothing resident); `reason`:
+    /// `load` | `unload` | `model_change` | `memory_pressure`. No `id` (it belongs to the engine, not to a request).
+    func emitResident(model: String?, activeGB: Double, reason: String) {
+        emit(["event": "resident", "model": model as Any? ?? NSNull(), "activeGB": activeGB, "reason": reason])
+    }
+
+    func emitVideoStage(id: String, clip: Int, stage: String) {
+        emit(["event": "stage", "id": id, "clip": clip, "stage": stage])
+    }
+
+    func emitVideoStep(id: String, clip: Int, stage: String, step: Int, steps: Int, seconds: Double) {
+        emit(["event": "step", "id": id, "clip": clip, "stage": stage, "step": step, "steps": steps, "seconds": seconds])
+    }
+
+    /// `step` / `steps` count the 8 + 3 denoising steps of both stages as 1...11.
+    func emitVideoPreview(id: String, clip: Int, step: Int, steps: Int, path: String) {
+        emit(["event": "preview", "id": id, "clip": clip, "step": step, "steps": steps, "path": path])
+    }
+
+    func emitClip(id: String, clip: Int, seed: UInt64, out: String, poster: String?, seconds: Double, frames: Int, hasAudio: Bool) {
+        var o: [String: Any] = ["event": "clip", "id": id, "clip": clip, "seed": NSNumber(value: seed), "out": out, "seconds": seconds,
+                                "frames": frames, "hasAudio": hasAudio]
+        if let poster { o["poster"] = poster }
+        emit(o)
+    }
+
+    /// `clips` is the list of finished clips (the `clip` events again), the video counterpart of the `image` events.
+    func emitVideoDone(id: String, width: Int, height: Int, frames: Int, fps: Int, seconds: Double, peakMemoryGB: Double, clips: [[String: Any]]) {
+        emit(["event": "done", "id": id, "width": width, "height": height, "frames": frames, "fps": fps, "seconds": seconds,
+              "peakMemoryGB": peakMemoryGB, "clips": clips])
     }
 }

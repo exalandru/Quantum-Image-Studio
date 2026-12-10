@@ -82,6 +82,11 @@ public enum QISSelfCheck {
         if !metallibCandidates.contains(where: { fm.fileExists(atPath: $0.path) }) {
             problems.append("no Metal library (mlx.metallib) found, looked in: \(metallibCandidates.map(\.path).joined(separator: ", "))")
         }
+
+        // 5. LTX-2.5 (video family): the fitted live-preview map is compiled in (no resource file); it must be the 3 x 128 map.
+        if PreviewMapData.a.count != 3 * 128 || PreviewMapData.b.count != 3 {
+            problems.append("LTX-2.5 preview map has the wrong size (\(PreviewMapData.a.count) / \(PreviewMapData.b.count))")
+        }
         return problems
     }
 

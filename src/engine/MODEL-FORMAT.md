@@ -128,3 +128,44 @@ with its 2D linears (`shape[1] % 64 == 0`) quantized and `pos_embed.weight`, `pa
 | `ideogram46` | `transformer` (no unconditional transformer) | bf16 source (no FP8 step). Attention is fused at conversion: upstream `layers.N.attention.to_q/to_k/to_v.weight` become `layers.N.attention.qkv.weight` (rows [q; k; v]) and `attention.to_out.0.weight` becomes `attention.o.weight`. Requantized: `llm_cond_proj`, `layers.*.attention.{qkv,o}`, `layers.*.feed_forward.{w1,w2,w3}`, `layers.*.adaln_modulation` | `embed_image_indicator.weight`, **`reference_latent_indicator.weight`** (an `Embedding(2, 4608)`: quantizing it would break the lookup), **`ref_latent_proj.*`** (bf16, plan I-D2), `input_proj.*`, `t_embedding.*`, `adaln_proj.*`, `final_layer.*`, all norms | Text encoder: Qwen3-VL language tower only (`language_model.*`; `visual.*`, `norm` and `lm_head` are not stored: plan I-D3); the VAE and the tokenizer files are copied. Logical paths: `text_encoder/model-0000N-of-0000M.safetensors` (+ index, config.json), `transformer/diffusion_pytorch_model-0000N-of-0000M.safetensors` (+ index, config.json), `vae/diffusion_pytorch_model.safetensors` (+ config.json), `tokenizer/{tokenizer.json, tokenizer_config.json, chat_template.jinja}`. Published ready-made (`quantum-suite/…`, never converted on the device). |
 | `fibo2` | `transformer_dev` + `transformer_turbo` (8, 6, 4 bits) | Every 2D `.weight` with `shape[1] % 64 == 0` | `perceiver.latent_queries`, all RMSNorms and biases | Matches `Fibo2WeightDefinition.quantization_predicate` (`mflux 0.24`). One directory holds shared `text_encoder/` (Qwen3-VL-4B 35 layers + 24-layer vision tower), `vae/` (FLUX.2 VAE), and `tokenizer/` once plus both transformers (`transformer_dev/` and `transformer_turbo/`). |
 | `moss` | `text_encoder` (Qwen3.5-9B hybrid) + `transformer` (8, 6, 4 bits) | All 2D linears with `shape[1] % 64 == 0`: Qwen3.5 `in_proj_{qkv,z,a,b}`, `out_proj`, `self_attn.{q,k,v,o}_proj`, `mlp.{gate,up,down}_proj`; transformer `video_embedder`, `text_embedder.*`, `time_embedding.*`, `shared_block_modulation`, `video_head_modulation`, `layers.*.proj.*`, `final_linear_video` | **Text encoder**: `embed_tokens.weight` (bf16, embedding table), **Gated DeltaNet state & conv parameters**: `linear_attn.A_log` (1D `[32]`, exponential decay log-rate), `linear_attn.dt_bias` (1D `[32]`, softplus time-step bias), `linear_attn.conv1d.weight` (3D `[8192, 1, 4]`, depthwise causal conv kernel — non-2D and sensitive to recurrence dynamics), `linear_attn.norm.weight` (1D `[128]`, gated RMSNorm), plus all 1D RMSNorms (`input_layernorm`, `post_attention_layernorm`, `q_norm`, `k_norm`, `norm`). `visual.*` (333 tensors) omitted. **Transformer**: all 1D RMSNorms and biases kept bf16; `rope.bands` (derived float32 constant) omitted. **VAE**: small-decoder FLUX.2 VAE (`[96, 192, 384, 384]`) copied byte-for-byte. | Matches `MOSSImageWeightDefinition.quantization_predicate` (`mflux 0.24`) on all linear layers; keeps `embed_tokens.weight` in bf16 per QIS convention. |
+
+## LTX-2.5 (`family: "ltx25"`, written by `LTXConverter`, `qis-bench convert ltx25`)
+
+LTX is published, not converted on the device (`--serve convert` refuses it); the publishing CLI converts the official `Lightricks/LTX-2.5` snapshot
+(distilled 22B DiT, Gemma 4 12B text backbone, video / audio VAE, x2 latent upscaler) into MLX affine components, 8 bits or 6 bits, group size 64, and
+writes the common `qis-model.json` record next to them. It reuses the shared safetensors reader / writer (`SafetensorsReader`,
+`SafetensorsSingleShardWriter`, `copyFileWithSHA256`); the quantization table is LTX's own (`LTX25-QUANT-TABLE.md`, generated into `LTXQuantTable`).
+
+```text
+transformer/model-0000N.safetensors      22B DiT + the two text connectors (connectors stay bf16), ~2 GB shards
+text_encoder/model-0000N.safetensors     Gemma 4 12B text backbone (+ text_embedding_projection.*), vision / audio towers dropped; shard metadata `gemma_config`
+video_vae/ltx-2.5-video-vae-conv-bf16.safetensors        byte copy: conv decoder + ENCODER (image conditioning) + per-channel statistics
+audio_vae/ltx-2.5-audio-vae-bf16.safetensors             byte copy: audio VAE decoder + vocoder
+upscaler/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors   byte copy
+tokenizer/{tokenizer.json, tokenizer_config.json, chat_template.jinja}   licensed Diffusers tokenizer files
+qis-model.json
+```
+
+The store takes these as logical paths (`transformer/…`, `text_encoder/…`, `video_vae/…`, `audio_vae/…`, `upscaler/…`, `tokenizer/…`); the engine
+finds each component by prefix and never by file name. `qis-model.json`: `bits` = the requested width, per component `quantized` / `bits`
+(transformer and text encoder: the requested width; the byte-copied VAEs, the upscaler and the tokenizer: `quantized: false`).
+
+**Per-tensor widths are in the tensors.** Per Linear *kind* (the same module in all 48 blocks / layers) the converter decides between bf16, the requested
+width and, inside a 6-bit model, 8 bits (kinds that exceed the bf16 reference distance at 6 bits but not at 8). The engine needs no table for this: each
+Linear's width is `packed.cols x 32 / (scales.cols x groupSize)` of its own stored shapes, and the job's `bits` is checked against it (it must be the
+model's width, or 8 inside a model below 8 bits). Which kinds are what is publication metadata only (`ConvertResult.keepBF16Kinds` /
+`storedAt8Kinds`, printed by the CLI).
+
+| Component | q8 | q6 |
+|---|---|---|
+| `transformer` blocks (video/audio self + cross attention incl. gates, audio<->video attention, both FFNs) | all quantized | all quantized |
+| text connectors (`*_embeddings_connector`) | bf16 | bf16 |
+| Gemma q/k/v/gate/up/down | quantized | q and gate at 6, k/v/up/down at 8 |
+| Gemma `o_proj` | bf16 | bf16 |
+
+Never candidates: embeddings, norms, scale/shift tables, timestep embedders + AdaLN heads, patchify / proj_out, `text_embedding_projection.*`, the keyframe
+embedding. Eligible: 2D `.weight` with `in % 64 == 0`; a quantized triplet is never split across shards. The converted weights are bit-identical to quantizing
+the official bf16 tensor at load (`quantized(w, 64, bits)`): asserted by `LTXConverterTests.testConvertedTensorsEqualAtLoadQuantization` on a real conversion.
+
+Memory while converting: one tensor read at a time, quantized, evaluated, parked in a shard dictionary (~2 GB), streamed out, `Memory.cacheLimit` 256 MB (engine peak
+footprint 7.5 GB q8 / 6.5 GB q6 for the 68 GB snapshot, about one minute on the M3 Ultra, measured with the former writer).

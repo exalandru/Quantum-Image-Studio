@@ -295,6 +295,8 @@ extension QISStoreModel {
         switch family {
         case .krea2, .qwen21, .flux3, .h3image, .fibo2, .moss, .ideogram46:
             return [.textEncoder, .transformer, .vae]
+        case .ltx25:
+            return [.textEncoder, .transformer, .videoVae, .audioVae, .upscaler]
         case .ideogram4:
             return [.textEncoder, .transformer, .unconditionalTransformer, .vae]
         case .anima:
@@ -307,7 +309,7 @@ extension QISStoreModel {
     public func validate(animaVariant: AnimaVariant? = nil) throws {
         for component in Self.requiredComponents(family: family, animaVariant: animaVariant) {
             _ = try safetensorsURLs(for: component)
-            if component != .vae, component != .textConditioner { _ = try quantization(for: component) }
+            if ![.vae, .textConditioner, .videoVae, .audioVae, .upscaler].contains(component) { _ = try quantization(for: component) }
         }
         var tokenizers: [QISComponentName] = [.tokenizer]
         if family == .anima { tokenizers.append(.t5Tokenizer) }

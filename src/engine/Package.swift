@@ -1,7 +1,7 @@
 // swift-tools-version: 6.0
 //
 // QISEngine — MLX Swift image engine for Quantum Image Studio.
-// Ground truth: mflux 0.19 (Python MLX).
+// Ground truth: mflux 0.19 (Python MLX); LTX-2.5 (`LTX25/`): Lightricks LTX-2 (PyTorch) at c3a7efb.
 import PackageDescription
 
 let package = Package(
@@ -24,6 +24,8 @@ let package = Package(
             dependencies: [
                 .product(name: "MLX", package: "mlx-swift"),
                 .product(name: "MLXNN", package: "mlx-swift"),
+                .product(name: "MLXFast", package: "mlx-swift"),
+                .product(name: "MLXRandom", package: "mlx-swift"),
                 .product(name: "MLXLLM", package: "mlx-swift-lm"),
                 .product(name: "MLXLMCommon", package: "mlx-swift-lm"),
                 .product(name: "MLXHuggingFace", package: "mlx-swift-lm"),

@@ -45,6 +45,8 @@ private func printUsage() {
           qis-bench flux3 --prompt "..." --width 1024 --height 1024 --steps 16 --seed 42 --out /path/x.png [--reference /path/ref.png ...] [--converted /path | --original --snapshot /path] [--save-latent /path.safetensors]
           qis-bench anima --variant aesthetic|turbo --prompt "..." [--negative-prompt "..."] --width 1024 --height 1024 [--steps N] [--guidance G] --seed 42 --out /path/x.png [--init-image /path/in.png [--strength 0.4]] [--converted /path | --original --snapshot /path [--companion /path]] [--save-latent /path.safetensors]
           qis-bench moss --prompt "..." [--negative-prompt "..."] --width 1024 --height 1024 [--steps 50] [--guidance 3.0] --seed 42 --out /path/x.png [--converted /path | --original --snapshot /path]
+          qis-bench convert ltx25 --root /path/LTX-2.5 [--tokenizer /path/LTX-2.5-Diffusers/tokenizer] --bits 8|6 --out /path/dir [--model-id ID] [--source-revision V]
+          qis-bench ltx25 --prompt "..." --out /path/x.mp4 [--width 768 --height 512 --frames 121 --fps 24 --seed 42] [--first /path/a.png [--last /path/b.png]] [--converted /path | --root /path/LTX-2.5 [--tokenizer /path]]
           qis-bench upscale --model photo|illustration --input /path/in.png --scale 2|4 --out /path/out.png [--weights /path/dir]
         """
     )
@@ -126,6 +128,10 @@ private func runConvert(_ args: [String]) throws {
         try runConvertKrea2LoRA(args)
         return
     }
+    if args.count >= 2, args[1] == "ltx25" {
+        try runConvertLTX25(args)
+        return
+    }
     guard args.count >= 2, let family = QISModelFamily(rawValue: args[1]) else {
         fputs("Usage: qis-bench convert <krea2|ideogram4|ideogram46|h3image|qwen21|flux3|anima|fibo2|moss> --bits 8|6|4 --out /path/dir [--snapshot DIR] [--text-encoder DIR] [--companion DIR]\n", stderr)
         exit(2)
@@ -184,6 +190,7 @@ private func runConvert(_ args: [String]) throws {
         case .anima: return ProcessInfo.processInfo.environment["QIS_ANIMA_SNAPSHOT"] ?? defaultAnimaSnapshotPath
         case .fibo2: return ProcessInfo.processInfo.environment["QIS_FIBO2_DEV_SNAPSHOT"] ?? "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--briaai--Fibo-2.0-dev/snapshots/b01e5a34a0a9540c65f585c2c281535deabac16d"
         case .moss: return ProcessInfo.processInfo.environment["QIS_MOSS_SNAPSHOT"] ?? defaultMossSnapshotPath
+        case .ltx25: return ProcessInfo.processInfo.environment["QIS_LTX25_REF"] ?? ""  // never reached: `convert ltx25` has its own handler
         }
     }()
 
@@ -1206,6 +1213,12 @@ private func run() throws {
     case "anima": try runAnima(args)
     case "moss": try runMoss(args)
     case "upscale": try runUpscale(args)
+    case "ltx25":
+        let done = DispatchSemaphore(value: 0)
+        var failure: Error?
+        Task { do { try await runLTX25(args) } catch { failure = error }; done.signal() }
+        done.wait()
+        if let failure { throw failure }
     default:
         printUsage()
         exit(2)

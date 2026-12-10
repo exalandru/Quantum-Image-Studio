@@ -68,6 +68,8 @@ public enum LatentPreview {
         case .flux3: return flux3
         case .anima: return anima
         case .fibo2, .moss: return flux3
+        // Never asked for: LTX previews are projected from the 128-channel video latent by `PreviewMap` (`LTX25/Pipeline`), not by this map.
+        case .ltx25: return flux3
         }
     }
 

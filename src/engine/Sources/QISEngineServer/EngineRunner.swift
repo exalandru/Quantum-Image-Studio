@@ -4,18 +4,6 @@ import QISEngine
 
 /// Owns the single resident model family and executes generation requests on the worker thread.
 final class EngineRunner {
-    private enum Resident {
-        case krea2(weights: WeightsSpec, pipeline: Krea2Pipeline)
-        case ideogram4(weights: WeightsSpec, pipeline: Ideogram4Pipeline)
-        case ideogram46(weights: WeightsSpec, pipeline: Ideogram46Pipeline)
-        case h3image(weights: WeightsSpec, pipeline: H3ImagePipeline)
-        case qwen21(weights: WeightsSpec, pipeline: Qwen21Pipeline)
-        case flux3(weights: WeightsSpec, pipeline: Flux3Pipeline)
-        case anima(weights: WeightsSpec, pipeline: AnimaPipeline)
-        case fibo2(weights: WeightsSpec, pipeline: Fibo2Pipeline)
-        case moss(weights: WeightsSpec, pipeline: MossPipeline)
-    }
-
     private struct ResidentUpscaler {
         let model: UpscalerModel
         let weightsFile: URL
@@ -33,7 +21,14 @@ final class EngineRunner {
     /// `h3image` always releases the rewriter because H3 peaks near 70+ GB.
     private static let coResidentRewriterMinRAMBytes: UInt64 = 48_000_000_000
 
-    private var resident: Resident?
+    /// The ONE resident generation family (image or video): loading another family releases this one first.
+    let residency = FamilyResidency()
+    /// True when memory pressure arrived while a request ran (and clears it): the runner then drops the resident models BEFORE the
+    /// request's terminal event, as the host sends its next request on seeing it.
+    var consumePressure: () -> Bool = { false }
+    /// Marks the engine free (the host's next request is accepted, not `busy`). Called right before a generate's terminal event is
+    /// written, after the residency announcements.
+    var freeEngine: () -> Void = {}
     /// Separate second resident slot for Real-ESRGAN (9-34 MB) so `upscale` can run
     /// while a diffusion model stays resident.
     private var residentUpscaler: ResidentUpscaler?
@@ -41,14 +36,51 @@ final class EngineRunner {
     /// Released on `unload`, `convert`, engine idle exit, before `h3image`, or on Macs with < 48 GB RAM
     /// when a diffusion model needs the memory.
     private var residentRewriter: ResidentRewriter?
-    private let writer: EventWriter
+    let writer: EventWriter
 
     init(writer: EventWriter) {
         self.writer = writer
+        residency.onResident = { [writer] model, reason in
+            writer.emitResident(model: model, activeGB: Self.gb(UInt64(max(0, Memory.activeMemory))), reason: reason.rawValue)
+        }
     }
 
+    static func gb(_ bytes: UInt64) -> Double { (Double(bytes) / 1e9 * 1000).rounded() / 1000 }
+
+    /// Identity of a job's weights for the residency slot (the same job loads once).
+    static func residentKey(_ weights: WeightsSpec) -> String {
+        switch weights {
+        case .models(let job):
+            return job.models.map { "\($0.modelId)/\($0.bits)/\($0.groupSize)/\($0.files.signature)" }.joined(separator: ";")
+        case .original(let root, let textEncoder, let companion):
+            return "original|\(root)|\(textEncoder ?? "")|\(companion ?? "")"
+        }
+    }
+
+    /// The name announced in the `resident` event: `<family>-q<bits>` for a store job (bits of the first model that carries a
+    /// transformer), `<family>-original` for the parity form.
+    static func residentModel(_ family: String, _ weights: WeightsSpec) -> String {
+        switch weights {
+        case .models(let job):
+            let bits = job.models.first(where: { $0.files.map.keys.contains { $0.hasPrefix("transformer") } })?.bits ?? job.models.first?.bits ?? 0
+            return bits > 0 ? "\(family)-q\(bits)" : family
+        case .original:
+            return "\(family)-original"
+        }
+    }
+
+    /// `unload`, `convert`: releases the resident family (announced as `resident`), the upscaler and the rewriter.
     func unload() {
-        resident = nil
+        residency.release(reason: .unload)
+        residentUpscaler = nil
+        dropRewriter()
+        Memory.clearCache()
+    }
+
+    /// System memory pressure: the same releases, announced with reason `memory_pressure`. `announce: false` when the request that
+    /// was running has just ended and its terminal event follows.
+    func releaseUnderMemoryPressure(announce: Bool = true) {
+        residency.release(reason: .memoryPressure, announce: announce)
         residentUpscaler = nil
         dropRewriter()
         Memory.clearCache()
@@ -282,8 +314,22 @@ final class EngineRunner {
     }
 
     func run(_ req: GenerateRequest, shouldCancel: @escaping () -> Bool) {
+        if req.family == .ltx25 {
+            runVideo(req, shouldCancel: shouldCancel)
+            return
+        }
         let reqStart = CFAbsoluteTimeGetCurrent()
         let seeds = req.images.map(\.seed)
+        // `resident` is announced before the terminal event (the host sends its next request on seeing it).
+        let residentBefore = residency.model
+        var residencyAnnounced = false
+        func announceResidency() {
+            guard !residencyAnnounced else { return }
+            residencyAnnounced = true
+            if consumePressure() { releaseUnderMemoryPressure() }
+            residency.announceLoaded(before: residentBefore)
+            freeEngine()
+        }
         var completed: [Int] = []
         var activePartURL: URL?
 
@@ -526,6 +572,9 @@ final class EngineRunner {
                     }
                 }
 
+            case .ltx25:
+                throw RequestValidationError(id: req.id, code: .internal, message: "ltx25 generates clips (runVideo)")
+
             case .moss:
                 let pipeline = try acquireMoss(weights: req.weights)
                 try pipeline.generate(
@@ -549,6 +598,7 @@ final class EngineRunner {
             cleanupPreviewDir()
             let wallSeconds = CFAbsoluteTimeGetCurrent() - reqStart
             let peakMemoryGB = Double(Memory.peakMemory) / 1e9
+            announceResidency()
             writer.emitDone(
                 id: req.id,
                 width: req.width,
@@ -561,217 +611,167 @@ final class EngineRunner {
             if let partURL = activePartURL {
                 try? FileManager.default.removeItem(at: partURL)
             }
+            announceResidency()
             writer.emitCancelled(id: req.id, completed: completed)
         } catch let err as RequestValidationError {
             cleanupPreviewDir()
             if let partURL = activePartURL {
                 try? FileManager.default.removeItem(at: partURL)
             }
+            announceResidency()
             writer.emitError(id: req.id, code: err.code, message: err.message, completed: completed)
         } catch let err as QISWeightsError {
             cleanupPreviewDir()
             if let partURL = activePartURL {
                 try? FileManager.default.removeItem(at: partURL)
             }
+            announceResidency()
             writer.emitError(id: req.id, code: .weights, message: err.message, completed: completed)
         } catch {
             cleanupPreviewDir()
             if let partURL = activePartURL {
                 try? FileManager.default.removeItem(at: partURL)
             }
+            announceResidency()
             logError("request \(req.id) failed: \(error)")
             writer.emitError(id: req.id, code: .internal, message: "\(error)", completed: completed)
         }
     }
 
     private func acquireKrea2(weights: WeightsSpec) throws -> Krea2Pipeline {
-        if case .krea2(let existing, let pipeline) = resident, existing == weights {
+        try residency.acquire(family: "krea2", key: Self.residentKey(weights), model: Self.residentModel("krea2", weights)) { () throws -> Krea2Pipeline in
+            let pipeline: Krea2Pipeline
+            switch weights {
+            case .models(let jobWeights):
+                let model = try QISStoreModel(family: .krea2, weights: jobWeights)
+                pipeline = Krea2Pipeline(converted: model)
+            case .original(let root, _, _):
+                let paths = Krea2ModelPaths(snapshotRoot: URL(fileURLWithPath: root, isDirectory: true))
+                pipeline = Krea2Pipeline(paths: paths)
+            }
             return pipeline
         }
-        if resident != nil {
-            resident = nil
-            Memory.clearCache()
-        }
-        let pipeline: Krea2Pipeline
-        switch weights {
-        case .models(let jobWeights):
-            let model = try QISStoreModel(family: .krea2, weights: jobWeights)
-            pipeline = Krea2Pipeline(converted: model)
-        case .original(let root, _, _):
-            let paths = Krea2ModelPaths(snapshotRoot: URL(fileURLWithPath: root, isDirectory: true))
-            pipeline = Krea2Pipeline(paths: paths)
-        }
-        resident = .krea2(weights: weights, pipeline: pipeline)
-        return pipeline
     }
 
     private func acquireIdeogram4(weights: WeightsSpec) throws -> Ideogram4Pipeline {
-        if case .ideogram4(let existing, let pipeline) = resident, existing == weights {
+        try residency.acquire(family: "ideogram4", key: Self.residentKey(weights), model: Self.residentModel("ideogram4", weights)) { () throws -> Ideogram4Pipeline in
+            let pipeline: Ideogram4Pipeline
+            switch weights {
+            case .models(let jobWeights):
+                let model = try QISStoreModel(family: .ideogram4, weights: jobWeights)
+                pipeline = Ideogram4Pipeline(converted: model)
+            case .original(let root, _, _):
+                let paths = Ideogram4ModelPaths(snapshotRoot: URL(fileURLWithPath: root, isDirectory: true))
+                pipeline = Ideogram4Pipeline(paths: paths)
+            }
             return pipeline
         }
-        if resident != nil {
-            resident = nil
-            Memory.clearCache()
-        }
-        let pipeline: Ideogram4Pipeline
-        switch weights {
-        case .models(let jobWeights):
-            let model = try QISStoreModel(family: .ideogram4, weights: jobWeights)
-            pipeline = Ideogram4Pipeline(converted: model)
-        case .original(let root, _, _):
-            let paths = Ideogram4ModelPaths(snapshotRoot: URL(fileURLWithPath: root, isDirectory: true))
-            pipeline = Ideogram4Pipeline(paths: paths)
-        }
-        resident = .ideogram4(weights: weights, pipeline: pipeline)
-        return pipeline
     }
 
     private func acquireIdeogram46(weights: WeightsSpec) throws -> Ideogram46Pipeline {
-        if case .ideogram46(let existing, let pipeline) = resident, existing == weights {
+        try residency.acquire(family: "ideogram46", key: Self.residentKey(weights), model: Self.residentModel("ideogram46", weights)) { () throws -> Ideogram46Pipeline in
+            guard case .models(let jobWeights) = weights else {
+                throw RequestValidationError(id: "", code: .invalid, message: "ideogram46 reads store models only")
+            }
+            let pipeline = Ideogram46Pipeline(converted: try QISStoreModel(family: .ideogram46, weights: jobWeights))
             return pipeline
         }
-        if resident != nil {
-            resident = nil
-            Memory.clearCache()
-        }
-        guard case .models(let jobWeights) = weights else {
-            throw RequestValidationError(id: "", code: .invalid, message: "ideogram46 reads store models only")
-        }
-        let pipeline = Ideogram46Pipeline(converted: try QISStoreModel(family: .ideogram46, weights: jobWeights))
-        resident = .ideogram46(weights: weights, pipeline: pipeline)
-        return pipeline
     }
 
     private func acquireH3Image(weights: WeightsSpec) throws -> H3ImagePipeline {
-        if case .h3image(let existing, let pipeline) = resident, existing == weights {
+        try residency.acquire(family: "h3image", key: Self.residentKey(weights), model: Self.residentModel("h3image", weights)) { () throws -> H3ImagePipeline in
+            let pipeline: H3ImagePipeline
+            switch weights {
+            case .models(let jobWeights):
+                let model = try QISStoreModel(family: .h3image, weights: jobWeights)
+                pipeline = H3ImagePipeline(converted: model)
+            case .original(let root, let textEncoder, _):
+                let teURL = textEncoder.map { URL(fileURLWithPath: $0, isDirectory: true) }
+                let paths = H3ImageModelPaths(
+                    snapshotRoot: URL(fileURLWithPath: root, isDirectory: true),
+                    textEncoderDirectory: teURL
+                )
+                pipeline = H3ImagePipeline(paths: paths, quantize8Bit: false)
+            }
             return pipeline
         }
-        if resident != nil {
-            resident = nil
-            Memory.clearCache()
-        }
-        let pipeline: H3ImagePipeline
-        switch weights {
-        case .models(let jobWeights):
-            let model = try QISStoreModel(family: .h3image, weights: jobWeights)
-            pipeline = H3ImagePipeline(converted: model)
-        case .original(let root, let textEncoder, _):
-            let teURL = textEncoder.map { URL(fileURLWithPath: $0, isDirectory: true) }
-            let paths = H3ImageModelPaths(
-                snapshotRoot: URL(fileURLWithPath: root, isDirectory: true),
-                textEncoderDirectory: teURL
-            )
-            pipeline = H3ImagePipeline(paths: paths, quantize8Bit: false)
-        }
-        resident = .h3image(weights: weights, pipeline: pipeline)
-        return pipeline
     }
 
     private func acquireQwen21(weights: WeightsSpec) throws -> Qwen21Pipeline {
-        if case .qwen21(let existing, let pipeline) = resident, existing == weights {
+        try residency.acquire(family: "qwen21", key: Self.residentKey(weights), model: Self.residentModel("qwen21", weights)) { () throws -> Qwen21Pipeline in
+            let pipeline: Qwen21Pipeline
+            switch weights {
+            case .models(let jobWeights):
+                let model = try QISStoreModel(family: .qwen21, weights: jobWeights)
+                pipeline = Qwen21Pipeline(converted: model)
+            case .original(let root, _, _):
+                let paths = Qwen21ModelPaths(snapshotRoot: URL(fileURLWithPath: root, isDirectory: true))
+                pipeline = Qwen21Pipeline(paths: paths, quantize8Bit: false)
+            }
             return pipeline
         }
-        if resident != nil {
-            resident = nil
-            Memory.clearCache()
-        }
-        let pipeline: Qwen21Pipeline
-        switch weights {
-        case .models(let jobWeights):
-            let model = try QISStoreModel(family: .qwen21, weights: jobWeights)
-            pipeline = Qwen21Pipeline(converted: model)
-        case .original(let root, _, _):
-            let paths = Qwen21ModelPaths(snapshotRoot: URL(fileURLWithPath: root, isDirectory: true))
-            pipeline = Qwen21Pipeline(paths: paths, quantize8Bit: false)
-        }
-        resident = .qwen21(weights: weights, pipeline: pipeline)
-        return pipeline
     }
 
     private func acquireFlux3(weights: WeightsSpec) throws -> Flux3Pipeline {
-        if case .flux3(let existing, let pipeline) = resident, existing == weights {
+        try residency.acquire(family: "flux3", key: Self.residentKey(weights), model: Self.residentModel("flux3", weights)) { () throws -> Flux3Pipeline in
+            let pipeline: Flux3Pipeline
+            switch weights {
+            case .models(let jobWeights):
+                let model = try QISStoreModel(family: .flux3, weights: jobWeights)
+                pipeline = Flux3Pipeline(converted: model)
+            case .original(let root, _, _):
+                let paths = Flux3ModelPaths(snapshotRoot: URL(fileURLWithPath: root, isDirectory: true))
+                pipeline = Flux3Pipeline(paths: paths, quantize8Bit: false)
+            }
             return pipeline
         }
-        if resident != nil {
-            resident = nil
-            Memory.clearCache()
-        }
-        let pipeline: Flux3Pipeline
-        switch weights {
-        case .models(let jobWeights):
-            let model = try QISStoreModel(family: .flux3, weights: jobWeights)
-            pipeline = Flux3Pipeline(converted: model)
-        case .original(let root, _, _):
-            let paths = Flux3ModelPaths(snapshotRoot: URL(fileURLWithPath: root, isDirectory: true))
-            pipeline = Flux3Pipeline(paths: paths, quantize8Bit: false)
-        }
-        resident = .flux3(weights: weights, pipeline: pipeline)
-        return pipeline
     }
 
     private func acquireAnima(weights: WeightsSpec) throws -> AnimaPipeline {
-        if case .anima(let existing, let pipeline) = resident, existing == weights {
+        try residency.acquire(family: "anima", key: Self.residentKey(weights), model: Self.residentModel("anima", weights)) { () throws -> AnimaPipeline in
+            let pipeline: AnimaPipeline
+            switch weights {
+            case .models(let jobWeights):
+                let model = try QISStoreModel(family: .anima, weights: jobWeights)
+                pipeline = AnimaPipeline(converted: model)
+            case .original(let root, _, let companion):
+                let compURL = companion.map { URL(fileURLWithPath: $0, isDirectory: true) }
+                let paths = AnimaModelPaths(snapshotRoot: URL(fileURLWithPath: root, isDirectory: true), companionRoot: compURL)
+                pipeline = AnimaPipeline(paths: paths, quantizeBits: nil)
+            }
             return pipeline
         }
-        if resident != nil {
-            resident = nil
-            Memory.clearCache()
-        }
-        let pipeline: AnimaPipeline
-        switch weights {
-        case .models(let jobWeights):
-            let model = try QISStoreModel(family: .anima, weights: jobWeights)
-            pipeline = AnimaPipeline(converted: model)
-        case .original(let root, _, let companion):
-            let compURL = companion.map { URL(fileURLWithPath: $0, isDirectory: true) }
-            let paths = AnimaModelPaths(snapshotRoot: URL(fileURLWithPath: root, isDirectory: true), companionRoot: compURL)
-            pipeline = AnimaPipeline(paths: paths, quantizeBits: nil)
-        }
-        resident = .anima(weights: weights, pipeline: pipeline)
-        return pipeline
     }
 
     private func acquireFibo2(weights: WeightsSpec) throws -> Fibo2Pipeline {
-        if case .fibo2(let existing, let pipeline) = resident, existing == weights {
+        try residency.acquire(family: "fibo2", key: Self.residentKey(weights), model: Self.residentModel("fibo2", weights)) { () throws -> Fibo2Pipeline in
+            let pipeline: Fibo2Pipeline
+            switch weights {
+            case .models(let jobWeights):
+                let model = try QISStoreModel(family: .fibo2, weights: jobWeights)
+                pipeline = Fibo2Pipeline(converted: model)
+            case .original(let root, _, let companion):
+                let compURL = companion.map { URL(fileURLWithPath: $0, isDirectory: true) }
+                let paths = Fibo2ModelPaths(devRoot: URL(fileURLWithPath: root, isDirectory: true), turboRoot: compURL)
+                pipeline = Fibo2Pipeline(paths: paths, quantizeBits: nil)
+            }
             return pipeline
         }
-        if resident != nil {
-            resident = nil
-            Memory.clearCache()
-        }
-        let pipeline: Fibo2Pipeline
-        switch weights {
-        case .models(let jobWeights):
-            let model = try QISStoreModel(family: .fibo2, weights: jobWeights)
-            pipeline = Fibo2Pipeline(converted: model)
-        case .original(let root, _, let companion):
-            let compURL = companion.map { URL(fileURLWithPath: $0, isDirectory: true) }
-            let paths = Fibo2ModelPaths(devRoot: URL(fileURLWithPath: root, isDirectory: true), turboRoot: compURL)
-            pipeline = Fibo2Pipeline(paths: paths, quantizeBits: nil)
-        }
-        resident = .fibo2(weights: weights, pipeline: pipeline)
-        return pipeline
     }
 
     private func acquireMoss(weights: WeightsSpec) throws -> MossPipeline {
-        if case .moss(let existing, let pipeline) = resident, existing == weights {
+        try residency.acquire(family: "moss", key: Self.residentKey(weights), model: Self.residentModel("moss", weights)) { () throws -> MossPipeline in
+            let pipeline: MossPipeline
+            switch weights {
+            case .models(let jobWeights):
+                let model = try QISStoreModel(family: .moss, weights: jobWeights)
+                pipeline = MossPipeline(converted: model)
+            case .original(let root, _, _):
+                let paths = MossModelPaths(root: URL(fileURLWithPath: root, isDirectory: true))
+                pipeline = MossPipeline(paths: paths, quantizeBits: nil)
+            }
             return pipeline
         }
-        if resident != nil {
-            resident = nil
-            Memory.clearCache()
-        }
-        let pipeline: MossPipeline
-        switch weights {
-        case .models(let jobWeights):
-            let model = try QISStoreModel(family: .moss, weights: jobWeights)
-            pipeline = MossPipeline(converted: model)
-        case .original(let root, _, _):
-            let paths = MossModelPaths(root: URL(fileURLWithPath: root, isDirectory: true))
-            pipeline = MossPipeline(paths: paths, quantizeBits: nil)
-        }
-        resident = .moss(weights: weights, pipeline: pipeline)
-        return pipeline
     }
 
     private func atomicRename(from partURL: URL, to outURL: URL) throws {

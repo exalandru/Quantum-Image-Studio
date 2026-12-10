@@ -119,9 +119,19 @@ public final class SafetensorsReader {
     public let tensors: [String: SafetensorsTensorInfo]
     public let orderedTensorNames: [String]
     public let metadata: [String: String]
+    /// Size of the file in bytes (read once at open).
+    public let fileSize: UInt64
 
     private let dataStartOffset: UInt64
     private let handle: FileHandle
+
+    /// Byte offset of the first tensor byte (after the length word and the JSON header).
+    public var dataOffset: UInt64 { dataStartOffset }
+
+    /// Names of the tensors whose promised byte range lies (partly) beyond the end of the file (a truncated download), sorted.
+    public var tensorsBeyondEndOfFile: [String] {
+        tensors.values.filter { dataStartOffset + $0.dataOffsetEnd > fileSize }.map(\.name).sorted()
+    }
 
     public init(url: URL) throws {
         self.url = url
@@ -194,6 +204,7 @@ public final class SafetensorsReader {
         }
 
         self.dataStartOffset = 8 + headerLen
+        self.fileSize = (try? handle.seekToEnd()) ?? 0
         self.metadata = meta
         self.tensors = parsed
         self.orderedTensorNames = parsed.values

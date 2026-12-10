@@ -12,13 +12,15 @@ line goes to stderr (the host redirects it to `logs/engine.log`).
   every 2 s), and after `--idle-exit SEC` seconds without a request (default: never; the host owns the
   idle policy). It never outlives the app.
 - The host stops it with `quit`, then `SIGTERM` to the group after 3 s, then `SIGKILL` after 10 s.
+- Environment: `QIS_MLX_METALLIB` (absolute path of an alternative `mlx.metallib`, e.g. upstream MLX's no-fast-math build for parity runs; the one name for every family, `ltx25` included). For an `ltx25` request the engine sets `MLX_CONV_WINOGRAD=0` for the duration of the request unless the environment already sets it (the video VAE's 3x3 convs otherwise allocate 2-3x the activations and round differently from the goldens); other families are unaffected.
+- System memory pressure releases the resident models (see **Residency**).
 
 ## Requests (stdin)
 
 | `cmd` | Fields | Meaning |
 |---|---|---|
-| `generate` | see below | Run one prompt for one or more seeds. Rejected with `error` (`code: "busy"`) while another `generate`, `convert`, `upscale`, or `rewrite` runs. |
-| `convert` | see below | On-device conversion (`h3image`, `anima` only): stream-convert the upstream files, given as a file map, to MLX affine prequantized components plus the converter's `qis-model.json` record in `out` (`MODEL-FORMAT.md`). Rejected with `error` (`code: "busy"`) while a `generate`, `convert`, `upscale`, or `rewrite` runs (one GPU job). Unloads any resident model (including any resident upscaler and rewriter) first. |
+| `generate` | see below | Run one prompt for one or more seeds: images (the image families) or clips (`ltx25`, video with sound). Rejected with `error` (`code: "busy"`) while another `generate`, `convert`, `upscale`, or `rewrite` runs. |
+| `convert` | see below | On-device conversion (`h3image`, `anima` only; `ltx25` is published ready-made and refused): stream-convert the upstream files, given as a file map, to MLX affine prequantized components plus the converter's `qis-model.json` record in `out` (`MODEL-FORMAT.md`). Rejected with `error` (`code: "busy"`) while a `generate`, `convert`, `upscale`, or `rewrite` runs (one GPU job). Unloads any resident model (including any resident upscaler and rewriter) first. |
 | `upscale` | see below | Upscale a PNG with Real-ESRGAN (`photo` or `illustration`, scale `2` or `4`). May run while a diffusion model stays resident. Rejected with `error` (`code: "busy"`) while a `generate`, `convert`, `upscale`, or `rewrite` runs. |
 | `rewrite` | see below | Expand a user prompt for a target image model using the local rewriter LLM (Gemma 4 E4B). Rejected with `error` (`code: "busy"`) while a `generate`, `convert`, `upscale`, or `rewrite` runs. |
 | `cancel` | `id` | Cooperative: honoured between load phases, between denoising steps, between tensors during `convert`, between tiles during `upscale`, and between tokens during `rewrite`. A stale id is ignored. |
@@ -30,11 +32,11 @@ line goes to stderr (the host redirects it to `logs/engine.log`).
 | Field | Type | Required | Notes |
 |---|---|---|---|
 | `id` | string | yes | Echoed on every event of this request. |
-| `family` | `"krea2"` \| `"ideogram4"` \| `"ideogram46"` \| `"h3image"` \| `"qwen21"` \| `"flux3"` \| `"anima"` \| `"fibo2"` \| `"moss"` | yes | |
+| `family` | `"krea2"` \| `"ideogram4"` \| `"ideogram46"` \| `"h3image"` \| `"qwen21"` \| `"flux3"` \| `"anima"` \| `"fibo2"` \| `"moss"` \| `"ltx25"` | yes | `ltx25` is the video family: it takes `clips` instead of `images` and its own fields, see **`ltx25`: video** below. The rest of this table is for the image families. |
 | `weights` | object | yes | Production: `{"models": [{modelId, variant, bits, groupSize, files}, ...]}`, files by logical path (see **`weights`: the job contract** below). The old `{"converted": <dir>}` form is refused with `code: "invalid"`. Original unquantized snapshots (`{"root": <snapshot dir>}`, H3 also `"textEncoder": <dir>`, Anima/Fibo 2.0 also optional `"companion": <dir>`) remain supported only for parity tests. Paths are absolute; the engine never downloads. |
 | `prompt` | string | yes | Ideogram 4 and Fibo 2.0: a JSON caption or plain text, as each pipeline accepts. Ideogram 4.6: plain text, or a JSON caption (text-to-image schema, or the edit schema with one top-level `instruction_caption`) that passes `Ideogram46CaptionVerifier` (a JSON prompt with issues is `invalid`; a prompt that does not start with `{` is not checked). The prompt reaches the text encoder verbatim. MOSS-Image accepts natural language, tag sequences, and JSON layouts (English & Chinese text). |
 | `width`, `height` | int | yes | Validated per family (multiples, bounds; `qwen21` requires >= 32 and multiples of 32; `flux3` requires >= 16 and multiples of 16; `anima` requires 512..1536 and multiples of 16; `fibo2` and `moss` require 16..8192 and multiples of 16; `ideogram46` requires each side 256..8192, multiples of 16, at most 4096 × 4096 pixels in total and an aspect ratio of at most 6:1); invalid → `error` `code: "invalid"`. |
-| `images` | array of `{"seed": uint64, "out": string}` | yes | 1..16 entries. Seeds are always concrete (the app draws them). `out` is an absolute `.png` path, written atomically (`<out>.part` then rename). The prompt is encoded **once** for all entries. |
+| `images` | array of `{"seed": uint64, "out": string}` | yes (image families; refused for `ltx25`) | 1..16 entries. Seeds are always concrete (the app draws them). `out` is an absolute `.png` path, written atomically (`<out>.part` then rename). The prompt is encoded **once** for all entries. |
 | `steps` | int | no | Not accepted for `ideogram46` (the preset sets the 12 steps; `invalid`). Krea 2 (default 8), Qwen-Image 2.1 (default 40), FLUX 3 Image Klein (default 16), Anima (default 30 for `aesthetic`, 10 for `turbo`), Fibo 2.0 (default 50 for `dev`, 4 for `turbo`), or MOSS-Image (default 50; validated in `1...218` on its trained 1000-step snapped schedule). |
 | `sampler` | `"er_sde"` \| `"euler"` | no | Krea 2 only (default `er_sde`). |
 | `preset` | string | no | Ideogram 4 (`V4_TURBO_12`, `V4_DEFAULT_20`, `V4_QUALITY_48`; default `V4_DEFAULT_20`) and Ideogram 4.6 (`V4_6_TURBO_12` only, which is also the default: 12 steps, CFG-free, mu 1.25, std 2.25, alpha 0.25). Other families ignore it. |
@@ -75,6 +77,40 @@ Example (two references, batched seeds; `…` stands for the other shards):
    "transformer/diffusion_pytorch_model-00001-of-00002.safetensors":"…","transformer/diffusion_pytorch_model.safetensors.index.json":"…",
    "vae/diffusion_pytorch_model.safetensors":"/store/blobs/…"}}]}}
 ```
+
+`ltx25` (LTX-2.5 distilled text/image-to-video with joint audio; reference: Lightricks LTX-2 at `c3a7efb`; code in `LTX25/`):
+
+| Field | Type | Req. | Notes |
+|---|---|---|---|
+| `id`, `family` (`"ltx25"`), `prompt`, `weights`, `preview` | | | As above. `prompt` is non-empty text. `weights`: the store job (`weights.models[]`, below). |
+| `width`, `height` | int | yes | Multiples of 64 (official two-stage path: `assert_resolution` divisor 64; stage 1 runs at half size). |
+| `frames` | int | yes | `8k+1`, >= 9 (the host turns a duration into frames). |
+| `fps` | int | yes | 1...120 (LTX default 24). |
+| `firstFrame` | string | no | Absolute path of an existing image (PNG/JPEG, anything ImageIO reads). Pixel frame 0 is replaced by its latent (`ImageReplace`). |
+| `lastFrame` | string | no | Closing frame, appended as a keyframe guide at pixel frame `frames - 1` (`ImageGuide`). Requires `firstFrame`. |
+| `audio` | bool | no | Default true: decode the soundtrack into the MP4 (the joint audio latent is denoised either way). JSON `1` is not a bool. |
+| `clips` | array of `{"seed": uint64, "out": string, "poster": string?}` | yes | 1..8 entries, one clip per seed (the prompt is encoded once). `out` = absolute `.mp4`; `poster` (optional) = absolute `.jpg`, frame 0 of the clip with its long edge scaled down to at most 640 px. All paths are unique and their parent directories are created; each file is written `<path>.part` and renamed. |
+
+Rejected with `error invalid` (the distilled schedule is fixed, there is no CFG and no reference slot): `steps`, `guidance`, `negativePrompt`, `references`, `init`, `loras`, `sampler`, `preset`, `variant`, `minArea`, `images`; bad sizes or frame counts; `lastFrame` without `firstFrame`; an image path that is not absolute or does not exist; 0 or more than 8 clips; duplicate output paths; `out` that is not `.mp4`, `poster` that is not `.jpg`. A job whose files are missing, or whose stored widths disagree with its `bits`, is `error weights` naming the logical path. `convert` refuses `ltx25` (it is published ready-made; the publishing CLI is `qis-bench convert ltx25`).
+
+Image conditioning follows the official `DistilledPipeline`: the still is decoded, resized so that it covers the target and centre-cropped (bilinear, torch semantics), mapped to [-1, 1], encoded by the video VAE encoder at stage-1 and stage-2 size, injected as clean latent with denoise mask 0 (per-token timesteps = sigma x mask, conditioned tokens blended back after every step). **Deviation**: the official code re-compresses the still with H.264 at CRF 18 before encoding (libx264 via PyAV); the engine encodes the 8-bit still as is (CRF 0, which the official API allows). Output file: MP4, H.264 High, yuv420p, BT.709 tags, the requested fps (12 Mb/s target); AAC 48 kHz stereo when `audio`. Written with AVFoundation, no ffmpeg.
+
+Weights: the store job only. Logical layout of the model `ltx-2.5-distilled` (`bits` 8 or 6, `groupSize` 64; every `.safetensors` file below a prefix belongs to that component, shards in logical order): `transformer/*.safetensors` (22B DiT + the two text connectors), `text_encoder/*.safetensors` (Gemma 4 12B text backbone + `text_embedding_projection.*`; the shard metadata carries `gemma_config`), `video_vae/*.safetensors` (conv decoder + encoder + per-channel statistics, bf16), `audio_vae/*.safetensors` (audio VAE + vocoder, bf16), `upscaler/*.safetensors` (x2 latent spatial upscaler, bf16), `tokenizer/tokenizer.json`, `tokenizer/tokenizer_config.json` (+ `tokenizer/chat_template.jinja`). Mixed precision is the converter's business and is read from the tensors, not from a table: the job's `bits` is the model's width; inside a 6-bit model some kinds are stored at 8 bits, and the connectors, the Gemma `o_proj` and the embeddings stay bf16 (`QUANT-TABLE.md`). Every quantized Linear's width is derived from its stored shapes (`packed.cols x 32 / (scales.cols x groupSize)`) and must be the job's `bits` (or 8 inside a model below 8 bits); a "quantized" job with no quantized Linear is `code: "weights"`. The parity-only form `weights: {"root": <official snapshot dir>, "tokenizer": <dir>?}` (bf16; `tokenizer` defaults to `<root>/../LTX-2.5-Diffusers/tokenizer`) exists for tests and is never resident.
+
+Example (image-to-video, two seeds; `…` stands for the other files):
+
+```json
+{"cmd":"generate","id":"v1","family":"ltx25","prompt":"A red fox walking through fresh snow at dawn, soft golden light.",
+ "width":768,"height":512,"frames":121,"fps":24,"audio":true,"preview":true,"firstFrame":"/abs/first.png",
+ "clips":[{"seed":42,"out":"/abs/42.mp4","poster":"/abs/42.jpg"},{"seed":43,"out":"/abs/43.mp4"}],
+ "weights":{"models":[{"modelId":"ltx-2.5-distilled","variant":"q8","bits":8,"groupSize":64,"files":{
+   "transformer/model-00001.safetensors":"/store/blobs/…","text_encoder/model-00001.safetensors":"…",
+   "video_vae/ltx-2.5-video-vae-conv-bf16.safetensors":"…","audio_vae/ltx-2.5-audio-vae-bf16.safetensors":"…",
+   "upscaler/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors":"…",
+   "tokenizer/tokenizer.json":"…","tokenizer/tokenizer_config.json":"…"}}]}}
+```
+
+The pipeline is two-stage: Gemma 4 -> connectors -> 8 half-resolution steps -> x2 latent upscale -> 3 full-resolution steps (euler-ancestral, no CFG) -> conv video VAE decode in temporal chunks, audio VAE + vocoder.
 
 `convert` fields (on-device conversion; `h3image` and `anima` only, every other family is published ready-made and is refused with `code: "invalid"`):
 
@@ -266,34 +302,49 @@ Every event has `"event"`. Request events also have `"id"`.
 
 | `event` | Fields | When |
 |---|---|---|
-| `ready` | `protocol: 1`, `pid`, `families: [..]` | Once, at start. |
-| `loading` | `id`, `component` (`text_encoder` \| `transformer` \| `vae` \| `rewriter`) | Before loading a component that is not already resident. |
+| `ready` | `protocol: 1`, `pid`, `families: [..]` (the image families and `ltx25`) | Once, at start. |
+| `loading` | `id`, `component` (`text_encoder` \| `transformer` \| `vae` \| `rewriter`; `ltx25` also `audio_vae` \| `upscaler`) | Before loading a component that is not already resident. For `ltx25`, `vae` is the image encoder (only with images) and the video decoder; `text_encoder` covers the encoder and the connectors. |
 | `loaded` | `id`, `component`, `seconds` | After it. |
-| `stage` | `id`, `stage` (`encode` \| `denoise` \| `decode`) | Phase changes. |
-| `step` | `id`, `image` (0-based index in `images`), `step` (1-based), `steps`, `seconds` (this step) | After each denoising step. |
-| `preview` | `id`, `image` (0-based index in `images`), `step` (1-based), `steps`, `path` (absolute `.jpg` path) | After each denoising step when `preview: true` was requested. Files live in a per-request temp dir and are removed before the terminal event. |
+| `stage` | `id`, `stage` (`encode` \| `denoise` \| `decode`; `ltx25`: `encode` \| `denoise` \| `upscale` \| `refine` \| `audio` \| `decode` \| `write`), `ltx25`: `clip` (0-based) | Phase changes. `ltx25`: `encode` once with clip 0; per clip `denoise` (half size, 8 steps), `upscale`, `refine` (full size, 3 steps), `audio` (when `audio`), `decode`, `write`. |
+| `step` | `id`, `image` (0-based index in `images`), `step` (1-based), `steps`, `seconds` (this step); `ltx25`: `clip` and `stage` (`denoise` \| `refine`) instead of `image`, `step` is 1-based within the stage, `steps` is 8 or 3 | After each denoising step. |
+| `preview` | `id`, `image` (0-based index in `images`), `step` (1-based), `steps`, `path` (absolute `.jpg` path); `ltx25`: `clip` instead of `image`, `step` / `steps` are **overall** (1...11: `denoise` then `refine`) | After each denoising step when `preview: true` was requested. Files live in a per-request temp dir (`ltx25`: `$TMPDIR/qis-engine-<pid>/<id>/`) and are removed before the terminal event, so the host reads or copies a preview when it arrives. `ltx25`: the JPEG is the projected x0 of the middle latent frame (latent grid x 8, bilinear) through one fitted 3 x 128 linear map (see "Live preview map of `ltx25`"). |
 | `image` | `id`, `image`, `seed`, `out`, `seconds` (this image: denoise + decode) | One entry of `images` is written. |
-| `done` | `id`, `seconds` (wall, request), `peakMemoryGB`, plus `width`/`height` (for `generate`/`upscale`), or `prompt` (non-Ideogram `rewrite`) / `caption` (Ideogram `rewrite`), `promptTokens`, `generationTokens`, `retried` | Every entry of `generate` was written, `upscale` completed, or `rewrite` succeeded. |
+| `clip` | `id`, `clip` (0-based index in `clips`), `seed`, `out`, `poster` (when requested), `seconds`, `frames`, `hasAudio` | `ltx25`: one entry of `clips` is written (the MP4, and the poster, after the rename). |
+| `done` | `id`, `seconds` (wall, request), `peakMemoryGB`, plus `width`/`height` (for `generate`/`upscale`), `frames`, `fps` and `clips` (`ltx25`: the finished `clip` entries `{clip, seed, out, poster?, frames, hasAudio}`; image families carry their results in the `image` events; for `ltx25` `peakMemoryGB` is the process' peak physical footprint, `ri_lifetime_max_phys_footprint`), or `prompt` (non-Ideogram `rewrite`) / `caption` (Ideogram `rewrite`), `promptTokens`, `generationTokens`, `retried` | Every entry of `generate` was written, `upscale` completed, or `rewrite` succeeded. |
 | `progress` | `id`, `tile` (1-based), `tiles` | After each tile during `upscale`. |
 | `convert_progress` | `id`, `component`, `tensor`, `tensors`, `bytesWritten` | After each tensor/file during `convert`. |
 | `converted` | `id`, `out`, `bytes`, `seconds`, `peakMemoryGB` | `convert` completed and `<out>.partial/` was renamed to `<out>`. |
 | `cancelled` | `id`, `completed` (present for `generate`: indices already written) | After a `cancel` (or `quit`) was honoured. For `generate`, completed files stay; for `convert`, `<out>.partial/` is removed; for `upscale`, `<out>.part` is removed. |
 | `error` | `id` (absent for unparseable lines), `code` (`busy` \| `invalid` \| `weights` \| `internal`), `message`, `completed` (indices already written, when any) | Failure. Same file cleanup rule as `cancelled`. |
-| `unloaded` | — | Answer to `unload`. |
+| `resident` | `model` (`"<family>-q<bits>"`, e.g. `"ltx25-q8"`, `"krea2-q8"`; `"<family>-original"` for the parity form; or `null`), `activeGB` (MLX active memory, decimal GB), `reason` (`load` \| `unload` \| `model_change` \| `memory_pressure`) | The resident generation family changed (see Residency). No `id`. |
+| `unloaded` | — | Answer to `unload` (after its `resident`, if any). |
 
 Exactly one terminal event (`done` | `cancelled` | `error`) per accepted `generate` or `upscale`, and one
 terminal event (`converted` | `cancelled` | `error`) per accepted `convert`.
+
+The engine is free again BEFORE a `generate`'s terminal event is written, so a host that sends its next request on seeing `done` is accepted, not `busy`. `.part` files and the preview directory are removed before it.
 
 Why batches: H3-Image cannot keep its conditioner and its DiT resident together on 96 GB, so every
 request pays ~14 s of encoding and ~20 s of DiT loading; one request for n seeds pays it once.
 
 ## Residency
 
-Only the last family's models stay resident between requests; a request for another family releases
-the previous family (`Memory.clearCache()`) first. `convert` unloads any resident model before
-starting so peak memory stays bounded.
+**One generation family is resident at a time, image or video.** Only the last family's models stay resident
+between requests; a request for another family (or the same family with other weights) releases the
+previous one (`Memory.clearCache()`) first, whatever the two are (an image family unloads `ltx25` and the
+other way round). `convert` unloads any resident model before starting so peak memory stays bounded.
 
-Every pipeline releases its text encoder (`Memory.clearCache()`) immediately after prompt encoding,
+Every change is announced with a `resident` event (`model` = what is resident or `null`, `activeGB`, `reason`):
+`model_change` (null, when a request needs another family or other weights, before it loads), `load` (the new
+model, before the request's terminal event, when a request left something new resident; not repeated for the
+same model), `unload` (null, on `unload` and on `convert`), `memory_pressure` (null, see below). A request that is
+cancelled or fails after loading leaves what it loaded resident (announced as `load`). The host shows "loaded"
+while the last `resident` event carried a model and owns the idle policy (it sends `unload` after its idle delay).
+
+**Memory pressure** (the system's memory-pressure warning / critical) releases the resident generation family of
+ANY kind, the upscaler and the rewriter: idle, at once; busy, when the running request ends, before its terminal event.
+
+Every image pipeline releases its text encoder (`Memory.clearCache()`) immediately after prompt encoding,
 before the denoising loop, so the text encoder never coexists with denoising or stays resident
 between requests (each request reloads `text_encoder` and emits `loading`/`loaded` for it). Transient
 denoise buffers are also cleared (`Memory.clearCache()`) before VAE decode.
@@ -311,6 +362,7 @@ What stays resident between requests of the same family (emits no `loading` on t
 | `fibo2` | `transformer` + `vae` (one model per `dev`/`turbo`; a job for the other model builds a new pipeline) |
 | `moss` | `transformer` + `vae` (small-decoder FLUX.2 VAE) |
 | `h3image` | `vae` only (`transformer` is released after each request so it never coexists with the conditioner on the next request) |
+| `ltx25` | Everything, for a store job at 8 or 6 bits (about 44 GB active for q8, `FOOTPRINTS.md`): Gemma 4 + connectors, DiT, video encoder / decoder, audio VAE + vocoder, latent upsampler. The official bf16 snapshot (`weights.root`) keeps the load-encode-free rule (bf16 Gemma + DiT do not fit together with margin) and is never resident. A second request on the same job loads nothing and prints no `loading` / `loaded`. |
 
 ### Upscaler Second Resident Slot & Memory Budget
 
@@ -326,3 +378,11 @@ The local prompt rewriter LLM (Gemma 4 E4B, ~4.9 GB weights at 4-bit) occupies i
 - **Co-residency**: on Macs with ≥ 48 GB physical RAM, the rewriter stays resident across `rewrite` and `generate` calls for `krea2`, `qwen21`, `flux3`, `anima`, and `ideogram4` so consecutive enhanced generations pay zero LLM load time.
 - **Release under memory demand**: the engine releases `residentRewriter` (`Memory.clearCache()`) before any `h3image` generation (which peaks near 70+ GB), before any diffusion `generate` on Macs with < 48 GB RAM, before `convert`, on `unload`, and when the engine exits on idle.
 - **Measured peaks (M3 Max 96 GB, `gemma-4-e4b-it-4bit`)**: standalone `rewrite` peak 4.93–5.16 GB MLX memory across all 6 targets (`krea2` 5.04 GB, `qwen21` 5.06 GB, `flux3` 5.16 GB, `h3image` 5.16 GB, `anima` 5.05 GB, `ideogram4` 4.93 GB).
+
+## Live preview map of `ltx25`
+
+`preview` = projected x0 of the middle latent frame -> RGB, one pixel per latent position, by one linear map (3 x 128 + bias) fitted by ridge
+regression (lambda 3) on the goldens: the normalised video latents of the official e2e_small run (stage-1 and stage-2 final latents, 600 latent
+positions) against the mean RGB of their 32 x 32 pixel blocks as decoded by the engine's parity-tested decoder (`tools/goldens/fit_preview_map.py`;
+generated `LTX25/Pipeline/PreviewMapData.swift`). Hold-out R2 (random 20 % of positions, same two clips, so optimistic) = 0.987. Colour and layout
+are right, detail is not (the map sees 32-pixel blocks).

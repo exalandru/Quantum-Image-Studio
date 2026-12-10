@@ -1,0 +1,98 @@
+# QISEngine port notes (LTX-2.5 distilled, brief P1a)
+
+Truth: Lightricks/LTX-2 @ c3a7efb. Goldens: $QUANTUM_DEV_DATA/QFM/goldens/ltx25 (producer-marked meta.json), made with
+the official PyTorch code on CPU (fp32 for per-block parity; the official pipeline in bf16 for sampler/e2e),
+MLX core 0.32.4. Tests run with MLX_CONV_WINOGRAD=0, upstream no-fast-math metallib, fp32 compute on bf16 weights.
+
+## Parity (relL2; fp32 compute unless noted)
+| block | relL2 | bound |
+|---|---|---|
+| Gemma 4 12B hidden states [1,24,47,48] | 6.7e-7 / 3.8e-6 / 3.8e-7 / 1.8e-7 | 5e-3 |
+| feature extractor v/a, connector ctx v/a | 6.7e-6, 8.4e-7 / 7.9e-7 | 5e-3 |
+| tokenizer ids+masks (Swift vs Python, 3 prompts) | exact | exact |
+| bf16 Gemma padded-1024 vs unpadded | exact (finite) | 2e-2 |
+| DiT patchify 0; timestep sinusoid 5.5e-8, freq table exact; RoPE tables ~4e-8 | | |
+| DiT blocks 0/47 and head velocity (video/audio) | 3.2e-6 / 1.4e-6 | 1e-5 |
+| sampler: 8 stage-1 + 3 stage-2 steps, fed noise, bf16, video+audio | bit-exact | exact |
+| spatial upsampler x2 | 5.8e-6 | 1e-5 |
+| conv video decoder | 2.0e-6 | 4e-6 |
+| audio VAE decoder mel | 3.8e-7 | 1e-6 |
+| vocoder + BWE waveform | 1.6e-5 | 3e-5 |
+| chunked video decode, ctx covers clip | exact; ctx 4 latent frames: 7.9e-4 (random worst case) | 2e-3 |
+| bf16 DiT blocks 0/47 vs ref bf16 distance (ratio) | 1.09/1.34/1.03/0.96 | 1.5x |
+| bf16 full 48-layer DiT, 11 calls, vs Swift fp32 anchor: ratio to ref-bf16's own distance | max 1.54 | 2.0x (set after observing; see below) |
+
+## Findings worth keeping
+- bf16 GELU must be one rounding (torch evaluates in fp32): composing it in bf16 tripled block-0 video error.
+- Additive mask -Float.greatestFiniteMagnitude rounds to -inf in bf16: padded rows -> NaN. Use -3e38.
+- Torch CPU `exp` is not correctly rounded: the fp32 timestep-sinusoid table is pinned as bit patterns.
+- First latent frame's tokens get keyframes_abs_pos_embedding (official, ported).
+- Reference bf16 vs fp32 is itself noisy (up to 0.2 relL2 on video x0 at sigma~1): bf16 is judged against it.
+
+## Mutation
+DiT theta 10000 -> 10100 (x1.01): DiTParityTests 26 failures (testBlocksWithResidualDelta, testVelocityHead, ...). Reverted by
+anchored exact inverse (build/agents/p1a/mutate.py).
+
+## Open points
+- Video VAE: the CONV decoder is ported (official lighter alternative). The official default diffusion decoder
+  (NADiffusionDecoder) is NOT ported.
+- Image-to-video (first-frame conditioning) not ported. Duration head, temporal upscaler, prompt enhancer not ported.
+- bf16 full-model bound 2.0x was chosen after seeing max 1.54x; remaining gap to the reference's rounding is unexplained.
+- e2e golden capture (official pipeline small shape) was killed after its last stage hung at 100% CPU; all transformer
+  call inputs/outputs, noise and sigma goldens for 8+3 steps had been written and are used; no final-decode golden from it.
+- Audio level follows the prompt: the fox prompt (silent scene) gives mean -54.6 dB / peak -40 dB; a loud prompt
+  (street drummer, crowd cheering, seed 7) gives mean -12.7 dB / peak 0.0 dB (Hermes check 2026-12-02,
+  `build/agents/p1a/check-audio.mp4`). Not a level bug. No listening test yet.
+- The MP4 has not been watched; only 3 frames viewed (coherent fox).
+- Bench is a single run, no repeat variance.
+
+## Bench (M3 Ultra 96 GB, release, 768x512 / 121 frames / 24 fps, bf16 resident DiT, seed 42)
+text encoder 9.9 s (MLX peak 24.5 GB) | DiT load 4.9 s (38.0 GB) | stage 1 8 steps 25.2 s (3.1 s/step, 1536 tok) |
+upscale 0.5 s | stage 2 3 steps 37.0 s (12.3 s/step, 6144 tok, peak 39.9 GB) | audio decode 0.8 s | video decode
+25.3 s (peak 18.2 GB, DiT freed) | total 104.4 s wall; /usr/bin/time: max RSS 40.1 GB, peak footprint 42.3 GB.
+
+# Brief P1b additions (video VAE encoder, image conditioning, `--serve`, conversion)
+
+Docs: `PROTOCOL.md` (final shapes), `MODEL-FORMAT.md`, `QUANT-TABLE.md` (measured per-module decisions), `FOOTPRINTS.md` (measured, single run).
+
+## Parity (relL2; fp32 compute unless noted)
+| block | relL2 | bound |
+|---|---|---|
+| video VAE encoder: random 17 frames -> 3 latent frames; one image frame | 5.3e-6; 2.5e-6 | 1e-5 |
+| image preprocess (resize + centre crop + range) vs official, 2 images x 2 sizes | 7e-8 .. 9e-8 | 1e-6 |
+| encoded PNG -> latent (first / last frame) | 2.5e-6 / 3.4e-6 | 2e-5 |
+| conditioned state, stage 1 (noised latent, clean latent, mask, positions, per-token timesteps) | bit-exact | exact |
+| conditioned state, stage 2 (upsampled latent, noise scale 0.909375) | 3e-8 (mask/clean/positions exact) | 1e-6 |
+| first transformer call with conditioning (blocks 0+47, real weights): patchify_proj + keyframe embedding / K=2 modulation / video velocity / audio velocity / x0 / post-process blend | 5.6e-8 / 7.7e-7 / 8.8e-6 / 1.5e-6 / 4.4e-6 / 4.4e-6 | 1e-6 / 5e-6 / 1.5e-5 / 1e-5 / 1e-5 / 1e-5 |
+| q8-converted blocks 0+47 video / audio velocity vs fp32 reference | 1.49e-2 / 2.55e-3 | 2.3e-2 / 4e-3 (1.5x measured) |
+| q8-converted Gemma hidden[48] / video context / audio context vs fp32 reference | 4.6e-3 / 1.08e-3 / 8.1e-4 | 7e-3 / 1.7e-3 / 1.3e-3 |
+| converted tensors vs at-load `quantized(w, 64, 8)` (DiT x4, Gemma q_proj) | bit-exact | exact |
+
+## Findings
+- Official image conditioning = `ImageConditioningInput.at(path, 0)` (frame 0 replaces latent 0, mask 0) and `.at(path, frames-1)` (keyframe guide: K appended tokens,
+  positions [fi, fi+1)/fps, mask 0, noisy part zero); per-token timesteps are `sigma * mask` over a compact table of the distinct mask values; after every ancestral step the
+  fp32 result is blended with the clean latent by the mask (`post_process_latent`); `clear_conditioning` drops the appended tokens. The first latent frame's tokens get the keyframe
+  embedding in every case (already ported in P1a).
+- Official stills are re-compressed with H.264 at CRF 18 (LTX-2.4+ default) before encoding; libx264 is not available without ffmpeg, so the engine uses CRF 0 (the official API allows it):
+  encoded-latent relL2 0.043 / 0.066 vs CRF 18 on the test stills. Not visually evaluated beyond the two MP4s.
+- `quantize(model:)` on the whole Gemma model crashes (`mismatchedContainers layers`) because layers 40-47 have no `v_proj` (sparse array); quantize per layer instead.
+- At the output of a single Linear, 8-bit affine error is 1.5x-5x the bf16 rounding of that Linear for EVERY block Linear (q6: 3.6x-14x): the "exceeds the bf16 reference distance" rule only
+  has content at model-output level (see `QUANT-TABLE.md`).
+- MLX peak (active buffers) at 1408x768 video decode reads 47.9 GB while the kernel footprint high-water of the whole process is 31.5 GB (q8): large lazily-touched buffers. Use the kernel number.
+
+## Mutation (P1b)
+Conditioning mask dropped (conditioned tokens treated as noisy): `ConditioningParityTests` 15 failures in 3 tests (stage-1 state, stage-2 state, first transformer call), reverted by the exact
+inverse (`build/agents/p1b/mutate.py fwd|rev`).
+
+## Open points
+- Cancel is honoured at step / chunk / load boundaries, not inside one transformer step.
+- The model is loaded per request (nothing stays resident between requests; DiT load 0.6-10 s depending on the page cache).
+- The DiffVAE decoder, duration head, temporal upscaler, IC-LoRAs, A2V, keyframes beyond first/last are not ported.
+- No quality study beyond the single-probe tables; the q6 / q8 videos were not compared visually.
+
+## P4 decode notes
+
+- The video VAE decodes each 3D conv as per-temporal-tap 2D convs (MLX `small_kd_conv_3D`). Those 2D 3x3 convs take MLX's Winograd path (C and O multiples of 32) unless `MLX_CONV_WINOGRAD=0`: Winograd allocates 2-3x the activations in temporaries and rounds differently from the direct conv the goldens use. The engine sets `MLX_CONV_WINOGRAD=0` at start (an explicit value in the environment wins): the production numerics are now the tested ones (the parity tests always ran Winograd off).
+- Decode window = chunk + 2 x 3 context latent frames; chunk 2 decoded ~3.5x the clip. `DistilledPipeline.decodeChunk` budgets the window (whole clip at 768x512, 8 frames at 1344x768). A larger chunk is closer to the whole-clip decode (chunk >= clip is exact).
+- `VAEOps.pixelNormSiluEps8` (compiled) is bit-identical to `silu(pixelNorm(x))` (tests). `QIS_LTX_VAE_NOFUSE=1` selects the old graph.
+- Tried and dropped: compiled elementwise chains (modulate, gated residual, GELU cast) in the DiT block: stage-2 step 13.1 s fused vs 13.5 s unfused, total 39.5 / 41.3 vs 40.4 / 41.7 s: inside the run-to-run drift, reverted.

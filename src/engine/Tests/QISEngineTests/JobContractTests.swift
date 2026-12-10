@@ -155,6 +155,7 @@ final class JobContractTests: XCTestCase {
             ("generate-krea2", .krea2, nil), ("generate-ideogram4", .ideogram4, nil), ("generate-ideogram46", .ideogram46, nil), ("generate-qwen21", .qwen21, nil),
             ("generate-flux3", .flux3, nil), ("generate-fibo2-dev", .fibo2, nil), ("generate-fibo2-edit-turbo", .fibo2, nil),
             ("generate-moss", .moss, nil), ("generate-h3image", .h3image, nil), ("generate-anima-turbo", .anima, .turbo),
+            ("generate-ltx25", .ltx25, nil),
         ]
         var familiesSeen = Set<QISModelFamily>()
         for c in cases {

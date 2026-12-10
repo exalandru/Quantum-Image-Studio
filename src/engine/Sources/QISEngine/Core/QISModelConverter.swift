@@ -944,6 +944,7 @@ public enum QISModelConverter {
         case .anima: return .anima
         case .fibo2: return .fibo2
         case .moss: return .krea2  // unused for .moss (uses Qwen35TextEncoder key filter)
+        case .ltx25: return .krea2  // unused for .ltx25 (own converter, `LTXConverter`)
         }
     }
 
@@ -1223,6 +1224,9 @@ public enum QISModelConverter {
                 t5TokenizerFiles: nil
             )
 
+        case .ltx25:
+            throw QISConvertError.missingSource("ltx25 is converted by LTXConverter (qis-bench convert ltx25), not by the generic converter")
+
         case .moss:
             let paths = MossModelPaths(root: root)
             let trShards = try QuantizedWeightStore.resolveShardURLs(directory: paths.transformerDirectory)
@@ -1272,7 +1276,7 @@ public enum QISModelConverter {
                 ],
                 []
             )
-        case .krea2, .ideogram4, .ideogram46, .qwen21, .flux3, .fibo2, .moss:
+        case .krea2, .ideogram4, .ideogram46, .qwen21, .flux3, .fibo2, .moss, .ltx25:
             return nil
         }
     }
@@ -1334,7 +1338,7 @@ public enum QISModelConverter {
                 tokenizerFiles: try tokenizerFiles("tokenizer/"),
                 t5TokenizerFiles: try tokenizerFiles("t5_tokenizer/")
             )
-        case .krea2, .ideogram4, .ideogram46, .qwen21, .flux3, .fibo2, .moss:
+        case .krea2, .ideogram4, .ideogram46, .qwen21, .flux3, .fibo2, .moss, .ltx25:
             throw QISConvertError.missingSource("family '\(family.rawValue)' is not converted on the device (it is published ready-made)")
         }
     }

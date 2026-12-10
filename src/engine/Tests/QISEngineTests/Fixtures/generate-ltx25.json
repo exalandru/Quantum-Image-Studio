@@ -1,0 +1,46 @@
+{
+  "audio": true,
+  "clips": [
+    {
+      "out": "/tmp/qis-golden-0.mp4",
+      "poster": "/tmp/qis-golden-0.jpg",
+      "seed": 42
+    },
+    {
+      "out": "/tmp/qis-golden-1.mp4",
+      "seed": 43
+    }
+  ],
+  "cmd": "generate",
+  "family": "ltx25",
+  "fps": 24,
+  "frames": 121,
+  "height": 512,
+  "id": "golden-ltx25",
+  "preview": true,
+  "prompt": "A close-up of a red fox walking through fresh snow at dawn, soft golden light.",
+  "weights": {
+    "models": [
+      {
+        "bits": 8,
+        "files": {
+          "audio_vae/ltx-2.5-audio-vae-bf16.safetensors": "$STORE/blobs/a1839e3d01f8c1a602ee3e75f995784999614bece72a648de353cfa2cdb1e6e8",
+          "text_encoder/model-00001.safetensors": "$STORE/blobs/00d5df90ed0ee5fdd4a265bd60adce1e17cec36d3ff9132fa474a20b70b28d21",
+          "text_encoder/model-00002.safetensors": "$STORE/blobs/443625658b868d8cb7fd2dfc54c035befcc1514f09854ddac1f2871cfb8dc2ec",
+          "tokenizer/chat_template.jinja": "$STORE/blobs/4468cf65587980e526b15d0e6a2d7bfc4d65e60ba79b5327f6c8b23155624b52",
+          "tokenizer/tokenizer.json": "$STORE/blobs/704734421f5c6567012052863cca8aa5594d627ab8ce510f6b056e51214dbaeb",
+          "tokenizer/tokenizer_config.json": "$STORE/blobs/f863c4a89762201375d516003949730492c4a7b64adb47870ce4aee9f09133cd",
+          "transformer/model-00001.safetensors": "$STORE/blobs/3b42f8e54d74d82632d11374fd27c177874946fae38e5c308fee1369ab3bdd5c",
+          "transformer/model-00002.safetensors": "$STORE/blobs/2fd7cd8050aabab3680bd762d0ad1f9d54a517c5bfc1653d605dff955f22fe2b",
+          "transformer/model-00003.safetensors": "$STORE/blobs/7b29a8808a12eee74a521597c6949f8150f2c2ec9e3f521c2632e1238929f856",
+          "upscaler/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors": "$STORE/blobs/53fa0351001abef1c1278e22cfdf3651132ccb8175581013e5dee26170d655f3",
+          "video_vae/ltx-2.5-video-vae-conv-bf16.safetensors": "$STORE/blobs/df0dfe27cb05674591c7ec2e83c1054214b994e5d922009b83dacc3c7eb7c2f0"
+        },
+        "groupSize": 64,
+        "modelId": "ltx-2.5-distilled",
+        "variant": "q8"
+      }
+    ]
+  },
+  "width": 768
+}
