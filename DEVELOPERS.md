@@ -47,7 +47,7 @@ Tests that need real weights, goldens or a built release engine **skip with a me
 from environment variables, e.g. `QIS_GOLDENS`, `QIS_KREA2_SNAPSHOT`, `QIS_QWEN21_SNAPSHOT`, `QIS_H3IMAGE_SNAPSHOT`,
 `QIS_H3_TEXT_ENCODER` (optional dev text encoder for H3), `QIS_REPO_ROOT` (qis-verify).
 Some defaults point at the author's machine under `$QUANTUM_DEV_DATA/...`; override them or let the tests skip.
-`QIS_DATA_ROOT` redirects app data; `QP_STORE_ROOT` redirects the model store; `QIS_FAKE_RAM_GB` fakes the Mac's memory for
+`QIS_DATA_ROOT` redirects app data; `QP_STORE_ROOT` redirects the model store (otherwise QuantumKit's `StoreLocation` decides: the per-user Library); `QIS_FAKE_RAM_GB` fakes the Mac's memory for
 the precision recommendation (`Footprints.swift`).
 
 README screenshots (`assets/screenshots/*.png`) are captured from a COPY of a real library, never the live one
@@ -126,9 +126,7 @@ An unknown `promptFormat` is an error. `qis-rewrite --model <folder> --serve` de
    `footprints.json`, `quantum-requirements.json` and `rewrite/` inside the bundle.
 5. The app is ad-hoc signed, not notarized; say so in the release notes.
 
-Known gaps before a public build (code state, not a policy): the store root falls back to the development path
-`$QUANTUM_DEV_DATA/QuantumStore` when `QP_STORE_ROOT` is unset (`ModelSource.swift:243`; the shared resolver
-`StoreLocation.resolve()` in QuantumKit is not used yet), and the local content filter of suite ADR 0008 is not implemented
+Known gaps before a public build (code state, not a policy): the local content filter of suite ADR 0008 is not implemented
 (Krea 2 and its styles, FLUX 3 require it by licence).
 
 `make app-icon` renders the flat SVG tiers in `assets/icons/` (`icon.svg`, `icon-32.svg`, `icon-16.svg`) into

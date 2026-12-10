@@ -238,9 +238,11 @@ public final class ModelSource {
         await resident.release(ifHolding: modelIds)
     }
 
-    /// The development store (plan D5): `QP_STORE_ROOT`, else `$QUANTUM_DEV_DATA/QuantumStore`, the same root the Portal uses.
-    public static func standard(env: [String: String] = ProcessInfo.processInfo.environment) -> ModelSource {
-        let root = URL(fileURLWithPath: env["QP_STORE_ROOT"].flatMap { $0.isEmpty ? nil : $0 } ?? "$QUANTUM_DEV_DATA/QuantumStore", isDirectory: true)
+    /// The shared model store: `QP_STORE_ROOT`, else the per-user location decided by QuantumKit (`StoreLocation`). `home` is
+    /// injectable so tests never read the real Library.
+    public static func standard(env: [String: String] = ProcessInfo.processInfo.environment,
+                                home: URL = FileManager.default.homeDirectoryForCurrentUser) -> ModelSource {
+        let root = StoreLocation.resolve(environment: env, home: home)
         return ModelSource(store: ModelStore(layout: StoreLayout(root: root), bundleId: SuiteApp.qis.bundleId), transport: URLSessionTransport())
     }
 

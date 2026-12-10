@@ -104,7 +104,7 @@ Everything is under `~/Library/Application Support/com.exalandru.qis/`:
 | `settings.json` | preferences |
 | `logs/engine.log` | engine log |
 
-Set `QIS_DATA_ROOT` to use another root. Models live in the shared model store, not in this folder: the root is `QP_STORE_ROOT` when set, otherwise the development path `$QUANTUM_DEV_DATA/QuantumStore` (QIS has no per-user default yet). The only network traffic is model downloads from Hugging Face.
+Set `QIS_DATA_ROOT` to use another root. Models live in the shared model store, not in this folder: the index is at `QP_STORE_ROOT` when set, otherwise in `~/Library/Application Support/com.exalandru.common`, and the model files are wherever the Portal's Move Store put them (one setting for every Quantum app). The only network traffic is model downloads from Hugging Face.
 
 ## Importing a Quantum Diffusion Server library
 

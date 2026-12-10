@@ -637,6 +637,19 @@ final class StoreJobTests: XCTestCase {
             for word in gone { XCTAssertFalse(text.contains(word), "\(url.lastPathComponent) still names \(word)") }
         }
     }
+
+    /// The app's store root is `StoreLocation`'s answer for the same environment and home (variable set, variable absent).
+    func testStoreRootFollowsStoreLocation() {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("qis-home-\(UUID().uuidString)", isDirectory: true)
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("qis-scratch-\(UUID().uuidString)", isDirectory: true).path
+        let set = [StoreLocation.environmentKey: scratch]
+        let withVariable = ModelSource.standard(env: set, home: home).storeRoot
+        let withoutVariable = ModelSource.standard(env: [:], home: home).storeRoot
+        XCTAssertEqual(withVariable, StoreLocation.resolve(environment: set, home: home))
+        XCTAssertEqual(withVariable.path, scratch)
+        XCTAssertEqual(withoutVariable, StoreLocation.resolve(environment: [:], home: home))
+        XCTAssertEqual(withoutVariable.path, home.appendingPathComponent(StoreLocation.defaultRelativePath).path)
+    }
 }
 
 /// A tiny lock-protected value for observers that run on other threads.
