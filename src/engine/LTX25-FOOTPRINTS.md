@@ -72,3 +72,19 @@ Nothing below was run (GPU busy, no conversion of real models). Derived from the
 
 The q4 row is q6 minus 5.6 GB in every size column (the q8 -> q6 step moves all four columns by 5.6 GB, 5.6 GB, 5.6 GB and 4.6 GB: the DiT load by the DiT's 18.55 G parameters only). Per-stage MLX peaks at 768x512 would be about text 13.1 (Gemma's q / gate save 1 GB), DiT load 11.4, stage 1 12.3, stage 2 13.3, video decode 18.2 (unchanged: it does not depend on the weights). Speed: q6 was not faster than q8 (the stage times above), so no speed claim is made for q4. Quality: not measured.
 
+## Real conversions and q4 check (2026-12-10, publication)
+
+`qis-bench convert ltx25` on the official snapshot (pinned revision, sha256 verified), M3 Ultra, `/usr/bin/time -l`:
+
+| Variant | Bytes written | Wall | Peak memory footprint |
+|---|---|---|---|
+| q8 | 44,206,806,922 | 58 s | 72.6 GB |
+| q6 | 38,641,226,602 | 51 s | 72.6 GB |
+| q4 | 33,075,646,482 | 46 s | 71.1 GB |
+
+- The q4 size confirms the estimate above (33.0 GB). The conversion peak is about 72 GB, not the 7-8 GB the publication notes assumed: plan the conversion as a GPU-alone job on a 96 GB Mac.
+- The new q8 is tensor-for-tensor identical (names, dtypes, shapes, data bytes) to the q8 written by QFM's converter; the byte copies are identical.
+- Velocity vs bf16 (same probe as the quality section; video / audio relL2): q6 1.194e-01 / 4.259e-02, **q4 2.847e-01 / 1.789e-01**; peak 65.6 GB.
+- Cold `qis-bench ltx25` clip 768x512x121 with sound, seed 42: peak footprint q8 25.0 GB, q6 20.4 GB, q4 16.2 GB; about 80-86 s each.
+- Rendering is deterministic: the same q4 clip rendered twice has identical video and audio frames (framemd5).
+- Same-seed clips of q8, q6 and q4 (fox seed 42, street musician seed 7): the user judged q4 usable and q8 barely better; the music drifts between variants (quantization changes the trajectory). q4 published on that basis.

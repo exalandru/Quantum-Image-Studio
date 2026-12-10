@@ -140,7 +140,7 @@
       "family": "ltx25",
       "precisions": {
         "4": {
-          "convertedBytes": 33000000000,
+          "convertedBytes": 33100000000,
           "measured": false,
           "peakMemoryGB": 47.9
         },
