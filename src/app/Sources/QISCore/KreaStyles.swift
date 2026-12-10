@@ -94,8 +94,11 @@ public struct KreaStyleCatalogue: Codable, Equatable, Sendable {
     }
 
     /// The job's prompt: the user's text, then \", \" and each effective style's trigger in order. The stored prompt stays the user's text.
+    /// It is also the idea Enhance rewrites, so the rewriter writes for the style; a trigger the text already holds (an enhanced
+    /// prompt keeps it) is not appended twice.
     public func jobPrompt(_ userPrompt: String, applied: [AppliedStyle]) -> String {
         let triggers = effective(applied).compactMap { style($0.modelId)?.trigger }
+            .filter { userPrompt.range(of: $0, options: .caseInsensitive) == nil }
         guard !triggers.isEmpty else { return userPrompt }
         return userPrompt + ", " + triggers.joined(separator: ", ")
     }

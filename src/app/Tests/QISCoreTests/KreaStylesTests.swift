@@ -108,6 +108,8 @@ final class KreaStylesTests: XCTestCase {
         let applied = [AppliedStyle(modelId: retro, weight: 1.0), AppliedStyle(modelId: neon, weight: 0), AppliedStyle(modelId: sunset, weight: 0.6)]
         XCTAssertEqual(c.jobPrompt("a red mug", applied: applied), "a red mug, Purple retro anime style, ethereal motion blur style")
         XCTAssertEqual(c.jobPrompt("a red mug", applied: []), "a red mug")
+        // an enhanced prompt that already carries a trigger (the rewriter saw it) does not get it twice
+        XCTAssertEqual(c.jobPrompt("purple retro anime style, a red mug", applied: applied), "purple retro anime style, a red mug, ethereal motion blur style")
         XCTAssertEqual(c.jobPrompt("a red mug", applied: [AppliedStyle(modelId: neon, weight: 0)]), "a red mug")
         XCTAssertEqual(c.effective(applied).map(\.modelId), [retro, sunset])
         XCTAssertEqual(c.tagLabel(AppliedStyle(modelId: retro, weight: 1)), "Retro anime · 1.0")

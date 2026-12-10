@@ -633,6 +633,8 @@ public final class GenerationQueue: @unchecked Sendable {
 
                 let rewriteOutcome: EngineRewriteOutcome
                 var rewriterLease: JobLease?
+                // The rewriter sees the applied styles' triggers, so it writes for the style instead of against it.
+                let rewriteIdea = KreaStyleCatalogue.bundled.jobPrompt(runningJob.prompt, applied: effectiveStyles)
                 do {
                     let rewriteReq: EngineRewriteRequest
                     if case .some(.success(let weights)) = custom {
@@ -641,7 +643,7 @@ public final class GenerationQueue: @unchecked Sendable {
                             id: runningJob.id,
                             weights: weights,
                             target: model.family.rawValue,
-                            prompt: runningJob.prompt
+                            prompt: rewriteIdea
                         )
                     } else {
                         let lease = try await models.acquire(.rewriter)
@@ -650,7 +652,7 @@ public final class GenerationQueue: @unchecked Sendable {
                             id: runningJob.id,
                             weights: try lease.engineWeights(),
                             target: model.family.rawValue,
-                            prompt: runningJob.prompt
+                            prompt: rewriteIdea
                         )
                     }
                     rewriteOutcome = try await engine.rewrite(rewriteReq) { [weak self] event in
