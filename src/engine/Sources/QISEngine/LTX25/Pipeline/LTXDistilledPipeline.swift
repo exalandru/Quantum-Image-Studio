@@ -81,6 +81,18 @@ public final class LTXDistilledPipeline {
     /// (1008 latent positions per frame), the whole clip at 768x512 (measured, `build/agents/p4`: 25 GB MLX peak at 1344x768).
     /// Added to the clip seed (x 1_000_003) for the DiffVAE decode noise; the DiT noise tags are small ints.
     static let decoderNoiseTag: UInt64 = 0xD1FF
+
+    /// MLX memory the DiffVAE decode may use (`DiffusionVideoDecoder.decodeTiled`, weights excluded). The conv path sizes its
+    /// temporal window from a constant (`decodeChunk`); the DiffVAE cannot, because its cost is dominated by what else is resident.
+    /// Rule: 80 % of the machine's RAM, minus the MLX memory already live (the resident DiT / text encoder / VAEs of a q8 model; the
+    /// bf16 official snapshot has released the DiT by now, so only the decoder weights count), minus 10 GB for the OS, the app, the
+    /// 2 GB MLX cache and the uint8 clip; at least 6 GB (below that the smallest tile still decodes, slowly) and at most 36 GB (more
+    /// only lowers the overlap waste of a clip that already fits in two or three tiles).
+    static func diffusionDecodeBudget(physicalMemory: UInt64, activeBytes: Int) -> Int {
+        let gib = 1 << 30
+        let usable = Int(Double(physicalMemory) * 0.8) - activeBytes - 10 * gib
+        return max(6 * gib, min(36 * gib, usable))
+    }
     static func decodeChunk(latentFrames: Int, tokensPerFrame: Int) -> Int {
         max(2, min(latentFrames, 8100 / max(1, tokensPerFrame)))
     }
@@ -325,7 +337,7 @@ public final class LTXDistilledPipeline {
             var count = 0
             var decodePeak = 0
             let decodeT0 = Date()
-            try stage("video decode (\(decoderKind.rawValue) VAE, bf16\(decoderKind == .conv ? ", temporal chunks" : ", untiled"))", log) {
+            try stage("video decode (\(decoderKind.rawValue) VAE, bf16\(decoderKind == .conv ? ", temporal chunks" : ", tiled under a memory budget"))", log) {
                 var cancelled = false
                 func append(_ part: MLXArray) {
                     let u8 = round(part * 255).asType(.uint8)
@@ -344,11 +356,16 @@ public final class LTXDistilledPipeline {
                 case .diffusion:
                     let dec = try resident("vae", \.diffusionDecoder) { try DiffusionVideoDecoder(url: decoderFile, computeDtype: .bfloat16) }
                     let latent = finalVideo.asType(.bfloat16)
-                    // Stage-5 noise from the job seed through the engine RNG; NOT torch-identical (a different generator).
-                    let noise = MLXRandom.normal(dec.noiseShape(forLatentShape: latent.shape), key: MLXRandom.key(seed &* 1_000_003 &+ Self.decoderNoiseTag))
-                    let frames = dec.decode(latent, noise: noise)
-                    eval(frames)
-                    if hooks.isCancelled() { cancelled = true } else { append(frames) }
+                    let budget = Self.diffusionDecodeBudget(physicalMemory: ProcessInfo.processInfo.physicalMemory, activeBytes: Memory.activeMemory)
+                    log("[decode] DiffVAE budget \(Self.gb(budget)) (machine \(Self.gb(Int(ProcessInfo.processInfo.physicalMemory))), MLX resident \(Self.gb(Memory.activeMemory))): \(dec.planTiling(latentShape: latent.shape, budgetBytes: budget))")
+                    // One whole-clip pixel noise volume (bf16) from the job seed through the engine RNG, NOT torch-identical (a different
+                    // generator); each tile takes its slice, so the seed gives the same noise whatever the tiling.
+                    let noise = MLXRandom.normal(dec.noiseShape(forLatentShape: latent.shape), dtype: .bfloat16, key: MLXRandom.key(seed &* 1_000_003 &+ Self.decoderNoiseTag))
+                    let finished = dec.decodeTiled(latent, noise: noise, budgetBytes: budget, isCancelled: { cancelled || hooks.isCancelled() }) { part in
+                        if cancelled { return }
+                        append(part)
+                    }
+                    if !finished || hooks.isCancelled() { cancelled = true }
                 }
                 if cancelled { throw QISCancelled() }
                 decodePeak = Memory.peakMemory

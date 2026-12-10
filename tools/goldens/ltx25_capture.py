@@ -15,6 +15,8 @@ Output: plain `.npy` (float32 / int32) under $QUANTUM_DEV_DATA/QFM/goldens/ltx25
   e2e      the full official DistilledPipeline on CPU bf16 with hooks (small | real shape), noise dumped and fed in
   diffvae  fp32 CPU diffusion video decoder (DiffVAE file): COMBINED/EAGER_SDPA per-block dumps, realised decode noise,
            NA/RoPE unit goldens, CHUNKED_EAGER witness; run twice, byte-compared (group `diffvae/`)
+  diffvae_tiled  official TILED DiffVAE decode (fed whole-clip noise, official 40 f / 160 px overlaps) + untiled at the same shape
+           + tile schedules (`prepare_tile_schedule`) of four shapes (group `diffvae_tiled/`)
 
 Inputs that are random (latents for the block/VAE goldens) come from a fixed numpy seed and are dumped too.
 """
@@ -1216,11 +1218,176 @@ def stage_diffvae(args) -> None:
     mark_done("diffvae")
 
 
+
+# ----------------------------------------------------------------------------------------------------------------
+# stage: diffvae_tiled (official TILED DiffVAE decode, fp32 CPU, fed whole-clip pixel noise; group `diffvae_tiled/`)
+# ----------------------------------------------------------------------------------------------------------------
+DIFFVAE_TILED_LATENT = (1, 128, 9, 12, 12)
+DIFFVAE_TILED_SEED = 2026
+DIFFVAE_TILED_NOISE_SEED = 11
+# pixel units, the official TileSizeConfig API: overlaps are the official recommended 40 frames / 160 px (validated by the
+# official `_validate_overlap`, not bypassed); tile sizes are the smallest that split this latent into 2 x 2 x 2 tiles.
+DIFFVAE_TILED_FRAMES = (56, 40)
+DIFFVAE_TILED_HW = (272, 160)
+
+
+def _tile_schedule_arrays(sched) -> dict:
+    """Tile schedule -> int32 (n, 12) [in t0,t1,h0,h1,w0,w1, out t0,t1,h0,h1,w0,w1] + the 1-D pixel blend masks per tile."""
+    import torch
+
+    rows, masks = [], {}
+    for k, tile in enumerate(sched):
+        row = []
+        for coords, ax, size in ((tile.in_coords, 1, None), (tile.out_coords, 2, None)):
+            for a in (ax, ax + 1, ax + 2):
+                sl = coords[a]
+                row += [-1 if sl.start is None else sl.start, -1 if sl.stop is None else sl.stop]
+        rows.append(row)
+        for name, m in zip(("t", "h", "w"), tile.masks_1d[2:]):
+            masks[f"sched_mask_{name}_{k}"] = m.detach().to(torch.float32).numpy().copy()
+    return {"sched_tiles": np.array(rows, dtype=np.int32), **masks}
+
+
+def diffvae_schedule_cases(torch, dcfg: dict) -> dict:
+    """`prepare_tile_schedule` of the official code on shapes the Swift planner must reproduce exactly (no weights needed)."""
+    from ltx_core.model.video_vae import diffusion_tiling as dt
+    from ltx_core.tiling import DimensionSizeConfig, TileSizeConfig
+
+    k = [tuple(x) for x in dcfg["stage_kernels"]]
+    depths = dcfg["stage_depths"]
+    ups = [tuple(u[0]) for u in dcfg["upsamples"]]
+    k5 = tuple(dcfg["stage5_kernel"])
+    patch = dcfg["patch_size"]
+    halos = dt.compute_tile_halos(k[3], depths[3], k5, depths[-1], ups[3])
+    mins = dt.compute_tile_min_size(k[3], k5, ups[3])
+    scale = dt.stage4_to_pixel_scale_factors(ups[3], patch)
+    ov = dt.recommended_pixel_overlaps(halos, scale)
+    out = {"_halos": halos, "_min": mins, "_pixel_scale": tuple(scale), "_overlaps": ov}
+    cases = {  # name -> (latent T,H,W, frames (size, overlap), hw (size, overlap) , hw2)
+        "a": ((9, 12, 12), (56, 40), (272, 160)),  # the decode golden
+        "real1344": ((31, 24, 42), (160, 40), (352, 160)),  # 1344x768x241, real overlaps
+        "growlast": ((13, 21, 17), (48, 40), (224, 160)),  # short last tile grown to the min size
+        "single": ((9, 12, 12), (400, 40), (1000, 160)),  # tile larger than the clip: one tile
+    }
+    for name, ((T, H, W), fr, hw) in cases.items():
+        s4 = dt.stage4_thw_from_latent(ups, T, H, W, drop_leading_frame=True)
+        cfg = TileSizeConfig(frames=DimensionSizeConfig(*fr), height=DimensionSizeConfig(*hw), width=DimensionSizeConfig(*hw))
+        sched = dt.prepare_tile_schedule(
+            torch.Size([1, 128, *s4]), cfg, upsample3_stride=ups[3], patch_size=patch, min_tile_size=mins, tile_halos=halos
+        )
+        arrs = _tile_schedule_arrays(sched)
+        out[name] = {"latent": (T, H, W), "s4": s4, "frames": fr, "hw": hw, "n": len(sched), "arrays": arrs}
+    return out
+
+
+def stage_diffvae_tiled(args) -> None:
+    import inspect
+    import textwrap
+    import types
+
+    import torch
+
+    if should_skip("diffvae_tiled", args.force):
+        return
+    torch.set_num_threads(int(os.environ.get("QIS_TORCH_THREADS", "8")))
+    wd = start_rss_watchdog()
+    t_start = time.time()
+    import ltx_core.model.video_vae.diffusion_video_decoder as dvd_mod
+    from ltx_core.tiling import DimensionSizeConfig, TileSizeConfig
+
+    hdr = read_header(VIDEO_VAE_DIFF)
+    cfg = json.loads(hdr["__metadata__"]["config"])
+    dcfg = cfg["vae"]["decoder"]
+    cases = diffvae_schedule_cases(torch, dcfg)
+    print(f"[diffvae_tiled] halos {cases['_halos']} min {cases['_min']} pixel scale {cases['_pixel_scale']} overlaps {cases['_overlaps']} (frames, px)", flush=True)
+    assert tuple(cases["_overlaps"]) == (40, 160), "official overlaps changed"
+    for n, c in cases.items():
+        if not n.startswith("_"):
+            print(f"[diffvae_tiled] schedule {n}: latent {c['latent']} s4 {c['s4']} -> {c['n']} tiles", flush=True)
+
+    rng = np.random.default_rng(DIFFVAE_TILED_SEED)
+    z = torch.from_numpy(rng.standard_normal(DIFFVAE_TILED_LATENT).astype(np.float32))
+    dec = build_diffvae_decoder(torch)
+    # The shipped decoder is 1-step x0: `_decode_pixels` then draws FRESH noise per tile (torch RNG, not feedable). The official
+    # code has a whole-clip noise path (`x_t_init`, sliced per tile) for the other step counts; run the very same function with
+    # only the `single_step_x0` switch forced off so that path is used with our fed noise. Nothing else is changed.
+    src = textwrap.dedent(inspect.getsource(dvd_mod.DiffusionVideoDecoder._decode_pixels))
+    old = 'single_step_x0 = timestep.shape[1] == 1 and self.model_output_type == "x0"'
+    assert old in src, "official _decode_pixels changed"
+    ns = dict(dvd_mod.__dict__)
+    exec(src.replace(old, "single_step_x0 = False"), ns)
+    dec._decode_pixels = types.MethodType(ns["_decode_pixels"], dec)
+
+    ref = dec.decode_video  # goes through dec._decode_pixels
+    noise = None
+
+    def run(tiling):
+        o_randn = torch.randn
+        calls = []
+
+        def feed(*aa, **kw):
+            shape = tuple(aa[0]) if aa and not isinstance(aa[0], int) else tuple(aa)
+            calls.append(shape)
+            assert noise is not None and shape == tuple(noise.shape), f"unexpected randn {shape}"
+            return noise.clone()
+
+        torch.randn = feed
+        try:
+            with torch.inference_mode():
+                chunks = [c.clone() for c in ref(z, tiling_config=tiling, generator=None)]
+        finally:
+            torch.randn = o_randn
+        assert len(calls) == 1, calls
+        return _np32(torch.cat(chunks, dim=0)), len(chunks)
+
+    # realised whole-clip noise: the official draw `torch.randn(target_shape, generator=...)` of the first call
+    t_lat, h_lat, w_lat = DIFFVAE_TILED_LATENT[2:]
+    shape = (1, 3, 1 + 8 * (t_lat - 1), h_lat * 32, w_lat * 32)
+    noise = torch.randn(shape, generator=torch.Generator().manual_seed(DIFFVAE_TILED_NOISE_SEED))
+    cfg_t = TileSizeConfig(
+        frames=DimensionSizeConfig(*DIFFVAE_TILED_FRAMES), height=DimensionSizeConfig(*DIFFVAE_TILED_HW), width=DimensionSizeConfig(*DIFFVAE_TILED_HW)
+    )
+    t0 = time.time()
+    tiled, n_chunks = run(cfg_t)
+    print(f"[diffvae_tiled] tiled {tiled.shape} in {time.time()-t0:.0f}s, {n_chunks} emitted chunks, peak RSS {wd['peak']/2**30:.2f} GiB", flush=True)
+    t0 = time.time()
+    untiled, _ = run(None)
+    d = np.abs(tiled - untiled)
+    rel = float(np.linalg.norm(tiled - untiled) / np.linalg.norm(untiled))
+    print(f"[diffvae_tiled] untiled (official, same noise) {untiled.shape} in {time.time()-t0:.0f}s; |tiled-untiled| max {d.max():.3e} relL2 {rel:.3e}; peak RSS {wd['peak']/2**30:.2f} GiB", flush=True)
+
+    w = Writer("diffvae_tiled")
+    w.save("in_latent", z)
+    w.save("decode_noise", noise)
+    w.save("out_tiled", tiled)
+    w.save("out_untiled", untiled)
+    notes = {"halos_stage4_stage5": cases["_halos"], "tile_min": cases["_min"], "pixel_scale": cases["_pixel_scale"], "overlaps_frames_px": cases["_overlaps"]}
+    for n, c in cases.items():
+        if n.startswith("_"):
+            continue
+        for k, a in c["arrays"].items():
+            w.save(f"{n}_{k}", a, dtype=a.dtype if a.dtype == np.int32 else np.float32)
+        notes[f"schedule_{n}"] = {kk: c[kk] for kk in ("latent", "s4", "frames", "hw", "n")}
+    w.note(
+        stage="diffvae_tiled", dtype="float32", device="cpu", torch=torch.__version__, weights=str(VIDEO_VAE_DIFF),
+        install="as stage diffvae + _decode_pixels run with `single_step_x0 = False` (official whole-clip x_t_init path, per-tile slice) so the noise can be fed",
+        inputs={"latent_shape": list(DIFFVAE_TILED_LATENT), "latent_seed": DIFFVAE_TILED_SEED, "noise_seed": DIFFVAE_TILED_NOISE_SEED,
+                "tile_size_config_frames(size,overlap)": DIFFVAE_TILED_FRAMES, "tile_size_config_hw(size,overlap)": DIFFVAE_TILED_HW},
+        layouts="decode_noise (1,3,F,H,W) is the whole-clip pixel noise; out_* are [F,H,W,3] in [0,1]; sched_tiles int32 (n,12) = [in t0,t1,h0,h1,w0,w1 (stage-4 cells; -1 = None), out t0,t1,h0,h1,w0,w1 (pixels)]; sched_mask_{t,h,w}_k are the 1-D blend masks",
+        schedule=notes, tiled_vs_untiled_max_abs=float(d.max()), tiled_vs_untiled_relL2=rel, emitted_chunks=n_chunks,
+        peak_rss_bytes=wd["peak"], wall_seconds=round(time.time() - t_start, 1),
+    )
+    w.close()
+    wd["stop"] = True
+    mark_done("diffvae_tiled")
+    print(f"[diffvae_tiled] wrote {len(w.meta['files'])} tensors to {w.dir}; peak RSS {wd['peak']/2**30:.2f} GiB; wall {time.time()-t_start:.0f}s", flush=True)
+
+
 # ----------------------------------------------------------------------------------------------------------------
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for n in ("tokens", "text", "dit", "ditbf16", "vae", "e2e", "venc", "cond", "diffvae"):
+    for n in ("tokens", "text", "dit", "ditbf16", "vae", "e2e", "venc", "cond", "diffvae", "diffvae_tiled"):
         p = sub.add_parser(n)
         p.add_argument("--force", action="store_true")
         if n == "text":

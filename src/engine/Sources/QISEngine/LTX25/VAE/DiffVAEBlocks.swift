@@ -208,14 +208,16 @@ struct DiffVAEUpsample {
         self.stride = stride
     }
 
-    func callAsFunction(_ x: MLXArray) -> MLXArray {
+    /// `dropLeading`: official `drop_leading_frame`; false only on a non-origin stage-4 tile (tiled decode), whose first frame
+    /// is a real frame, not the causal duplicate.
+    func callAsFunction(_ x: MLXArray, dropLeading: Bool = true) -> MLXArray {
         let y = proj(x)
         let (b, t, h, w) = (y.dim(0), y.dim(1), y.dim(2), y.dim(3))
         let (p1, p2, p3) = (stride[0], stride[1], stride[2])
         let c = y.dim(4) / (p1 * p2 * p3)
         var z = y.reshaped(b, t, h, w, c, p1, p2, p3).transposed(0, 1, 5, 2, 6, 3, 7, 4)
         z = z.reshaped(b, t * p1, h * p2, w * p3, c)
-        if p1 == 2 { z = z[0..., 1...] }
+        if p1 == 2 && dropLeading { z = z[0..., 1...] }
         return z
     }
 }

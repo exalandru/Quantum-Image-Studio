@@ -20,6 +20,8 @@ final class LTXDiffVAEParityTests: XCTestCase {
 
     static var weightsURL: URL { LTXTestPaths.ref.appendingPathComponent("vae/ltx-2.5-video-vae-bf16.safetensors") }
     func g(_ k: String) throws -> MLXArray { try LTXTestSupport.golden("diffvae/\(k)") }
+    /// Goldens of the tiled decode (`diffvae_tiled/`, capture stage `diffvae_tiled`).
+    func gt(_ k: String) throws -> MLXArray { try LTXTestSupport.golden("diffvae_tiled/\(k)") }
     func decoder(_ dtype: DType) throws -> DiffusionVideoDecoder {
         try DiffusionVideoDecoder(url: LTXTestPaths.require(Self.weightsURL), computeDtype: dtype)
     }
@@ -329,5 +331,191 @@ final class LTXDiffVAEParityTests: XCTestCase {
             print("[parity] no torch bf16 witness (diffvae_bf16/out_fhwc_bf16): judged against the rounding ceiling only")
             XCTAssertLessThanOrEqual(swDist, roundDist * 4)
         }
+    }
+
+    // MARK: tiled decode (D7)
+    //
+    // Thresholds fixed before the first run, never relaxed: the tiled fp32 decode against the official TILED fp32 CPU decode
+    // (`diffvae_tiled/out_tiled`, same fed whole-clip noise, official 40 frame / 160 px overlaps): relL2 1e-5, maxAbs 5e-4 (the
+    // bounds of the untiled final frames). The schedule (tile coordinates) is compared EXACTLY, the blend masks to 1e-7.
+    // Tiled vs untiled at the same shape is reported only.
+
+    static let tiledLatent = [1, 128, 9, 12, 12]
+    /// (name, latent T/H/W, frames (size, overlap) px, hw (size, overlap) px): the cases of `diffvae_schedule_cases` in the capture script.
+    static let scheduleCases: [(String, [Int], [Int], [Int])] = [
+        ("a", [9, 12, 12], [56, 40], [272, 160]), ("real1344", [31, 24, 42], [160, 40], [352, 160]),
+        ("growlast", [13, 21, 17], [48, 40], [224, 160]), ("single", [9, 12, 12], [400, 40], [1000, 160]),
+    ]
+
+    func headerConfig() throws -> DiffVAEConfig {
+        try DiffVAEConfig(metadata: try SafetensorsReader(url: LTXTestPaths.require(Self.weightsURL)).metadata)
+    }
+
+    /// Tile schedule and blend masks vs the official `prepare_tile_schedule` on four shapes (incl. the real 1344x768x241 and a
+    /// short last tile grown to the minimum size); halos / minimum / overlaps vs the values read from the official code.
+    func testTileScheduleMatchesOfficial() throws {
+        let cfg = try headerConfig()
+        let geom = DiffVAETileGeometry(cfg)
+        XCTAssertEqual(geom.halos, [[2, 4, 4], [20, 20, 20]])
+        XCTAssertEqual(geom.minTile, [6, 6, 6])
+        XCTAssertEqual(geom.pixelScale, [2, 8, 8])
+        XCTAssertEqual(geom.overlapPixels.frames, 40)
+        XCTAssertEqual(geom.overlapPixels.hw, 160)
+        for (name, lat, fr, hw) in Self.scheduleCases {
+            let work = lat
+            let s4 = cfg.stage4Cells(latentWork: work)
+            let layout = DiffVAETileLayout(tileCells: [fr[0] / geom.pixelScale[0], hw[0] / geom.pixelScale[1], hw[0] / geom.pixelScale[2]],
+                                           overlapCells: [fr[1] / geom.pixelScale[0], hw[1] / geom.pixelScale[1], hw[1] / geom.pixelScale[2]])
+            let tiles = try XCTUnwrap(geom.schedule(s4: s4, layout: layout), name)
+            let want = try gt("\(name)_sched_tiles").asType(.int32).asArray(Int32.self).map(Int.init)
+            XCTAssertEqual(want.count, tiles.count * 12, "\(name): tile count")
+            guard want.count == tiles.count * 12 else { continue }
+            var bad = 0, maskMax: Float = 0
+            for (k, t) in tiles.enumerated() {
+                let w = Array(want[(12 * k) ..< (12 * k + 12)])
+                // official -1 = a `None` bound: the untiled axis (full extent)
+                func fix(_ lo: Int, _ hi: Int, _ full: Int) -> (Int, Int) { (lo == -1 ? 0 : lo, hi == -1 ? full : hi) }
+                let ins = [fix(w[0], w[1], s4[0]), fix(w[2], w[3], s4[1]), fix(w[4], w[5], s4[2])]
+                let full = [(s4[0] * 2 - 1), s4[1] * 8, s4[2] * 8]
+                let outs = [fix(w[6], w[7], full[0]), fix(w[8], w[9], full[1]), fix(w[10], w[11], full[2])]
+                let got = [t.inT, t.inH, t.inW, t.outT, t.outH, t.outW].map { ($0.lowerBound, $0.upperBound) }
+                if zip(got, ins + outs).contains(where: { $0 != $1 }) { bad += 1 }
+                for (ax, m) in [("t", t.maskT), ("h", t.maskH), ("w", t.maskW)] {
+                    let ref = try self.gt("\(name)_sched_mask_\(ax)_\(k)").asArray(Float.self)
+                    XCTAssertEqual(ref.count, m.count, "\(name) tile \(k) mask \(ax) length")
+                    if ref.count == m.count { maskMax = max(maskMax, zip(ref, m).map { abs($0 - $1) }.max() ?? 0) }
+                }
+            }
+            print("[parity] tile schedule \(name): \(tiles.count) tiles, coordinate mismatches \(bad), mask maxAbs \(maskMax)")
+            XCTAssertEqual(bad, 0, "\(name): tile coordinates")
+            XCTAssertLessThanOrEqual(maskMax, 1e-7, "\(name): masks")
+        }
+    }
+
+    /// `masksComplementary` agrees with the official `masks_are_complementary` on the four schedules (measured with the official code:
+    /// True, True, False, True; the short grown last tile of `growlast` makes ramps overlap inside one tile).
+    func testMasksComplementaryMatchesOfficial() throws {
+        let cfg = try headerConfig()
+        let geom = DiffVAETileGeometry(cfg)
+        let official = ["a": true, "real1344": true, "growlast": false, "single": true]
+        for (name, lat, fr, hw) in Self.scheduleCases {
+            let s4 = cfg.stage4Cells(latentWork: lat)
+            let layout = DiffVAETileLayout(tileCells: [fr[0] / 2, hw[0] / 8, hw[0] / 8], overlapCells: [fr[1] / 2, hw[1] / 8, hw[1] / 8])
+            let tiles = try XCTUnwrap(geom.schedule(s4: s4, layout: layout))
+            XCTAssertEqual(DiffVAETiling.masksComplementary(tiles, full: [s4[0] * 2 - 1, s4[1] * 8, s4[2] * 8]), official[name], name)
+        }
+    }
+
+    func tiledLayoutA(_ cfg: DiffVAEConfig) -> DiffVAETileLayout {
+        let geom = DiffVAETileGeometry(cfg)
+        return DiffVAETileLayout(tileCells: [28, 34, 34], overlapCells: geom.overlapCells)
+    }
+
+    func collect(_ run: ((MLXArray) -> Void) -> Bool) -> (MLXArray, Bool) {
+        var parts: [MLXArray] = []
+        let ok = run { parts.append($0) }
+        return (concatenated(parts, axis: 0), ok)
+    }
+
+    /// The tiled decode (2 x 2 x 2 tiles, official overlaps) vs the official tiled decode, fp32, same fed noise. Also reported (no
+    /// bound): Swift tiled vs Swift untiled, official tiled vs official untiled.
+    func testTiledDecodeMatchesOfficialTiled() throws {
+        let dec = try decoder(.float32)
+        let lat = try gt("in_latent"), noise = try gt("decode_noise")
+        XCTAssertEqual(lat.shape, Self.tiledLatent)
+        let layout = tiledLayoutA(dec.config)
+        var groups = 0
+        let (out, ok) = collect { sink in dec.decodeTiled(lat, noise: noise, layout: layout, isCancelled: { false }, onFrames: { groups += 1; sink($0) }) }
+        eval(out)
+        XCTAssertTrue(ok)
+        let want = try gt("out_tiled")
+        XCTAssertEqual(out.shape, [65, 384, 384, 3])
+        let (m, r) = check("tiled frames [0,1] vs official tiled (fp32)", out, want, rel: 1e-5, absFrac: 5e-4)
+        XCTAssertLessThanOrEqual(m, 5e-4)
+        _ = r
+        let untiledSwift = dec.decode(lat, noise: noise)
+        eval(untiledSwift)
+        print(String(format: "[parity] (info) Swift tiled vs Swift untiled: maxAbs %.3e relL2 %.3e", maxAbs(out, untiledSwift), relL2(out, untiledSwift)))
+        print(String(format: "[parity] (info) Swift untiled vs official untiled: maxAbs %.3e relL2 %.3e", maxAbs(untiledSwift, try gt("out_untiled")), relL2(untiledSwift, try gt("out_untiled"))))
+        print(String(format: "[parity] (info) official tiled vs official untiled: maxAbs %.3e relL2 %.3e", maxAbs(want, try gt("out_untiled")), relL2(want, try gt("out_untiled"))))
+    }
+
+    /// A layout with one tile (tile >= the clip) is the same computation as the untiled decode: the tiled code path itself (feature
+    /// slice, ghost crop, noise slice, accumulator, emit crop) must reproduce it.
+    func testSingleTileEqualsUntiled() throws {
+        let dec = try decoder(.float32)
+        let lat = try gt("in_latent"), noise = try gt("decode_noise")
+        let layout = DiffVAETileLayout(tileCells: [1000, 1000, 1000], overlapCells: DiffVAETileGeometry(dec.config).overlapCells)
+        let (out, ok) = collect { sink in dec.decodeTiled(lat, noise: noise, layout: layout, isCancelled: { false }, onFrames: sink) }
+        XCTAssertTrue(ok)
+        let ref = dec.decode(lat, noise: noise)
+        eval(out, ref)
+        check("single-tile decode vs untiled decode", out, ref, rel: 1e-5, absFrac: 1e-4)
+    }
+
+    /// The weight-buffer blend (used when the masks are not complementary) gives the complementary result when forced on a
+    /// complementary layout (weights sum to 1 there).
+    func testWeightedBlendEqualsComplementaryBlend() throws {
+        let dec = try decoder(.float32)
+        let lat = try gt("in_latent"), noise = try gt("decode_noise")
+        let layout = tiledLayoutA(dec.config)
+        let (a, _) = collect { sink in dec.decodeTiled(lat, noise: noise, layout: layout, isCancelled: { false }, onFrames: sink) }
+        let (b, _) = collect { sink in dec.decodeTiled(lat, noise: noise, layout: layout, forceWeights: true, isCancelled: { false }, onFrames: sink) }
+        eval(a, b)
+        check("weighted blend vs complementary blend", b, a, rel: 1e-6, absFrac: 1e-5)
+    }
+
+    /// Below the size floor (padded latent, cropped output) the tiled path crops like the untiled one.
+    func testTiledBelowSizeFloorMatchesUntiled() throws {
+        let dec = try decoder(.float32)
+        let lat = MLXRandom.normal([1, 128, 1, 2, 3], key: MLXRandom.key(5))
+        let noise = MLXRandom.normal(dec.noiseShape(forLatentShape: lat.shape), key: MLXRandom.key(6))
+        let layout = DiffVAETileLayout(tileCells: [1000, 1000, 1000], overlapCells: DiffVAETileGeometry(dec.config).overlapCells)
+        let (out, _) = collect { sink in dec.decodeTiled(lat, noise: noise, layout: layout, isCancelled: { false }, onFrames: sink) }
+        let ref = dec.decode(lat, noise: noise)
+        eval(out, ref)
+        XCTAssertEqual(out.shape, [1, 64, 96, 3])
+        check("below-floor tiled path vs untiled", out, ref, rel: 1e-5, absFrac: 1e-4)
+    }
+
+    /// The budget planner: everything fits -> untiled (and `decodeTiled(budget)` is then the untiled decode); a tight budget ->
+    /// tiles with the official overlaps whose modelled peak is within the budget; an impossible budget says it does not fit.
+    func testBudgetPlanner() throws {
+        let dec = try decoder(.bfloat16)
+        let big = [1, 128, 31, 24, 42]  // 1344 x 768 x 241
+        let mid = [1, 128, 16, 16, 24]  // 768 x 512 x 121
+        let off = DiffVAETileGeometry(dec.config).overlapCells
+        XCTAssertEqual(off, [20, 20, 20])
+        let huge = dec.planTiling(latentShape: big, budgetBytes: 400 << 30)
+        XCTAssertFalse(huge.tiled)
+        var last = Int.max
+        for gb in [12, 20, 30, 50] {
+            let p = dec.planTiling(latentShape: big, budgetBytes: gb << 30)
+            print("[plan] 1344x768x241 budget \(gb) GiB: \(p)")
+            if p.tiled {
+                XCTAssertTrue(p.fits, "budget \(gb)")
+                XCTAssertLessThanOrEqual(p.estimatedPeakBytes, gb << 30)
+                XCTAssertGreaterThanOrEqual(p.overlapWaste, 1)
+                XCTAssertTrue(p.tileCells.allSatisfy { $0 > 20 })
+            }
+            XCTAssertLessThanOrEqual(p.overlapWaste, last == Int.max ? .infinity : Double(last), "a larger budget never raises the overlap waste")
+            last = Int(p.overlapWaste.rounded(.up))
+        }
+        let m12 = dec.planTiling(latentShape: mid, budgetBytes: 12 << 30)
+        print("[plan] 768x512x121 budget 12 GiB: \(m12)")
+        XCTAssertTrue(m12.tiled, "768x512x121 untiled measured 17 GB peak: a 12 GB budget must tile")
+        let tiny = dec.planTiling(latentShape: big, budgetBytes: 1 << 30)
+        XCTAssertTrue(tiny.tiled)
+        XCTAssertFalse(tiny.fits)
+    }
+
+    /// Cancellation between tiles: nothing is emitted after `isCancelled` turns true, and the call reports it.
+    func testTiledDecodeCancels() throws {
+        let dec = try decoder(.float32)
+        let lat = try gt("in_latent"), noise = try gt("decode_noise")
+        var frames = 0
+        let ok = dec.decodeTiled(lat, noise: noise, layout: tiledLayoutA(dec.config), isCancelled: { true }, onFrames: { frames += $0.dim(0) })
+        XCTAssertFalse(ok)
+        XCTAssertEqual(frames, 0)
     }
 }

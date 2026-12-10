@@ -32,6 +32,8 @@ public final class DiffusionVideoDecoder {
     var mlpBudgetBytes = 1 << 30
     /// Test hook: receives (name, tensor) at the checkpoints the parity goldens name. nil in production.
     var probe: DiffVAETap?
+    /// Per-phase memory/time trace of the tiled decode (bench, tests). nil in production.
+    public var trace: ((String) -> Void)?
     /// Overrides the header's step count (test of the multi-step loop only).
     var stepsOverride: Int?
 
@@ -94,7 +96,7 @@ public final class DiffusionVideoDecoder {
 
     /// Shape `(1, 3, F, H, W)` of the noise a decode of `latent` consumes (the stage-5 pixel canvas, which is larger than the
     /// output when the latent is padded to the size floor or the output is cropped).
-    func noiseShape(forLatentShape shape: [Int]) -> [Int] { geometry(t: shape[2], h: shape[3], w: shape[4]).noiseShape }
+    public func noiseShape(forLatentShape shape: [Int]) -> [Int] { geometry(t: shape[2], h: shape[3], w: shape[4]).noiseShape }
 
     // MARK: pad / crop helpers (channels-last (1, T, H, W, C): axes 1...3)
 
@@ -160,7 +162,7 @@ public final class DiffusionVideoDecoder {
         probe?("context", x)
         let context = x
 
-        let x0 = stage5(context: context, noise: noise, geo: geo)
+        let x0 = stage5(context: context, noise: noise, noiseShape: geo.noiseShape)
         // content crop, (x + 1) / 2 clamp, float32 (official `to_rgb`)
         let s = config.spaceScale
         var out = Self.narrow(x0, axis: 1, start: 0, length: geo.content.frames)
@@ -170,14 +172,14 @@ public final class DiffusionVideoDecoder {
     }
 
     /// Stage 5: returns the x0 prediction `(1, F', H', W', 3)` channels-last in [-1, 1] (before cropping).
-    func stage5(context: MLXArray, noise: MLXArray?, geo: Geometry) -> MLXArray {
+    func stage5(context: MLXArray, noise: MLXArray?, noiseShape: [Int]) -> MLXArray {
         let dtype = computeDtype
         var noiseCL: MLXArray
         if let noise {
-            precondition(noise.shape == geo.noiseShape, "DiffusionVideoDecoder: noise must be \(geo.noiseShape), got \(noise.shape)")
+            precondition(noise.shape == noiseShape, "DiffusionVideoDecoder: noise must be \(noiseShape), got \(noise.shape)")
             noiseCL = noise.asType(dtype)
         } else {
-            noiseCL = MLXRandom.normal(geo.noiseShape).asType(dtype)
+            noiseCL = MLXRandom.normal(noiseShape).asType(dtype)
         }
         noiseCL = noiseCL.transposed(0, 2, 3, 4, 1)  // (1, F', H', W', 3)
         let steps = stepsOverride ?? config.steps

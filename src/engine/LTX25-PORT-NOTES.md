@@ -116,8 +116,8 @@ SwiGLU is token-chunked from a byte budget (`mlpBudgetBytes`, 1 GiB for gate+up+
 Noise is an input (`noise:` channels-first, shape `noiseShape(forLatentShape:)` = the stage-5 canvas); nil draws from `MLXRandom`
 (seeded, NOT the torch generator stream).
 
-**Not ported:** tiling with halos / blend (D7), keyframe decoding, the CHUNKED pathway (it differs from COMBINED by 0.3 at the W borders in
-the official code, root cause not analysed), batch > 1, pipeline integration / decoder selection by header (D8).
+**Not ported:** keyframe decoding, the CHUNKED pathway (it differs from COMBINED by 0.3 at the W borders in the official code, root cause not
+analysed), batch > 1. Tiling is in the next section (D7); pipeline integration in "Video decoder selection" (D8a) and D7.
 
 **Parity** (`LTXDiffVAEParityTests`, fp32 compute vs fp32 CPU goldens, latent 1x128x4x8x8 -> 25x256x256, fed noise): every per-block
 tensor within relL2 2e-6 (NA kernel 1.4e-7 on the goldens, 8.7e-7 at K=11^3); final frames maxAbs 3.2e-6 / relL2 4.5e-7.
@@ -133,6 +133,55 @@ DiffVAE 21.5 s (MLX peak 16.0 GB, process footprint 17.9 GB); conv whole clip 7.
 - Job field `videoDecoder: "diffusion" | "conv"` (`LTXVideoDecoderKind`, PROTOCOL.md). Absent: `diffusion` when the model has the DiffVAE file, else `conv`, so the published models (conv file only) behave as before.
 - `LTXSource` finds the video VAE files by header, never by name: `LTXVideoDecoderKind.detect(file:)` reads `__metadata__.config` and calls a file DiffVAE when `vae._class_name == "CausalDiffusionVAE"`; every other file (or unreadable header) is conv. `diffusionVideoVAE` / `convVideoVAE` expose both; `videoVAE` (video encoder for image conditioning, latent statistics, upscaler stats) is the conv file when present, else the DiffVAE one (encoder + statistics are byte-identical in both, 86/86 tensors).
 - `resolveVideoDecoder` runs at the start of `generate`, before any load: a kind whose file is absent is a `weights` error naming the missing file.
-- `diffusion` decodes the whole clip untiled with `DiffusionVideoDecoder`; the stage-5 noise is `MLXRandom.normal(key: key(seed * 1_000_003 + 0xD1FF))`, i.e. the engine RNG from the clip seed, NOT torch-identical (parity with torch is only at fed noise, D2). `conv` keeps the chunked path.
+- `diffusion` decodes with `DiffusionVideoDecoder.decodeTiled` under a memory budget (D7 section; untiled when the clip fits); the stage-5 noise is `MLXRandom.normal(key: key(seed * 1_000_003 + 0xD1FF))`, i.e. the engine RNG from the clip seed, NOT torch-identical (parity with torch is only at fed noise, D2). `conv` keeps the chunked path.
 - Residency keeps the decoder that was used: `LTXResidency.prepareVideoDecoder(_:)` drops the other one (`diffusionDecoder` / `videoDecoder` slots). The fingerprint includes the two video VAE file paths.
 - Bench: `qis-bench ltx25 ... --video-decoder diffusion|conv [--video-vae <file>]` (`--video-vae` only with `--converted`; the file is classified by header like the model's own and wins over it). It prints the decoder, the file, the decode wall time and the MLX peak of the decode stage.
+
+## DiffVAE tiled decode with a memory budget (D7)
+
+Untiled DiffVAE at 1344x768x241 is 123.5 s and 82.9 GB MLX peak; the transformer stays resident in the app, so the decode takes a byte budget.
+`DiffusionVideoDecoder.decodeTiled(_:noise:budgetBytes:isCancelled:onFrames:)` (`VAE/DiffusionVideoDecoder+Tiled.swift`, schedule + planner in
+`VAE/DiffVAETiling.swift`); `planTiling(latentShape:budgetBytes:)` gives the plan. Frames stream out in float32 slices of at most 256 MB, in order.
+
+**Official scheme, reproduced** (`diffusion_video_decoder.py:1460`, `diffusion_tiling.py`, `tiling.py` @ c3a7efb1; file:line in `build/agents/d7/REPORT.md`):
+stages 1-3 once on the whole volume; stages 4-5 per tile on the stage-4 INPUT grid (one cell = 2 frames x 8 x 8 px). Overlaps derived from the header
+like the official code: halos stage 4 (2,4,4), stage 5 (20,20,20) cells -> **40 frames / 160 px** (20 cells); min tile (6,6,6); `split_by_size` with the grown
+short last tile; causal temporal propagation (non-origin tiles start one frame early, the leading duplicate frame is dropped only on the origin tile; the
+last tile also takes the ghost cells and crops them after the up3 hop); trapezoid masks `i/(r+1)`; temporal groups share a full-HxW accumulator
+(fp16 for bf16 compute as the official `accumulator_dtype_for`, fp32 for fp32), only the exclusive frames are emitted and the trailing overlap is kept as a stub.
+When the masks are not complementary (official `masks_are_complementary`; e.g. a grown short last tile) a float32 weight buffer and a division at emit are used.
+
+**Noise:** one whole-clip pixel volume (the stage-5 canvas, `noiseShape(forLatentShape:)`, bf16 from the pipeline); every tile takes its slice
+(`x_t_init[out_coords]`, edge-extended to the stage-5 canvas), so a seed gives the same noise whatever the tiling. (The shipped 1-step-x0 official
+code draws fresh per-tile torch noise instead; the capture stage runs the official function with only that switch forced off so the noise can be fed.)
+
+**Budget model** (`DiffVAEMemoryModel`, derived from the stage shapes, nothing per resolution): resident stage-4 feature + whole-clip noise + accumulators
+(`H*W*3*accBytes*(tile frames + overlap)`) + 256 MB emit slice + one tile = `tokens5 * c5 * dtypeBytes * 8` + the 1 GiB MLP chunk (8 = measured
+6.6-8.9 per token-channel, official `chunked_eager` uses 5 with its own kernels); stages 1-3 (never tiled) = input + 2 x projection output + MLP chunk per hop. Tile sizes
+are searched on the official grid (multiples of 4 cells = 8 frames / 32 px, above the overlap), minimum overlap waste (`processed / unique volume`) among
+those whose modelled peak fits. The whole clip is decoded untiled (identical to `decode`) when its estimate x 1.1 fits. If even the smallest tile exceeds the budget
+the plan says `fits == false` and uses it.
+
+**Pipeline budget rule** (`LTXDistilledPipeline.diffusionDecodeBudget`): `0.8 x RAM - MLX memory live at decode time - 10 GB`, clamped to [6, 36] GB. The conv path
+sizes its window from a constant (`decodeChunk`, 8100 tokens per frame); the DiffVAE cost is dominated by what is resident, so the rule reads `Memory.activeMemory`
+(a q8 model keeps DiT + text encoder + VAEs, ~45 GB, on a 96 GB machine: 21 GB; the bf16 snapshot has released the DiT: 36 GB cap). The log line `[decode] DiffVAE budget ...`
+prints the budget and the plan.
+
+**Parity** (`LTXDiffVAEParityTests`, fp32, latent 1x128x9x12x12 -> 65x384x384, fed noise, official `TileSizeConfig` 56 f / 272 px tiles with the official 40 f / 160 px overlaps = 2x2x2 tiles):
+tiled frames vs the official tiled decode maxAbs 5.7e-6, relL2 4.3e-7 (bounds 5e-4 / 1e-5); tile coordinates exactly equal and masks <= 6e-8 on four schedules
+(incl. 1344x768x241 = 56 tiles and a grown last tile); one-tile layout == untiled decode exactly. Information: tiled vs untiled (Swift and official alike) maxAbs 2.6e-2, relL2 1.6e-3 at this
+small shape (reported, not analysed), so a tiled decode is a close, not identical, render.
+Golden stage: `ltx25_capture.py diffvae_tiled` (CPU fp32, peak RSS 12.9 GiB, 245 s).
+
+**Bench** (release, M3 Ultra, one process each under `/usr/bin/time -l`, `qis-bench ltx25 --diffvae-decode --which diff --budget-gb N`, bf16, MLX peak includes ~0.8 GB weights):
+
+
+| clip | budget | plan | wall | MLX peak | footprint |
+|---|---|---|---|---|---|
+| 768x512x121 | 12 GB | 2 tiles (61x64x60 cells, waste 1.25) | 25.9 s | 11.7 GB | 13.2 GB |
+| 768x512x121 | 20 GB | untiled | 21.6 s | 16.0 GB | 18.1 GB |
+| 1344x768x241 | 12 GB | 36 tiles (56x40x72, waste 2.98) | 293.9 s | 12.5 GB | 14.1 GB |
+| 1344x768x241 | 20 GB | 10 tiles (72x96x52, waste 1.84) | 186.6 s | 20.5 GB | 21.5 GB |
+
+Untiled 1344x768x241: 123.5 s, 82.9 GB. Every run stays within budget + weights (~0.8 GB) + 2 GB.
+

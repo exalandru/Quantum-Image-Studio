@@ -87,6 +87,8 @@ func runLTX25(_ args: [String]) async throws {
     }
     if args.contains("--diffvae-decode") {
         // qis-bench ltx25 --diffvae-decode [--which diff|conv|conv-chunked] [--width 768 --height 512 --frames 121] [--runs 2] [--vae <file>]
+        //   [--budget-gb N]  (diff only) decode through `decodeTiled` under an N GB MLX budget: the plan, per-phase trace, and a
+        //                    streamed decode that never holds the float32 clip (frames are counted and averaged, then dropped)
         // One untiled decode of a random bf16 latent; run each variant in its own process under `/usr/bin/time -l` for the process peak.
         let which = opt("--which", "diff")!
         let w = Int(opt("--width", "768")!)!, h = Int(opt("--height", "512")!)!, f = Int(opt("--frames", "121")!)!
@@ -105,11 +107,30 @@ func runLTX25(_ args: [String]) async throws {
             return (Date().timeIntervalSince(t0), o)
         }
         var run: () -> MLXArray
+        var streamed = (frames: 0, sum: 0.0)
         let tl = Date()
         switch which {
         case "diff":
             let dec = try DiffusionVideoDecoder(url: vae, computeDtype: .bfloat16)
-            run = { dec.decode(latent) }
+            if let gb = opt("--budget-gb") {
+                let budget = Int(Double(gb)! * 1e9)
+                let plan = dec.planTiling(latentShape: latent.shape, budgetBytes: budget)
+                print("PLAN budget \(gb) GB: \(plan)")
+                dec.trace = { print($0) }
+                run = {
+                    streamed = (0, 0)
+                    // the noise volume of the whole clip, as the pipeline makes it (bf16, engine RNG)
+                    let noise = MLXRandom.normal(dec.noiseShape(forLatentShape: latent.shape), dtype: .bfloat16, key: MLXRandom.key(99))
+                    eval(noise)
+                    dec.decodeTiled(latent, noise: noise, budgetBytes: budget) { part in
+                        streamed.frames += part.dim(0)
+                        streamed.sum += Double(part.mean().item(Float.self)) * Double(part.dim(0))
+                    }
+                    return MLXArray([Float(streamed.sum / Double(max(1, streamed.frames)))])
+                }
+            } else {
+                run = { dec.decode(latent) }
+            }
         case "conv", "conv-chunked":
             let store = try LTXWeights.load(url: vae)
             let dec = VideoDecoder(vaeStore: store)
@@ -132,7 +153,7 @@ func runLTX25(_ args: [String]) async throws {
             let (dt, out) = timed(run)
             let finite = isFinite(out).all().item(Bool.self)
             print(String(format: "DECODE %@ run %d: %.2f s wall, MLX peak %.2f GB, output %@, finite %@, mean %.4f",
-                         which, r, dt, Double(Memory.peakMemory) / 1e9, "\(out.shape)", "\(finite)", out.mean().item(Float.self)))
+                         which, r, dt, Double(Memory.peakMemory) / 1e9, streamed.frames > 0 ? "streamed \(streamed.frames) frames" : "\(out.shape)", "\(finite)", out.mean().item(Float.self)))
         }
         return
     }

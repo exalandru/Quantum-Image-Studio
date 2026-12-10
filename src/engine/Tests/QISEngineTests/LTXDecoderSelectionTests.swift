@@ -125,4 +125,17 @@ final class LTXDecoderSelectionTests: XCTestCase {
         r.prepareVideoDecoder(.conv); r.prepareVideoDecoder(.diffusion)  // nothing resident: no-ops
         XCTAssertFalse(r.hasComponents)
     }
+
+    /// The pipeline's DiffVAE decode budget (D7): 80 % of RAM - live MLX memory - 10 GB, within [6, 36] GB.
+    func testDiffusionDecodeBudgetRule() {
+        let gib = 1 << 30
+        func budget(_ ramGB: Int, _ activeGB: Double) -> Int {
+            LTXDistilledPipeline.diffusionDecodeBudget(physicalMemory: UInt64(ramGB) << 30, activeBytes: Int(activeGB * Double(gib))) / gib
+        }
+        XCTAssertEqual(budget(96, 1.5), 36, "bf16 snapshot, DiT already released: capped")
+        XCTAssertEqual(budget(96, 45), 21, "q8 model fully resident on a 96 GB machine (0.8 x 96 - 45 - 10)")
+        XCTAssertEqual(budget(64, 45), 6, "too little memory left: the floor")
+        XCTAssertEqual(budget(32, 1), 14, "small machine, nothing resident")
+        XCTAssertGreaterThan(budget(96, 20), budget(96, 40), "more resident, less budget")
+    }
 }
