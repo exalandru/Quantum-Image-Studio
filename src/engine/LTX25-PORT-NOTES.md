@@ -1,5 +1,12 @@
 # QISEngine port notes (LTX-2.5 distilled, brief P1a)
 
+> **Reading note (2026-12-10).** The sections below are chronological briefs; each "Open points" list is the state at the end of
+> that brief. Later sections and the code supersede them: image-to-video (first / last frame) is ported (`LTX25/Pipeline/ImageConditioning.swift`);
+> the DiffVAE decoder is ported, tiled under a memory budget and selected per job (`LTX25/VAE/DiffusionVideoDecoder+Tiled.swift`,
+> `LTXDistilledPipeline.swift` `decoderKind`); the model stays resident between requests (`LTX25/Pipeline/LTXResidency.swift`,
+> `FamilyResidency.swift`). Still not ported: duration head, temporal upscaler, IC-LoRAs, A2V.
+> File names in this document: `QUANT-TABLE.md` = `LTX25-QUANT-TABLE.md`, `FOOTPRINTS.md` = `LTX25-FOOTPRINTS.md`.
+
 Truth: Lightricks/LTX-2 @ c3a7efb. Goldens: $QUANTUM_DEV_DATA/QFM/goldens/ltx25 (producer-marked meta.json), made with
 the official PyTorch code on CPU (fp32 for per-block parity; the official pipeline in bf16 for sampler/e2e),
 MLX core 0.32.4. Tests run with MLX_CONV_WINOGRAD=0, upstream no-fast-math metallib, fp32 compute on bf16 weights.

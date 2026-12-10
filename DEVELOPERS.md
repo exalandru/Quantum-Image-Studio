@@ -1,28 +1,32 @@
 # Developing Quantum Image Studio
 
 QIS is a SwiftUI app (`src/app`) that talks to a persistent MLX engine process (`src/engine`) over pipes. Product
-documentation is in [README.md](README.md).
+documentation is in [README.md](README.md). The app package depends on the suite's shared package **`../QuantumKit`**
+(QuantumStore, QuantumModels, QuantumUI; `src/app/Package.swift`, path `../../../QuantumKit`): clone it as a sibling of
+this repository before building the app.
 
 ## Layout
 
 ```text
 src/app/                 SwiftPM package "QIS" (macOS 14+)
-  Sources/QISCore        catalogue, settings, store (SQLite), queue, engine host, installer, importer, rewriter
+  Sources/QISCore        catalogue (image + video), settings, store (SQLite), queue, engine host, model source (leases on the
+                         shared store), local conversion + pinned upstream downloads (Anima, H3-Image), importer, rewriter
   Sources/QISUI          SwiftUI views and AppModel
   Sources/QIS            @main app (App.swift)
   Sources/QISVerify      qis-verify: renders views to PNG for screenshots/visual checks
   Tests/                 QISCoreTests + FakeQISEngine (a scripted engine for host/queue tests)
   Info.plist  Makefile   bundle metadata (version 3.0.0, build 300) and the .app assembly
 src/engine/              SwiftPM package: MLX engine
-  Sources/QISEngine      model families (Krea2, Qwen21, Flux3, Ideogram4, H3Image, Anima, Fibo2, Moss),
-                         VAE, text encoders, upscaler, converter, latent previews
+  Sources/QISEngine      model families (Krea2 (+LoRA), Qwen21, Flux3, Ideogram4, Ideogram46 (+IdeogramShared), H3Image, Anima,
+                         Fibo2, Moss), LTX25 (video + audio), VAE, text encoders, Upscale, Rewrite (prompt rewriter session,
+                         guarantees, prompts), converter, latent previews
   Sources/QISEngineServer  `qis-engine --serve`, JSON lines on stdio (see PROTOCOL.md)
-  Sources/QISRewrite     prompt rewriter (Gemma 4 E4B) + Resources/rewrite/*.txt prompts
+  Sources/QISRewrite     `qis-rewrite`: dev CLI around the engine's Rewrite module; prompts live in Resources/rewrite/*.txt
   Sources/QISBench       qis-bench: convert / generate / measure CLI (dev only, not shipped)
-  PROTOCOL.md MODEL-FORMAT.md FOOTPRINTS.md
+  PROTOCOL.md MODEL-FORMAT.md FOOTPRINTS.md LTX25-FOOTPRINTS.md LTX25-PORT-NOTES.md LTX25-QUANT-TABLE.md
 tools/goldens/           Python scripts that capture reference tensors (see "Goldens")
 tools/bench/             footprints and quantization tooling, rewriter evaluation
-scripts/                 DMG scripts and the icon packer
+scripts/                 DMG scripts, the icon packer and swift-test-guarded.sh (memory-guarded `swift test`)
 assets/                  icons (icon.svg/icns/png), dmg background, screenshots
 ```
 
@@ -37,13 +41,14 @@ make help         # all targets
 ```
 
 `src/app/Makefile` is the app's own entry point (`make app` assembles `dist/Quantum Image Studio.app`: app binary, `qis-engine`,
-`mlx.metallib` (MLX needs it next to the engine binary), `footprints.json`, `rewrite/` prompts, icon, ad-hoc signature).
+`mlx.metallib` (MLX needs it next to the engine binary), `footprints.json`, `quantum-requirements.json`, `rewrite/` prompts, icon, ad-hoc signature).
 
 Tests that need real weights, goldens or a built release engine **skip with a message** when those are absent. Paths come
 from environment variables, e.g. `QIS_GOLDENS`, `QIS_KREA2_SNAPSHOT`, `QIS_QWEN21_SNAPSHOT`, `QIS_H3IMAGE_SNAPSHOT`,
-`QIS_H3_TEXT_ENCODER` (optional dev text encoder for H3), `QIS_REWRITER_SOURCE_DIR`, `QIS_REPO_ROOT` (qis-verify).
+`QIS_H3_TEXT_ENCODER` (optional dev text encoder for H3), `QIS_REPO_ROOT` (qis-verify).
 Some defaults point at the author's machine under `$QUANTUM_DEV_DATA/...`; override them or let the tests skip.
-`QIS_DATA_ROOT` redirects app data; `QIS_FAKE_RAM_GB` / `QIS_FAKE_FREE_GB` fake hardware for install-sheet checks.
+`QIS_DATA_ROOT` redirects app data; `QP_STORE_ROOT` redirects the model store; `QIS_FAKE_RAM_GB` fakes the Mac's memory for
+the precision recommendation (`Footprints.swift`).
 
 README screenshots (`assets/screenshots/*.png`) are captured from a COPY of a real library, never the live one
 (`sqlite3 qis.db ".backup <copy>/qis.db"` plus `images/`, `thumbnails/`, `settings.json` with `sidebarWidth` 280):
@@ -56,7 +61,8 @@ Every engine family is a Swift port of a reference implementation. Correctness i
 goldens dumped from the reference, stage by stage (text encoder, transformer step, VAE, end to end), not by eye.
 
 - `tools/goldens/setup-venv.sh` builds `build/goldens-venv` (mflux 0.19 on MLX core 0.32.4, the core mlx-swift embeds;
-  a different core changes bf16 results) and `build/goldens-venv-mflux024` (FLUX 3).
+  a different core changes bf16 results), `build/goldens-venv-mflux024` (FLUX 3) and `build/goldens-venv-ltx` (LTX-2.5,
+  `setup-venv.sh:37`).
 - `tools/goldens/<family>_capture.py --out <goldens dir>/<family>` writes `.safetensors` goldens; the Swift parity
   tests load them through `Goldens` (`QIS_GOLDENS`).
 - Families without an mflux implementation (Anima, Qwen-Image 2.1, Real-ESRGAN) use the frozen reference port of the retired
@@ -67,12 +73,14 @@ goldens dumped from the reference, stage by stage (text encoder, transformer ste
 
 QIS converts official Hugging Face snapshots on-device to prequantized MLX affine directories (q8/q6/q4, group size 64)
 and deletes the originals after verification. Layout, manifest (`qis-model.json`) and versions are in
-`src/engine/MODEL-FORMAT.md`. The app side is `ModelInstaller` (download, convert via the engine, verify, delete
-`<models>/.downloads/<id>`); the converter is `QISModelConverter` in the engine. `qis-bench convert <family> --bits 8 --out DIR
---snapshot DIR` runs it standalone.
+`src/engine/MODEL-FORMAT.md`. Only Anima and H3-Image are converted on the user's Mac: the app side is
+`LocalConversionPipeline` (`LocalConversion.swift`: download the pinned upstream files from `UpstreamDownload.swift` into the
+store's tmp, convert through the engine's `convert` op, verify, register as `local-conversion`, delete the originals);
+every other model is published ready-made and installed by the shared Models sheet. The converter is `QISModelConverter`
+in the engine. `qis-bench convert <family> --bits 8 --out DIR --snapshot DIR` runs it standalone (the publishing path).
 
-Release rule: the shipped app reads nothing outside its own folders by default. `sourceCacheDirectory` and
-`h3TextEncoderDirectory` in settings are optional, read-only developer sources and are `nil` by default.
+Release rule: the shipped app reads no model bytes outside the shared store and its own folders. The old `modelsDirectory`,
+`sourceCacheDirectory` and `h3TextEncoderDirectory` settings are retired (dropped on load, `Settings.swift`).
 
 ## Adding a model family
 
@@ -80,12 +88,17 @@ Release rule: the shipped app reads nothing outside its own folders by default. 
    latent creator, pipeline), VAE and text-encoder reuse where possible, converter support in `QISModelConverter`.
 2. Goldens: `tools/goldens/<family>_capture.py`, then parity tests in `src/engine/Tests/QISEngineTests/` (text encoder,
    transformer, VAE, end to end) that must pass before anything else.
-3. Protocol: wire the family in `QISEngineServer` (`EngineRunner`) and add it to `ModelFamily` and `Catalogue.models`
-   (repo, pinned revision, required files, precisions, capabilities, licence) in `QISCore`.
+3. Protocol: wire the family in `QISEngineServer` (`EngineFamily` and the validation in `ProtocolIO.swift`, `EngineRunner`),
+   then in `QISCore` add it to `ModelFamily` and `Catalogue.models` (label, status, capabilities: steps, size rules,
+   references), to `ModelNeed.generation` (`ModelSource.swift`: the store model id(s) the job reads), to
+   `Resources/quantum-requirements.json` (the Models sheet row) and to the job builders in `Queue.swift`. The repo, pinned
+   revision, files and licence of a published model live in the shared catalogue (QuantumPublish), not in the app; a model the
+   app converts itself needs a `LocalConversionSpec` and pinned `UpstreamSource` (`UpstreamDownload.swift`).
 4. Footprints: measure peak memory per precision with `qis-bench`, add rows to `src/engine/FOOTPRINTS.md`, and regenerate
    `src/app/Sources/QISCore/Resources/footprints.json` with `tools/bench/generate_footprints.py`.
 5. Latent preview: fit with `fit_latent_rgb.py` and add the matrix to `LatentPreview.swift`.
-6. App tests (`Tests/QISCoreTests`) for catalogue, installer and request validation; update the README tables.
+6. App tests (`Tests/QISCoreTests`) for catalogue, store jobs (`StoreJobTests`, golden job JSON) and request validation;
+   update the README tables.
 
 ## Custom rewriter (developer setting)
 
@@ -110,8 +123,13 @@ An unknown `promptFormat` is an error. `qis-rewrite --model <folder> --serve` de
    `make dmg-preview` (writes `/tmp/qis-dmg-preview.png`). Finder dressing uses AppleScript and needs Automation permission;
    without it the DMG is still valid but plain.
 4. Check the DMG: `hdiutil verify`, mount it, `codesign -v` the app, confirm `qis-engine`, `mlx.metallib`,
-   `footprints.json` and `rewrite/` inside the bundle.
+   `footprints.json`, `quantum-requirements.json` and `rewrite/` inside the bundle.
 5. The app is ad-hoc signed, not notarized; say so in the release notes.
+
+Known gaps before a public build (code state, not a policy): the store root falls back to the development path
+`$QUANTUM_DEV_DATA/QuantumStore` when `QP_STORE_ROOT` is unset (`ModelSource.swift:243`; the shared resolver
+`StoreLocation.resolve()` in QuantumKit is not used yet), and the local content filter of suite ADR 0008 is not implemented
+(Krea 2 and its styles, FLUX 3 require it by licence).
 
 `make app-icon` renders the flat SVG tiers in `assets/icons/` (`icon.svg`, `icon-32.svg`, `icon-16.svg`) into
 `assets/icons/png/` with headless Chrome, then repacks and round-trip-validates `assets/icons/icon.icns`.

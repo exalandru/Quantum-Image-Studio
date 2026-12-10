@@ -28,14 +28,15 @@ Silicon through MLX, inside a small engine process that ships in the app.
 
 | Model | Lowest precision fits in | q8 fits in | Disk, q4 → q8 |
 |---|---|---|---|
-| Anima | 16 GB (q6) | 16 GB | 4.4 → 5.5 GB (q6 → q8) |
-| FLUX 3 Image Klein | 16 GB | 24 GB | 6.1 → 10.5 GB |
+| Anima | 16 GB~ (q4) | 16 GB | 4.2~ → 5.5 GB |
+| FLUX 3 Image Klein (planned: not installable yet) | 16 GB | 24 GB | 6.1 → 10.5 GB |
 | Krea 2 Turbo | 24 GB | 32 GB | 11.5 → 19.6 GB |
 | Qwen-Image 2.1 | 24 GB | 32 GB | 10.5 → 17.6 GB |
 | MOSS-Image | 24 GB~ | 24 GB~ | 9.1 → 15.1 GB~ |
 | Fibo 2.0 | 24 GB~ | 24 GB~ | 12.5 → 22.6 GB~ |
 | Ideogram 4 | 48 GB | 48 GB | 15.9 → 28.6 GB |
 | H3-Image | 32 GB | 48 GB~ | 36.7 → 67.2 GB~ |
+| LTX-2.5 (video with sound) | 64 GB~ | 96 GB | 33.1~ → 44.2 GB |
 
 Free disk space for the model plus its download (see below) is needed while installing.
 
@@ -47,7 +48,7 @@ Each model keeps its own licence; QIS shows it in the Models sheet and asks you 
 |---|---|---|
 | [Krea 2 Turbo](https://huggingface.co/krea/Krea-2-Turbo) | Krea | Krea |
 | [Qwen-Image 2.1](https://huggingface.co/Qwen/Qwen-Image-2.1) | Qwen | Qwen Research |
-| [FLUX 3 Image Klein](https://huggingface.co/black-forest-labs/flux-3-image-klein) | Black Forest Labs | FLUX Kommunity |
+| [FLUX 3 Image Klein](https://huggingface.co/black-forest-labs/flux-3-image-klein) (planned: not installable yet) | Black Forest Labs | FLUX Kommunity |
 | [Ideogram 4](https://huggingface.co/ideogram-ai/ideogram-4-fp8) | Ideogram | Ideogram |
 | [H3-Image](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image) | MiniMax | MiniMax Community |
 | [LTX-2.5 distilled](https://huggingface.co/Lightricks/LTX-2.5) (video with sound) | Lightricks | LTX-2.x Community License: free below a revenue threshold, commercial agreement above it; the model is gated on Hugging Face |
@@ -78,7 +79,7 @@ ready to use (q8, q6 or q4) and are downloaded as they are.
 **Anima** is converted on your Mac. Choose **Get**, accept its licence (CircleStone Labs Non-Commercial), and QIS then:
 
 1. downloads the pinned original files from Hugging Face (about 9.8 GB; every file is checked against its pinned SHA-256),
-2. converts them on your Mac to a quantized MLX format (q8 or q6): both the Aesthetic and the Turbo transformer, the text
+2. converts them on your Mac to a quantized MLX format (q8, q6 or q4; q4 is mixed 4-bit): both the Aesthetic and the Turbo transformer, the text
    encoder, the VAE and the tokenizers become one model, and the composer's Aesthetic / Turbo switch picks between them,
 3. registers the result in the model store and **deletes the originals** (also when you cancel or the conversion fails).
 
@@ -99,10 +100,11 @@ Everything is under `~/Library/Application Support/com.exalandru.qis/`:
 |---|---|
 | `qis.db` | projects, prompts, generation history |
 | `images/`, `thumbnails/` | generated images and their thumbnails |
+| `clips/`, `posters/` | generated video clips (`.mp4`) and their poster frames |
 | `settings.json` | preferences |
 | `logs/engine.log` | engine log |
 
-Set `QIS_DATA_ROOT` to use another root. Models live in the shared model store (`$QUANTUM_DEV_DATA/QuantumStore` in development, or `QP_STORE_ROOT`), not in this folder. The only network traffic is model downloads from Hugging Face.
+Set `QIS_DATA_ROOT` to use another root. Models live in the shared model store, not in this folder: the root is `QP_STORE_ROOT` when set, otherwise the development path `$QUANTUM_DEV_DATA/QuantumStore` (QIS has no per-user default yet). The only network traffic is model downloads from Hugging Face.
 
 ## Importing a Quantum Diffusion Server library
 

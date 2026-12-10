@@ -11,8 +11,10 @@ line goes to stderr (the host redirects it to `logs/engine.log`).
 - It exits (status 0) on `quit`, on EOF on stdin, when its parent disappears (`getppid() == 1`, polled
   every 2 s), and after `--idle-exit SEC` seconds without a request (default: never; the host owns the
   idle policy). It never outlives the app.
-- The host stops it with `quit`, then `SIGTERM` to the group after 3 s, then `SIGKILL` after 10 s.
-- Environment: `QIS_MLX_METALLIB` (absolute path of an alternative `mlx.metallib`, e.g. upstream MLX's no-fast-math build for parity runs; the one name for every family, `ltx25` included). For an `ltx25` request the engine sets `MLX_CONV_WINOGRAD=0` for the duration of the request unless the environment already sets it (the video VAE's 3x3 convs otherwise allocate 2-3x the activations and round differently from the goldens); other families are unaffected.
+- The host stops it with `quit`, then `SIGTERM` to the group after 3 s, then `SIGKILL` 10 s after the `SIGTERM`
+  (`EngineHost.stop`, `escalateTermination`). On app quit the host sends `quit`, closes stdin and does not wait
+  (`AppModel.shutdownOnQuit`): the engine's own EOF and parent checks above are what end it, within about 2 s.
+- Environment: `QIS_MLX_METALLIB` (absolute path of an alternative `mlx.metallib`, e.g. upstream MLX's no-fast-math build for parity runs; the one name for every family, `ltx25` included). For an `ltx25` request the engine sets `MLX_CONV_WINOGRAD=0` for the duration of the request unless the environment already sets it (the video VAE's 3x3 convs otherwise allocate 2-3x the activations and round differently from the goldens); other families are unaffected by the engine, but the app's host starts every engine with `MLX_CONV_WINOGRAD=0` unless the environment sets it (`EngineHost.swift:1216`), so in the app the setting holds for every family.
 - System memory pressure releases the resident models (see **Residency**).
 
 ## Requests (stdin)
@@ -96,7 +98,7 @@ Rejected with `error invalid` (the distilled schedule is fixed, there is no CFG 
 
 Image conditioning follows the official `DistilledPipeline`: the still is decoded, resized so that it covers the target and centre-cropped (bilinear, torch semantics), mapped to [-1, 1], encoded by the video VAE encoder at stage-1 and stage-2 size, injected as clean latent with denoise mask 0 (per-token timesteps = sigma x mask, conditioned tokens blended back after every step). **Deviation**: the official code re-compresses the still with H.264 at CRF 18 before encoding (libx264 via PyAV); the engine encodes the 8-bit still as is (CRF 0, which the official API allows). Output file: MP4, H.264 High, yuv420p, BT.709 tags, the requested fps (12 Mb/s target); AAC 48 kHz stereo when `audio`. Written with AVFoundation, no ffmpeg.
 
-Weights: the store job only. Logical layout of the model `ltx-2.5-distilled` (`bits` 8, 6 or 4, `groupSize` 64; every `.safetensors` file below a prefix belongs to that component, shards in logical order): `transformer/*.safetensors` (22B DiT + the two text connectors), `text_encoder/*.safetensors` (Gemma 4 12B text backbone + `text_embedding_projection.*`; the shard metadata carries `gemma_config`), `video_vae/*.safetensors` (one or both video VAE files, bf16: the conv file = conv decoder + encoder + per-channel statistics; the DiffVAE file = diffusion decoder + the same encoder and statistics, byte-identical; see `videoDecoder`), `audio_vae/*.safetensors` (audio VAE + vocoder, bf16), `upscaler/*.safetensors` (x2 latent spatial upscaler, bf16), `tokenizer/tokenizer.json`, `tokenizer/tokenizer_config.json` (+ `tokenizer/chat_template.jinja`). Mixed precision is the converter's business and is read from the tensors, not from a table: the job's `bits` is the model's width; inside a 6- or 4-bit model some kinds are stored at 8 bits, and the connectors, the Gemma `o_proj` and the embeddings stay bf16 (`QUANT-TABLE.md`). Every quantized Linear's width is derived from its stored shapes (`packed.cols x 32 / (scales.cols x groupSize)`) and must be the job's `bits` (or 8 inside a model below 8 bits); a "quantized" job with no quantized Linear is `code: "weights"`. The parity-only form `weights: {"root": <official snapshot dir>, "tokenizer": <dir>?}` (bf16; `tokenizer` defaults to `<root>/../LTX-2.5-Diffusers/tokenizer`) exists for tests and is never resident.
+Weights: the store job only. Logical layout of the model `ltx-2.5-distilled` (`bits` 8, 6 or 4, `groupSize` 64; every `.safetensors` file below a prefix belongs to that component, shards in logical order): `transformer/*.safetensors` (22B DiT + the two text connectors), `text_encoder/*.safetensors` (Gemma 4 12B text backbone + `text_embedding_projection.*`; the shard metadata carries `gemma_config`), `video_vae/*.safetensors` (one or both video VAE files, bf16: the conv file = conv decoder + encoder + per-channel statistics; the DiffVAE file = diffusion decoder + the same encoder and statistics, byte-identical; see `videoDecoder`), `audio_vae/*.safetensors` (audio VAE + vocoder, bf16), `upscaler/*.safetensors` (x2 latent spatial upscaler, bf16), `tokenizer/tokenizer.json`, `tokenizer/tokenizer_config.json` (+ `tokenizer/chat_template.jinja`). Mixed precision is the converter's business and is read from the tensors, not from a table: the job's `bits` is the model's width; inside a 6- or 4-bit model some kinds are stored at 8 bits, and the connectors, the Gemma `o_proj` and the embeddings stay bf16 (`LTX25-QUANT-TABLE.md`). Every quantized Linear's width is derived from its stored shapes (`packed.cols x 32 / (scales.cols x groupSize)`) and must be the job's `bits` (or 8 inside a model below 8 bits); a "quantized" job with no quantized Linear is `code: "weights"`. The parity-only form `weights: {"root": <official snapshot dir>, "tokenizer": <dir>?}` (bf16; `tokenizer` defaults to `<root>/../LTX-2.5-Diffusers/tokenizer`) exists for tests and is never resident.
 
 Example (image-to-video, two seeds; `…` stands for the other files):
 
@@ -345,15 +347,14 @@ Every change is announced with a `resident` event (`model` = what is resident or
 model, before the request's terminal event, when a request left something new resident; not repeated for the
 same model), `unload` (null, on `unload` and on `convert`), `memory_pressure` (null, see below). A request that is
 cancelled or fails after loading leaves what it loaded resident (announced as `load`). The host shows "loaded"
-while the last `resident` event carried a model and owns the idle policy (it sends `unload` after its idle delay).
+while the last `resident` event carried a model and owns the idle policy: after its idle delay (default 300 s, `Settings.defaultEngineIdleSeconds`) it stops the engine with `quit` (`EngineHost.checkIdle`), it does not send `unload`.
 
 **Memory pressure** (the system's memory-pressure warning / critical) releases the resident generation family of
 ANY kind, the upscaler and the rewriter: idle, at once; busy, when the running request ends, before its terminal event.
 
 Every image pipeline releases its text encoder (`Memory.clearCache()`) immediately after prompt encoding,
 before the denoising loop, so the text encoder never coexists with denoising or stays resident
-between requests (each request reloads `text_encoder` and emits `loading`/`loaded` for it). Transient
-denoise buffers are also cleared (`Memory.clearCache()`) before VAE decode.
+between requests (each request reloads `text_encoder` and emits `loading`/`loaded` for it). Transient denoise buffers are also cleared (`Memory.clearCache()`) before VAE decode. The encoder is not loaded alone: on a warm request it loads while the family's resident `transformer` and `vae` are still in memory (e.g. `Krea2Pipeline.swift:121-123, 189-196`; `Ideogram46Pipeline.swift:21-22, 105-118`), so the peak of a warm request is encoder + resident components, not the peak of the largest stage (on a cold start the encoder runs before the transformer loads; `h3image` is the one family that frees its transformer after every request).
 
 What stays resident between requests of the same family (emits no `loading` on the next request):
 
@@ -368,7 +369,7 @@ What stays resident between requests of the same family (emits no `loading` on t
 | `fibo2` | `transformer` + `vae` (one model per `dev`/`turbo`; a job for the other model builds a new pipeline) |
 | `moss` | `transformer` + `vae` (small-decoder FLUX.2 VAE) |
 | `h3image` | `vae` only (`transformer` is released after each request so it never coexists with the conditioner on the next request) |
-| `ltx25` | Everything, for a store job at 8, 6 or 4 bits (about 44 GB active for q8, `FOOTPRINTS.md`): Gemma 4 + connectors, DiT, video encoder / decoder, audio VAE + vocoder, latent upsampler. The official bf16 snapshot (`weights.root`) keeps the load-encode-free rule (bf16 Gemma + DiT do not fit together with margin) and is never resident. A second request on the same job loads nothing and prints no `loading` / `loaded`. |
+| `ltx25` | Everything, for a store job at 8, 6 or 4 bits (about 44 GB active for q8, `LTX25-FOOTPRINTS.md`): Gemma 4 + connectors, DiT, video encoder / decoder, audio VAE + vocoder, latent upsampler. The official bf16 snapshot (`weights.root`) keeps the load-encode-free rule (bf16 Gemma + DiT do not fit together with margin) and is never resident. A second request on the same job loads nothing and prints no `loading` / `loaded`. |
 
 ### Upscaler Second Resident Slot & Memory Budget
 
@@ -381,14 +382,14 @@ What stays resident between requests of the same family (emits no `loading` on t
 ### Rewriter Resident Slot & Memory Policy
 
 The local prompt rewriter LLM (Gemma 4 E4B, ~4.9 GB weights at 4-bit) occupies its own resident slot (`residentRewriter`), separate from the diffusion model and upscaler:
-- **Co-residency**: on Macs with ≥ 48 GB physical RAM, the rewriter stays resident across `rewrite` and `generate` calls for `krea2`, `qwen21`, `flux3`, `anima`, and `ideogram4` so consecutive enhanced generations pay zero LLM load time.
-- **Release under memory demand**: the engine releases `residentRewriter` (`Memory.clearCache()`) before any `h3image` generation (which peaks near 70+ GB), before any diffusion `generate` on Macs with < 48 GB RAM, before `convert`, on `unload`, and when the engine exits on idle.
+- **Co-residency**: on Macs with ≥ 48 GB physical RAM, the rewriter stays resident across `rewrite` and image `generate` calls (every image family except `h3image`) so consecutive enhanced generations pay zero LLM load time.
+- **Release under memory demand**: the engine releases `residentRewriter` (`Memory.clearCache()`) before any `h3image` generation (which peaks near 70+ GB), before any image `generate` on Macs with < 48 GB RAM, before `convert`, on `unload`, and when the engine exits on idle (`EngineRunner.releaseRewriterIfNeeded`, called from the image path only). An `ltx25` `generate` does **not** call it (`EngineRunner+LTX25.swift`): a resident rewriter stays loaded beside the video family.
 - **Measured peaks (M3 Max 96 GB, `gemma-4-e4b-it-4bit`)**: standalone `rewrite` peak 4.93–5.16 GB MLX memory across all 6 targets (`krea2` 5.04 GB, `qwen21` 5.06 GB, `flux3` 5.16 GB, `h3image` 5.16 GB, `anima` 5.05 GB, `ideogram4` 4.93 GB).
 
 ## Live preview map of `ltx25`
 
 `preview` = projected x0 of the middle latent frame -> RGB, one pixel per latent position, by one linear map (3 x 128 + bias) fitted by ridge
 regression (lambda 3) on the goldens: the normalised video latents of the official e2e_small run (stage-1 and stage-2 final latents, 600 latent
-positions) against the mean RGB of their 32 x 32 pixel blocks as decoded by the engine's parity-tested decoder (`tools/goldens/fit_preview_map.py`;
+positions) against the mean RGB of their 32 x 32 pixel blocks as decoded by the engine's parity-tested decoder (`tools/goldens/fit_preview_map.py`, which is not in the repository: `git ls-files tools/goldens` has no such file, so the map cannot be refitted from this tree;
 generated `LTX25/Pipeline/PreviewMapData.swift`). Hold-out R2 (random 20 % of positions, same two clips, so optimistic) = 0.987. Colour and layout
 are right, detail is not (the map sees 32-pixel blocks).

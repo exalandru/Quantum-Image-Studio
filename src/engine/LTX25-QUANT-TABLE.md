@@ -68,7 +68,7 @@ Exceed at q6 (and pass at q8): text_encoder:mlp.down_proj, text_encoder:mlp.up_p
 
 ## q4 (mixed 4-bit): a decision, not a measurement
 
-q4 was NOT measured: `qis-bench ltx25 --measure-quant` still runs q8 and q6 only, and the GPU is busy. The suite rule (every quantized model offers q4, Portal `docs/VISION.md`) fixes the layout; the quality runs listed in the q4 report decide whether it ships. The `4` row of `LTXQuantTable` is therefore equal to the q6 row (the generator script is no longer in the repository; the row was written by hand and says so in its header):
+q4 was NOT measured when this section was written (`--measure-quant` ran q8 and q6 only, the GPU was busy). **Update 2026-12-10:** the `velocity-compare` mode now takes `--q4` (`QISBench/LTX25QuantMeasure.swift:157`) and the q4 DiT velocity was measured against bf16 (video 2.847e-01, audio 1.789e-01 relL2), see `LTX25-FOOTPRINTS.md` "Real conversions and q4 check"; the per-kind decisions below remain the q6 decisions, not a per-kind q4 measurement. The suite rule (every quantized model offers q4, Portal `docs/VISION.md`) fixes the layout; the quality runs listed in the q4 report decide whether it ships. The `4` row of `LTXQuantTable` is therefore equal to the q6 row (the generator script is no longer in the repository; the row was written by hand and says so in its header):
 
 | Kind | q4 storage | Reason |
 |---|---|---|
