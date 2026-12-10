@@ -407,7 +407,11 @@ public func lanczosResizeRGB(
     return out
 }
 
-/// Separable bicubic single-plane resampler (for alpha channel, matching Pillow `Image.BICUBIC`).
+/// Separable bicubic single-plane resampler (for alpha channel and reference images, matching Pillow `Image.BICUBIC`).
+///
+/// Pillow runs the vertical pass first when the image shrinks vertically by more than twice what it shrinks horizontally (the
+/// 8-bit intermediate image makes the pass order visible in the output); otherwise the horizontal pass first.
+// ref: Pillow src/libImaging/Resample.c `ImagingResampleInner` (`horizontal_first`)
 public func bicubicResizePlane(
     _ src: [UInt8],
     srcWidth: Int,
@@ -421,41 +425,53 @@ public func bicubicResizePlane(
 
     let hCoeffs = buildResampleCoeffs(srcSize: srcWidth, dstSize: dstWidth, support: 2.0, filter: bicubicFilter)
     let vCoeffs = buildResampleCoeffs(srcSize: srcHeight, dstSize: dstHeight, support: 2.0, filter: bicubicFilter)
-    let hShift = hCoeffs.precisionBits
-    let hHalf: Int64 = 1 << (hShift - 1)
-    let vShift = vCoeffs.precisionBits
-    let vHalf: Int64 = 1 << (vShift - 1)
 
-    var mid = [UInt8](repeating: 0, count: srcHeight * dstWidth)
-    for y in 0 ..< srcHeight {
-        let srcRow = y * srcWidth
-        let midRow = y * dstWidth
-        for x in 0 ..< dstWidth {
-            let (xmin, count) = hCoeffs.bounds[x]
-            let wBase = x * hCoeffs.ksize
-            var acc = hHalf
-            for j in 0 ..< count {
-                acc &+= Int64(src[srcRow + xmin + j]) &* Int64(hCoeffs.weightsFP[wBase + j])
+    /// One horizontal pass over `rows` rows of width `inWidth`, producing rows of `dstWidth`.
+    func horizontalPass(_ input: [UInt8], inWidth: Int, rows: Int) -> [UInt8] {
+        let shift = hCoeffs.precisionBits
+        let half: Int64 = 1 << (shift - 1)
+        var out = [UInt8](repeating: 0, count: rows * dstWidth)
+        for y in 0 ..< rows {
+            let inRow = y * inWidth
+            let outRow = y * dstWidth
+            for x in 0 ..< dstWidth {
+                let (xmin, count) = hCoeffs.bounds[x]
+                let wBase = x * hCoeffs.ksize
+                var acc = half
+                for j in 0 ..< count {
+                    acc &+= Int64(input[inRow + xmin + j]) &* Int64(hCoeffs.weightsFP[wBase + j])
+                }
+                out[outRow + x] = clip8FP(acc, shift: shift)
             }
-            mid[midRow + x] = clip8FP(acc, shift: hShift)
         }
+        return out
     }
 
-    var out = [UInt8](repeating: 0, count: dstHeight * dstWidth)
-    for y in 0 ..< dstHeight {
-        let (ymin, count) = vCoeffs.bounds[y]
-        let wBase = y * vCoeffs.ksize
-        let outRow = y * dstWidth
-        for x in 0 ..< dstWidth {
-            var acc = vHalf
-            for j in 0 ..< count {
-                acc &+= Int64(mid[(ymin + j) * dstWidth + x]) &* Int64(vCoeffs.weightsFP[wBase + j])
+    /// One vertical pass over a plane of `width` columns, producing `dstHeight` rows.
+    func verticalPass(_ input: [UInt8], width: Int) -> [UInt8] {
+        let shift = vCoeffs.precisionBits
+        let half: Int64 = 1 << (shift - 1)
+        var out = [UInt8](repeating: 0, count: dstHeight * width)
+        for y in 0 ..< dstHeight {
+            let (ymin, count) = vCoeffs.bounds[y]
+            let wBase = y * vCoeffs.ksize
+            let outRow = y * width
+            for x in 0 ..< width {
+                var acc = half
+                for j in 0 ..< count {
+                    acc &+= Int64(input[(ymin + j) * width + x]) &* Int64(vCoeffs.weightsFP[wBase + j])
+                }
+                out[outRow + x] = clip8FP(acc, shift: shift)
             }
-            out[outRow + x] = clip8FP(acc, shift: vShift)
         }
+        return out
     }
 
-    return out
+    let horizontalFirst = !((srcHeight - dstHeight) > 0 && (srcHeight - dstHeight) > (srcWidth - dstWidth) * 2)
+    if horizontalFirst {
+        return verticalPass(horizontalPass(src, inWidth: srcWidth, rows: srcHeight), width: dstWidth)
+    }
+    return horizontalPass(verticalPass(src, width: srcWidth), inWidth: srcWidth, rows: dstHeight)
 }
 
 // MARK: - Tiled Upscale Pipeline

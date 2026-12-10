@@ -14,18 +14,20 @@ private func transposeConv2DWeight(_ w: MLXArray) -> MLXArray {
 private final class Flux2GroupNorm {
     let numGroups: Int
     let eps: Float
-    let weight: MLXArray  // [C], bf16
-    let bias: MLXArray    // [C], bf16
+    let weight: MLXArray  // [C], computeDType
+    let bias: MLXArray    // [C], computeDType
+    let computeDType: DType
 
     init(store: WeightStore, prefix: String, channels: Int, groups: Int = 32, eps: Float = 1e-6) throws {
         self.numGroups = groups
         self.eps = eps
-        self.weight = try store.take("\(prefix).weight", shape: [channels]).asType(.bfloat16)
-        self.bias = try store.take("\(prefix).bias", shape: [channels]).asType(.bfloat16)
+        self.computeDType = store.computeDType
+        self.weight = try store.take("\(prefix).weight", shape: [channels]).asType(store.computeDType)
+        self.bias = try store.take("\(prefix).bias", shape: [channels]).asType(store.computeDType)
     }
 
     /// Matches `mlx.nn.GroupNorm(..., pytorch_compatible=True)` called on `x.astype(mx.float32)`
-    /// and cast back to `bfloat16`. Input `x` is NHWC `[B, H, W, C]`.
+    /// and cast back to the compute dtype. Input `x` is NHWC `[B, H, W, C]`.
     func callAsFunction(_ x: MLXArray) -> MLXArray {
         let xF32 = x.asType(.float32)
         let batch = xF32.dim(0)
@@ -43,13 +45,13 @@ private final class Flux2GroupNorm {
             .transposed(0, 2, 1, 3)
             .reshaped(batch, height, width, channels)
         let scaled = restored * weight.asType(.float32) + bias.asType(.float32)
-        return scaled.asType(.bfloat16)
+        return scaled.asType(computeDType)
     }
 }
 
 private final class Flux2Conv2D {
-    let weight: MLXArray  // [O, kH, kW, I], bf16
-    let bias: MLXArray    // [O], bf16
+    let weight: MLXArray  // [O, kH, kW, I], computeDType
+    let bias: MLXArray    // [O], computeDType
     let stride: IntOrPair
     let padding: IntOrPair
 
@@ -65,9 +67,9 @@ private final class Flux2Conv2D {
         let raw = try store.take(
             "\(prefix).weight",
             shape: [outChannels, inChannels, kernelSize, kernelSize]
-        ).asType(.bfloat16)
+        ).asType(store.computeDType)
         self.weight = transposeConv2DWeight(raw)
-        self.bias = try store.take("\(prefix).bias", shape: [outChannels]).asType(.bfloat16)
+        self.bias = try store.take("\(prefix).bias", shape: [outChannels]).asType(store.computeDType)
         self.stride = IntOrPair(stride)
         self.padding = IntOrPair(padding)
     }
@@ -79,12 +81,12 @@ private final class Flux2Conv2D {
 }
 
 private final class Flux2Linear {
-    let weight: MLXArray  // [O, I], bf16
-    let bias: MLXArray    // [O], bf16
+    let weight: MLXArray  // [O, I], computeDType
+    let bias: MLXArray    // [O], computeDType
 
     init(store: WeightStore, prefix: String, inFeatures: Int, outFeatures: Int) throws {
-        self.weight = try store.take("\(prefix).weight", shape: [outFeatures, inFeatures]).asType(.bfloat16)
-        self.bias = try store.take("\(prefix).bias", shape: [outFeatures]).asType(.bfloat16)
+        self.weight = try store.take("\(prefix).weight", shape: [outFeatures, inFeatures]).asType(store.computeDType)
+        self.bias = try store.take("\(prefix).bias", shape: [outFeatures]).asType(store.computeDType)
     }
 
     func callAsFunction(_ x: MLXArray) -> MLXArray {
@@ -396,7 +398,7 @@ private final class Flux2Decoder {
             h = block(h)
         }
         h = convNormOut(h.transposed(0, 2, 3, 1))
-        h = silu(h).asType(.bfloat16)
+        h = silu(h).asType(convNormOut.computeDType)
         h = convOut(h)
         return h.transposed(0, 3, 1, 2)
     }
@@ -614,7 +616,7 @@ private final class Flux2Decoder {
         var y = rows.asType(.float32).reshaped(batch, h, w, groups, groupSize)
         y = (y - mean.reshaped(batch, 1, 1, groups, 1)) * invStd.reshaped(batch, 1, 1, groups, 1)
         y = y.reshaped(batch, h, w, c) * norm.weight.asType(.float32) + norm.bias.asType(.float32)
-        return silu(y.asType(.bfloat16))
+        return silu(y.asType(norm.computeDType))
     }
 
     private static func joinStrips(_ parts: [MLXArray]) -> MLXArray {
@@ -676,7 +678,7 @@ private final class Flux2Encoder {
         }
         h = midBlock(h)
         h = convNormOut(h.transposed(0, 2, 3, 1))
-        h = silu(h).asType(.bfloat16)
+        h = silu(h).asType(convNormOut.computeDType)
         h = convOut(h)
         return h.transposed(0, 3, 1, 2)
     }
@@ -711,20 +713,23 @@ public final class Flux2VAE {
     private let decoder: Flux2Decoder
     private let quantConv: Flux2Conv2D
     private let postQuantConv: Flux2Conv2D
-    public let bnRunningMean: MLXArray  // [128], bf16
-    public let bnRunningVar: MLXArray   // [128], bf16
+    public let bnRunningMean: MLXArray  // [128], computeDType
+    public let bnRunningVar: MLXArray   // [128], computeDType
+    /// The dtype of the weights and activations (bfloat16 in production; the store's `computeDType`).
+    public let computeDType: DType
 
     public init(
         store: WeightStore,
         decoderBlockOutChannels: [Int] = [128, 256, 512, 512]
     ) throws {
         let lc = Self.latentChannels
+        self.computeDType = store.computeDType
         self.encoder = try Flux2Encoder(store: store)
         self.decoder = try Flux2Decoder(store: store, blockOutChannels: decoderBlockOutChannels)
         self.quantConv = try Flux2Conv2D(store: store, prefix: "quant_conv", inChannels: 2 * lc, outChannels: 2 * lc, kernelSize: 1, stride: 1, padding: 0)
         self.postQuantConv = try Flux2Conv2D(store: store, prefix: "post_quant_conv", inChannels: lc, outChannels: lc, kernelSize: 1, stride: 1, padding: 0)
-        self.bnRunningMean = try store.take("bn.running_mean", shape: [4 * lc]).asType(.bfloat16)
-        self.bnRunningVar = try store.take("bn.running_var", shape: [4 * lc]).asType(.bfloat16)
+        self.bnRunningMean = try store.take("bn.running_mean", shape: [4 * lc]).asType(store.computeDType)
+        self.bnRunningVar = try store.take("bn.running_var", shape: [4 * lc]).asType(store.computeDType)
         for entry in Self.skippedKeyPrefixes {
             store.skip(prefix: entry.prefix)
         }
@@ -732,9 +737,10 @@ public final class Flux2VAE {
 
     public convenience init(
         safetensors url: URL,
-        decoderBlockOutChannels: [Int] = [128, 256, 512, 512]
+        decoderBlockOutChannels: [Int] = [128, 256, 512, 512],
+        computeDType: DType = .bfloat16
     ) throws {
-        let store = try WeightStore(safetensors: url)
+        let store = try WeightStore(safetensors: url, computeDType: computeDType)
         try self.init(store: store, decoderBlockOutChannels: decoderBlockOutChannels)
         try store.finish()
     }
@@ -761,7 +767,7 @@ public final class Flux2VAE {
 
     /// Decodes `[B, 128, H/16, W/16]` packed latents (in `bfloat16`) to `[B, 3, H, W]` in `[-1, 1]`.
     public func decodePackedLatents(_ packedLatents: MLXArray) -> MLXArray {
-        decode(unpackPackedLatents(packedLatents.asType(.bfloat16)))
+        decode(unpackPackedLatents(packedLatents.asType(computeDType)))
     }
 
     /// Encodes `[B, 3, H, W]` (or `[B, 3, 1, H, W]`) image in `[-1, 1]` to `[B, 32, H/8, W/8]`.
@@ -784,7 +790,7 @@ public final class Flux2VAE {
             z = z[0..., 0..., 0, 0..., 0...]
         }
         if useStripDecode {
-            z = (z.asType(.bfloat16) / Self.scalingFactor) + Self.shiftFactor
+            z = (z.asType(computeDType) / Self.scalingFactor) + Self.shiftFactor
             let zNHWC = postQuantConv(z.transposed(0, 2, 3, 1))
             eval(zNHWC)
             return decoder.decodeStrips(zNHWC, stripRows: stripRows, attentionChunk: attentionChunk)

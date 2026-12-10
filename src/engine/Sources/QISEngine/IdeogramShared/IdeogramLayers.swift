@@ -110,8 +110,10 @@ final class IdeogramEmbedScalar {
     let mlpIn: IdeogramLinear
     let mlpOut: IdeogramLinear
     let sinusoidalFreq: MLXArray  // [dim/2], float32
+    let computeDType: DType
 
     init(store: WeightStore, prefix: String, dim: Int, rangeMin: Float = 0.0, rangeMax: Float = 1.0) throws {
+        self.computeDType = store.computeDType
         self.dim = dim
         self.rangeMin = rangeMin
         self.rangeMax = rangeMax
@@ -124,6 +126,7 @@ final class IdeogramEmbedScalar {
     }
 
     init(quantizedStore: QuantizedWeightStore, prefix: String, dim: Int, rangeMin: Float = 0.0, rangeMax: Float = 1.0) throws {
+        self.computeDType = quantizedStore.computeDType
         self.dim = dim
         self.rangeMin = rangeMin
         self.rangeMax = rangeMax
@@ -145,7 +148,7 @@ final class IdeogramEmbedScalar {
             widths[emb.ndim - 1] = IntOrPair((0, 1))
             emb = padded(emb, widths: widths)
         }
-        emb = emb.asType(.bfloat16)
+        emb = emb.asType(computeDType)
         emb = silu(mlpIn(emb))
         return mlpOut(emb)
     }
@@ -181,10 +184,11 @@ final class IdeogramMRoPE {
     let invFreq: MLXArray       // [headDim / 2], float32
     let axisSelector: MLXArray  // [headDim / 2], int32
 
-    init(headDim: Int, base: Int, mropeSection: [Int]) {
+    /// `inverseFrequencies` defaults to the table computed in double precision and rounded once (what the Ideogram 4 reference computes).
+    init(headDim: Int, base: Int, mropeSection: [Int], inverseFrequencies: MLXArray? = nil) {
         self.headDim = headDim
         let half = headDim / 2
-        self.invFreq = ropeInverseFrequencies(base: Double(base), dim: headDim)
+        self.invFreq = inverseFrequencies ?? ropeInverseFrequencies(base: Double(base), dim: headDim)
 
         var selector = [Int32](repeating: 0, count: half)
         for (axis, offset) in [(1, 1), (2, 2)] {

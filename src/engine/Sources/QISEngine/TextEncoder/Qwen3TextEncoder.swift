@@ -98,7 +98,7 @@ public final class Qwen3TextEncoder {
         self.embedTokensWeight = try quantizedStore.takeDense(
             "\(prefix)embed_tokens.weight",
             shape: [config.vocabSize, config.hiddenSize]
-        ).asType(.bfloat16)
+        ).asType(quantizedStore.computeDType)
 
         var loadedLayers: [Qwen3DecoderLayer] = []
         loadedLayers.reserveCapacity(config.numHiddenLayers)
@@ -150,14 +150,16 @@ public final class Qwen3TextEncoder {
         bits: Int,
         groupSize: Int = QuantizedWeightStore.defaultGroupSize,
         config: Qwen3TextConfig = .krea2,
-        mixedWidth8: Bool = false
+        mixedWidth8: Bool = false,
+        computeDType: DType? = nil
     ) throws {
         let store = try QuantizedWeightStore.loadPrequantizedShards(
             shardURLs: shardURLs,
             bits: bits,
             groupSize: groupSize,
-            denseDType: { _ in .bfloat16 },
-            mixedWidth8: mixedWidth8
+            denseDType: { _ in computeDType ?? .bfloat16 },
+            mixedWidth8: mixedWidth8,
+            computeDType: computeDType
         )
         try self.init(quantizedStore: store, config: config)
         try store.finish()

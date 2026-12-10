@@ -24,14 +24,17 @@ public final class Ideogram46Transformer {
     private let llmCondProj: IdeogramLinear
     private let tEmbedding: IdeogramEmbedScalar
     private let adalnProj: IdeogramLinear
-    private let embedImageIndicatorWeight: MLXArray  // [2, embDim], bf16
-    private let referenceLatentIndicatorWeight: MLXArray  // [2, embDim], bf16
+    private let embedImageIndicatorWeight: MLXArray  // [2, embDim], computeDType
+    private let referenceLatentIndicatorWeight: MLXArray  // [2, embDim], computeDType
+    /// The dtype every activation and dense weight of the forward pass has (bfloat16 in production).
+    public let computeDType: DType
     private let rotaryEmb: IdeogramMRoPE
     private let layers: [IdeogramTransformerBlock]
     private let finalLayer: IdeogramFinalLayer
 
     public init(quantizedStore: QuantizedWeightStore, config: Ideogram46Config = .default) throws {
         self.config = config
+        self.computeDType = quantizedStore.computeDType
         let headDim = config.headDim
 
         self.inputProj = try IdeogramLinear(  // ref: modeling:282
@@ -58,14 +61,15 @@ public final class Ideogram46Transformer {
         )
         self.embedImageIndicatorWeight = try quantizedStore.takeDense(  // ref: modeling:289
             "embed_image_indicator.weight", shape: [2, config.embDim]
-        ).asType(.bfloat16)
+        ).asType(quantizedStore.computeDType)
         self.referenceLatentIndicatorWeight = try quantizedStore.takeDense(  // ref: modeling:290
             "reference_latent_indicator.weight", shape: [2, config.embDim]
-        ).asType(.bfloat16)
+        ).asType(quantizedStore.computeDType)
         self.rotaryEmb = IdeogramMRoPE(  // ref: modeling:292-296
             headDim: headDim,
             base: config.ropeTheta,
-            mropeSection: config.mropeSection
+            mropeSection: config.mropeSection,
+            inverseFrequencies: Self.float32InverseFrequencies(base: config.ropeTheta, dim: headDim)
         )
 
         var loaded: [IdeogramTransformerBlock] = []
@@ -97,16 +101,30 @@ public final class Ideogram46Transformer {
         prequantizedShards shardURLs: [URL],
         bits: Int,
         groupSize: Int = QuantizedWeightStore.defaultGroupSize,
-        config: Ideogram46Config = .default
+        config: Ideogram46Config = .default,
+        computeDType: DType? = nil
     ) throws {
         let store = try QuantizedWeightStore.loadPrequantizedShards(
             shardURLs: shardURLs,
             bits: bits,
             groupSize: groupSize,
-            denseDType: { _ in .bfloat16 }
+            denseDType: { _ in computeDType ?? .bfloat16 },
+            computeDType: computeDType
         )
         try self.init(quantizedStore: store, config: config)
         try store.finish()
+    }
+
+    /// `1.0 / (base ** (torch.arange(0, dim, 2, dtype=float32) / dim))` evaluated in float32: the power is rounded to float32 and the
+    /// reciprocal is a float32 division. Rounding the reciprocal once from double precision instead moves 34 of the 128 frequencies by one
+    /// float32 ulp, which is up to 4e-3 rad at the image positions (65536 + n).
+    // ref: modeling_ideogram4_6.py:75-77 (the table stays float32: pipeline_ideogram4_6.py:239-242)
+    static func float32InverseFrequencies(base: Int, dim: Int) -> MLXArray {
+        let values = stride(from: 0, to: dim, by: 2).map { k -> Float in
+            let power = Float(Foundation.pow(Double(base), Double(Float(k) / Float(dim))))
+            return Float(1.0) / power
+        }
+        return MLXArray(values)
     }
 
     /// Velocity prediction.
@@ -146,6 +164,43 @@ public final class Ideogram46Transformer {
         useSegmentMask: Bool = true,
         recordLayers: Set<Int>
     ) -> Ideogram46TransformerTrace {
+        let prepared = prepare(
+            llmFeatures: llmFeatures, x: x, refLatents: refLatents, t: t,
+            positionIds: positionIds, segmentIds: segmentIds, indicator: indicator, useSegmentMask: useSegmentMask
+        )
+        var h = prepared.hidden
+        var recorded: [Int: MLXArray] = [:]
+        for idx in 0 ..< layers.count {  // ref: modeling:402-403
+            h = applyBlock(idx, h, prepared)
+            if recordLayers.contains(idx) {
+                eval(h)
+                recorded[idx] = h
+            }
+        }
+        return Ideogram46TransformerTrace(layers: recorded, output: finish(h, prepared))
+    }
+
+    /// Everything the blocks share: the embedded sequence (the input of block 0), the attention mask, the rotary tables and the
+    /// time-conditioning vector.
+    struct Prepared {
+        let hidden: MLXArray
+        let segmentMask: MLXArray?
+        let cos: MLXArray
+        let sin: MLXArray
+        let adalnInput: MLXArray
+    }
+
+    /// The embedding stage, `llm_cond_proj` / `ref_latent_proj` / `input_proj` and the indicator embeddings, up to the input of block 0.
+    func prepare(
+        llmFeatures: MLXArray,
+        x: MLXArray,
+        refLatents: MLXArray?,
+        t: MLXArray,
+        positionIds: MLXArray,
+        segmentIds: MLXArray,
+        indicator: MLXArray,
+        useSegmentMask: Bool
+    ) -> Prepared {
         precondition(x.dim(2) == config.inChannels, "x has \(x.dim(2)) channels, expected \(config.inChannels)")  // ref: modeling:350
         let batch = x.dim(0)
         let numText = llmFeatures.dim(1)
@@ -155,8 +210,8 @@ public final class Ideogram46Transformer {
         precondition(indicator.dim(1) == seqLen && positionIds.dim(1) == seqLen && segmentIds.dim(1) == seqLen,
                      "indicator/position/segment length must equal text + reference + image tokens (\(seqLen))")
 
-        // ref: modeling:352-360 (everything runs in the parameter dtype, bf16)
-        let dt = DType.bfloat16
+        // ref: modeling:352-360 (everything runs in the parameter dtype)
+        let dt = computeDType
         let xB = x.asType(dt)
         let tB = t.asType(dt)
         let llmB = llmFeatures.asType(dt)
@@ -215,17 +270,17 @@ public final class Ideogram46Transformer {
         } else {
             segmentMask = nil
         }
+        return Prepared(hidden: h, segmentMask: segmentMask, cos: cosVal, sin: sinVal, adalnInput: adalnInput)
+    }
 
-        var recorded: [Int: MLXArray] = [:]
-        for (idx, layer) in layers.enumerated() {  // ref: modeling:402-403
-            h = layer(h, segmentMask: segmentMask, cos: cosVal, sin: sinVal, adalnInput: adalnInput)
-            if recordLayers.contains(idx) {
-                eval(h)
-                recorded[idx] = h
-            }
-        }
-        let output = finalLayer(h, c: adalnInput).asType(.float32)  // ref: modeling:405-406
-        return Ideogram46TransformerTrace(layers: recorded, output: output)
+    /// One transformer block.
+    func applyBlock(_ index: Int, _ h: MLXArray, _ prepared: Prepared) -> MLXArray {
+        layers[index](h, segmentMask: prepared.segmentMask, cos: prepared.cos, sin: prepared.sin, adalnInput: prepared.adalnInput)
+    }
+
+    /// The final layer, in float32.
+    func finish(_ h: MLXArray, _ prepared: Prepared) -> MLXArray {
+        finalLayer(h, c: prepared.adalnInput).asType(.float32)  // ref: modeling:405-406
     }
 }
 

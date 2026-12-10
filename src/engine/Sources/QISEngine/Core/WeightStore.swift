@@ -23,8 +23,11 @@ public enum WeightError: Error, CustomStringConvertible, Equatable {
 public final class WeightStore {
     public private(set) var tensors: [String: MLXArray]
     private var used = Set<String>()
+    /// The dtype the consumers of this store compute in (and cast their weights to). bfloat16 is the production dtype.
+    public let computeDType: DType
 
-    public init(tensors: [String: MLXArray], prefix: String? = nil) {
+    public init(tensors: [String: MLXArray], prefix: String? = nil, computeDType: DType = .bfloat16) {
+        self.computeDType = computeDType
         if let prefix {
             self.tensors = tensors.filter { $0.key.hasPrefix(prefix) }
         } else {
@@ -32,7 +35,7 @@ public final class WeightStore {
         }
     }
 
-    public convenience init(safetensors urls: [URL], prefix: String? = nil) throws {
+    public convenience init(safetensors urls: [URL], prefix: String? = nil, computeDType: DType = .bfloat16) throws {
         var combined: [String: MLXArray] = [:]
         for url in urls {
             let loaded = try loadSafetensors(url)
@@ -41,11 +44,11 @@ public final class WeightStore {
                 combined[k] = v
             }
         }
-        self.init(tensors: combined)
+        self.init(tensors: combined, computeDType: computeDType)
     }
 
-    public convenience init(safetensors url: URL, prefix: String? = nil) throws {
-        try self.init(safetensors: [url], prefix: prefix)
+    public convenience init(safetensors url: URL, prefix: String? = nil, computeDType: DType = .bfloat16) throws {
+        try self.init(safetensors: [url], prefix: prefix, computeDType: computeDType)
     }
 
     public var count: Int { tensors.count }

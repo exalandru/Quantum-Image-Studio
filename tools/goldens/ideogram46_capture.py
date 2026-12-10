@@ -24,6 +24,20 @@ Parts (`--part`, repeatable or `all`):
   sampler  t / s values of the 12 steps (mu 1.25, std 2.25, alpha 0.25) at 512 and 1024, z0, the packed z at each step and z after the last step
   e2e      text-to-image 512 and 1024 (seed 42), edit at the size of `fixtures/edit_ref_landscape.png` with snapback off then on (PNG + tensors)
 
+Exact parts (`--part exact-vae|exact-transformer|exact-text`, written under `<out>/exact/`; they do not touch the bf16 goldens). The "q8 twin":
+the official reference, unmodified, in float32 on the CPU, fed the tensors of the bf16 goldens, with the weights of the CONVERTED model
+(`--converted`, a directory written by `qis-bench convert ideogram46`) loaded into it: every quantized Linear is dequantized from the
+converted safetensors bytes (`mx.dequantize` on float32 scales and biases), every dense tensor is copied. The Swift port in float32 holds
+exactly these weights, so its output must match the twin up to float32 rounding (the Ideogram 4 precedent: relative L2 1e-5).
+  exact-vae          official VAE weights (unquantized) in float32: decode of the fixed 512 latent, encode of both reference fixtures (moments + tokens)
+  exact-transformer  twin transformer on the golden inputs of `t2i_512` and `edit_nosnap`: input and output of all 34 blocks, the velocity, the rotary tables (cos, sin, inv_freq)
+  exact-substeps     (localisation) input and output of every sub-module of blocks 1, 10 and 22 of the twin on the `t2i_512` call, plus q, k, v and the
+                     attention output at the scaled-dot-product call (recorded by wrapping the reference's functions, never by editing them)
+  exact-sensitivity  (evidence) the twin run again with the input of block 0 multiplied by 1 + 6e-8 * N(0, 1) (about half a float32 ulp): how far such a
+                     rounding-level perturbation moves every block output and the velocity (`exact/sensitivity.json`)
+  exact-sampler      twin velocity of the 12 sampler calls of `t2i_512` (image tokens), fed the golden `z_in_NN` and the golden schedule
+  exact-text         twin Qwen3-VL language model: embedding output, the 13 taps and the stacked features for the text positions of `t2i_512` and `edit_nosnap`
+
 Noise: torch and MLX random streams are not the same. `z0` (float32, (1, N, 128)) is saved and fed to the Swift port; the Swift tests never
 rely on RNG parity.
 
@@ -50,6 +64,8 @@ PINNED_WEIGHTS_REVISION = "3293483fef40536b15b2edbb9696ecb870432493"
 DEFAULT_REF_REPO = Path.home() / ".hermes/cache/scratch/ideo46/gh"
 DEFAULT_WEIGHTS = Path("$QUANTUM_DEV_DATA/Ideogram46/Ideogram-4.6-dev")
 ALL_PARTS = ("prompt", "text", "refs", "vae", "block", "sampler", "e2e")
+EXACT_PARTS = ("exact-vae", "exact-transformer", "exact-text", "exact-substeps", "exact-sensitivity", "exact-sampler")
+DEFAULT_CONVERTED = Path("$QUANTUM_DEV_DATA/QIS/converted/ideogram46-parity")
 
 SEED = 42
 PROMPT_T2I = (
@@ -311,16 +327,363 @@ def vae_part(pipe, out_dir: Path) -> None:
         )
 
 
+
+# ---------------------------------------------------------------------------------------------------------------------------------------
+# Exact parts: the float32 CPU reference, optionally holding the weights of the converted (quantized) model
+# ---------------------------------------------------------------------------------------------------------------------------------------
+
+
+def converted_tensors(converted: Path, component: str):
+    """Yields (name, mx.array) of every tensor of a converted component (all shards), lazily loaded."""
+    import mlx.core as mx
+
+    for shard in sorted((converted / component).glob("*.safetensors")):
+        for name, array in mx.load(str(shard)).items():
+            yield name, array
+
+
+def load_converted_into(module, converted: Path, component: str, *, name_prefix: str = "", skip_missing_ok: tuple[str, ...] = ()) -> dict:
+    """Overwrites the parameters of `module` with the weights of the converted model, as float32.
+
+    A quantized Linear (`X.weight` uint32 + `X.scales` + `X.biases`) is dequantized by MLX from the stored bytes with its scales and biases
+    widened to float32 (the group size and bit width come from the stored shapes and are checked against `qis-model.json`), so the
+    product `scales * q + biases` is evaluated in float32. Every other tensor is copied. Returns a coverage report; any parameter of the
+    module that the converted model does not provide, or the converted model provides but the module lacks, is listed.
+    """
+    import mlx.core as mx
+    import torch
+
+    manifest = json.loads((converted / "qis-model.json").read_text())
+    comp = manifest["components"][component]
+    bits, group = int(comp["bits"]), int(comp["groupSize"])
+    params = dict(module.state_dict())
+    seen: set[str] = set()
+    quantized = dense = 0
+    tensors = dict(converted_tensors(converted, component))
+    for name in sorted(tensors):
+        if name.endswith(".scales") or name.endswith(".biases") and name[: -len(".biases")] + ".scales" in tensors:
+            continue
+        if name.endswith(".weight") and name[: -len(".weight")] + ".scales" in tensors:
+            prefix = name[: -len(".weight")]
+            wq, scales, qb = tensors[name], tensors[prefix + ".scales"], tensors[prefix + ".biases"]
+            assert wq.shape[-1] * 32 // bits == scales.shape[-1] * group, (name, wq.shape, scales.shape, bits, group)
+            full = mx.dequantize(wq, scales.astype(mx.float32), qb.astype(mx.float32), group_size=group, bits=bits)
+            assert full.dtype == mx.float32, full.dtype
+            value = torch.from_numpy(np.array(full))
+            quantized += 1
+        else:
+            value = torch.from_numpy(np.array(tensors[name].astype(mx.float32)))
+            dense += 1
+        target = name_prefix + name
+        if target not in params:
+            seen.add("EXTRA " + target)
+            continue
+        assert tuple(params[target].shape) == tuple(value.shape), (target, params[target].shape, value.shape)
+        with torch.no_grad():
+            params[target].copy_(value)
+        seen.add(target)
+    missing = sorted(k for k in params if k not in seen and not any(k.endswith(s) or k.startswith(s) for s in skip_missing_ok))
+    extra = sorted(k for k in seen if k.startswith("EXTRA "))
+    print(f"  converted {component}: bits {bits} group {group}, {quantized} quantized Linears dequantized, {dense} dense tensors copied, "
+          f"{len(missing)} parameters not provided, {len(extra)} converted tensors without a parameter")
+    if missing:
+        print("   not provided (first 10):", missing[:10])
+    if extra:
+        print("   no parameter (first 10):", extra[:10])
+    return {"quantized": quantized, "dense": dense, "missing": missing, "extra": extra, "bits": bits, "group": group}
+
+
+def exact_vae_part(args, out_dir: Path) -> None:
+    """Float32 CPU: official (unquantized) VAE; decode of the fixed 512 latent and encode of both reference fixtures."""
+    import torch
+    from PIL import Image
+    from safetensors.numpy import load_file
+    from types import SimpleNamespace
+    from ideogram4.latent_norm import get_latent_norm
+    from ideogram4.modeling_ideogram4_6 import Ideogram4_6Config
+    from ideogram4.pipeline_ideogram4_6 import Ideogram4_6Pipeline, Ideogram4_6PipelineConfig, _load_autoencoder, _resolve_weights_file
+
+    config = Ideogram4_6PipelineConfig(weights_repo=str(args.weights))
+    ae = _load_autoencoder(_resolve_weights_file(config.weights_repo, config.autoencoder_filename), torch.device("cpu"), torch.float32)
+    shift, scale = get_latent_norm()
+    exact = out_dir / "exact"
+    # The pipeline's own `_encode_reference_image` / decode arithmetic, called unbound on a minimal holder (no text encoder, no transformer).
+    pipe = Ideogram4_6Pipeline.__new__(Ideogram4_6Pipeline)
+    pipe.autoencoder, pipe.config, pipe.device, pipe.dtype = ae, config, torch.device("cpu"), torch.float32
+    pipe.latent_shift, pipe.latent_scale = shift, scale
+    pipe.conditional_transformer = SimpleNamespace(config=Ideogram4_6Config())  # `_ae_channels` reads in_channels only
+    with torch.no_grad():
+        g = load_file(str(out_dir / "vae_decode_512.safetensors"))
+        z = torch.from_numpy(g["latent_packed"])
+        grid = 512 // 16
+        z_dev = z * pipe.latent_scale + pipe.latent_shift
+        decoded = ae.decoder(z_dev.view(1, grid, grid, 2, 2, 32).permute(0, 5, 1, 3, 2, 4).contiguous().view(1, 32, grid * 2, grid * 2))
+        save(exact / "vae_decode_512.safetensors", {"latent_packed": z, "decoded": decoded})
+        for path in REFERENCES:
+            image = Image.open(path).convert("RGB")
+            w, h = pipe._snap_reference_size(image.size)
+            if (w, h) != image.size:
+                image = image.resize((w, h), Image.Resampling.BICUBIC)
+            pixels = torch.frombuffer(bytearray(image.tobytes()), dtype=torch.uint8).view(h, w, 3).permute(2, 0, 1)[None].to(torch.float32)
+            x = pixels / 127.5 - 1.0
+            moments = ae.encoder(x)
+            tokens, grid_hw = pipe._encode_reference_image(Image.open(path))
+            save(exact / f"vae_encode_{path.stem}.safetensors", {"input": x, "moments": moments, "ref_tokens": tokens, "grid": torch.tensor(grid_hw)})
+
+
+def exact_transformer_part(args, out_dir: Path) -> None:
+    """Float32 CPU twin transformer on the golden inputs: input and output of every block, and the velocity."""
+    import torch
+    from safetensors.numpy import load_file
+    from ideogram4.modeling_ideogram4_6 import Ideogram4_6Config
+    from ideogram4.pipeline_ideogram4_6 import Ideogram4_6PipelineConfig, _build_transformer, _load_indexed_or_single_state_dict
+
+    config = Ideogram4_6PipelineConfig(weights_repo=str(args.weights))
+    sd = _load_indexed_or_single_state_dict(str(args.weights), config.conditional_index_filename)
+    model = _build_transformer(Ideogram4_6Config(), sd, torch.device("cpu"), torch.float32)
+    del sd
+    report = load_converted_into(model, args.converted, "transformer")
+    assert not report["missing"] and not report["extra"], report
+    exact = out_dir / "exact"
+    blocks: dict[int, dict] = {}
+
+    def make_hook(i):
+        def hook(module, a, kw, output):
+            blocks[i] = {"in": (a[0] if a else kw["x"]).detach().numpy().copy(), "out": output.detach().numpy().copy()}
+
+        return hook
+
+    for i, layer in enumerate(model.layers):
+        layer.register_forward_hook(make_hook(i), with_kwargs=True)
+    rotary: dict = {}
+    model.rotary_emb.register_forward_hook(lambda m, a, o: rotary.update(cos=o[0].detach().numpy().copy(), sin=o[1].detach().numpy().copy()))
+    for name in ("t2i_512", "edit_nosnap"):
+        g = load_file(str(out_dir / f"{name}.transformer.safetensors"))
+        kw = {k[len("in."):]: torch.from_numpy(v) for k, v in g.items() if k.startswith("in.")}
+        blocks.clear()
+        t0 = time.perf_counter()
+        with torch.no_grad():
+            v = model(**kw)
+        tensors = {"velocity": v, "rotary.cos": rotary["cos"], "rotary.sin": rotary["sin"], "rotary.inv_freq": model.rotary_emb.inv_freq}
+        for i, io in sorted(blocks.items()):
+            tensors[f"block_{i:02d}.in"] = io["in"]
+            tensors[f"block_{i:02d}.out"] = io["out"]
+        save(exact / f"{name}.transformer.safetensors", tensors)
+        print(f"  {name}: {time.perf_counter() - t0:.0f}s")
+
+
+def exact_substeps_part(args, out_dir: Path) -> None:
+    """Sub-step values of a few twin blocks, to localise a difference found by the per-block comparison."""
+    import torch
+    from safetensors.numpy import load_file
+    import ideogram4.modeling_ideogram4_6 as modeling
+    from ideogram4.modeling_ideogram4_6 import Ideogram4_6Config
+    from ideogram4.pipeline_ideogram4_6 import Ideogram4_6PipelineConfig, _build_transformer, _load_indexed_or_single_state_dict
+
+    config = Ideogram4_6PipelineConfig(weights_repo=str(args.weights))
+    sd = _load_indexed_or_single_state_dict(str(args.weights), config.conditional_index_filename)
+    model = _build_transformer(Ideogram4_6Config(), sd, torch.device("cpu"), torch.float32)
+    del sd
+    report = load_converted_into(model, args.converted, "transformer")
+    assert not report["missing"] and not report["extra"], report
+    kept = (1, 10, 22)
+    rec: dict[str, np.ndarray] = {}
+    state = {"block": None}
+    names = ("adaln_modulation", "attention_norm1", "attention.qkv", "attention.norm_q", "attention.norm_k", "attention.o", "attention_norm2",
+             "ffn_norm1", "feed_forward.w1", "feed_forward.w2", "feed_forward.w3", "ffn_norm2")
+
+    def hook(tag):
+        def fn(module, a, kw, output):
+            rec[tag + ".in"] = (a[0] if a else next(iter(kw.values()))).detach().numpy().copy()
+            rec[tag + ".out"] = output.detach().numpy().copy()
+        return fn
+
+    for i in kept:
+        layer = model.layers[i]
+        for n in names:
+            module = layer.get_submodule(n)
+            module.register_forward_hook(hook(f"b{i:02d}.{n}"), with_kwargs=True)
+
+        def pre(module, a, kw, i=i):
+            state["block"] = i
+            rec[f"b{i:02d}.cos"] = kw["cos"].detach().numpy().copy()
+            rec[f"b{i:02d}.sin"] = kw["sin"].detach().numpy().copy()
+            rec[f"b{i:02d}.adaln_input"] = kw["adaln_input"].detach().numpy().copy()
+            return None
+
+        layer.register_forward_pre_hook(pre, with_kwargs=True)
+        layer.register_forward_hook(lambda m, a, kw, o, i=i: state.__setitem__("block", None), with_kwargs=True)
+
+    real_sdpa, real_rope = modeling.F.scaled_dot_product_attention, modeling._apply_rotary_pos_emb
+
+    def sdpa(q, k, v, *a, **kw):
+        out = real_sdpa(q, k, v, *a, **kw)
+        b = state["block"]
+        if b is not None:
+            for n, t in (("q", q), ("k", k), ("v", v), ("out", out)):
+                rec[f"b{b:02d}.sdpa.{n}"] = t.detach().numpy().copy()
+        return out
+
+    def rope(q, k, cos, sin):
+        b = state["block"]
+        if b is not None:
+            rec[f"b{b:02d}.rope.q_in"], rec[f"b{b:02d}.rope.k_in"] = q.detach().numpy().copy(), k.detach().numpy().copy()
+        return real_rope(q, k, cos, sin)
+
+    modeling.F.scaled_dot_product_attention = sdpa  # F is torch.nn.functional: restored below
+    modeling._apply_rotary_pos_emb = rope
+    try:
+        g = load_file(str(out_dir / "t2i_512.transformer.safetensors"))
+        kw = {k[len("in."):]: torch.from_numpy(v) for k, v in g.items() if k.startswith("in.")}
+        with torch.no_grad():
+            model(**kw)
+    finally:
+        modeling.F.scaled_dot_product_attention = real_sdpa
+        modeling._apply_rotary_pos_emb = real_rope
+    save(out_dir / "exact" / "t2i_512.substeps.safetensors", rec)
+
+
+def exact_sensitivity_part(args, out_dir: Path) -> None:
+    """How much a float32-rounding-sized perturbation of the input of block 0 changes the outputs of the twin."""
+    import torch
+    from safetensors.numpy import load_file
+    from ideogram4.modeling_ideogram4_6 import Ideogram4_6Config
+    from ideogram4.pipeline_ideogram4_6 import Ideogram4_6PipelineConfig, _build_transformer, _load_indexed_or_single_state_dict
+
+    config = Ideogram4_6PipelineConfig(weights_repo=str(args.weights))
+    sd = _load_indexed_or_single_state_dict(str(args.weights), config.conditional_index_filename)
+    model = _build_transformer(Ideogram4_6Config(), sd, torch.device("cpu"), torch.float32)
+    del sd
+    report = load_converted_into(model, args.converted, "transformer")
+    assert not report["missing"] and not report["extra"], report
+    outs: dict[int, np.ndarray] = {}
+    for i, layer in enumerate(model.layers):
+        layer.register_forward_hook(lambda m, a, kw, o, i=i: outs.__setitem__(i, o.detach().numpy().copy()), with_kwargs=True)
+    noise_scale = 6e-8
+    state = {"on": False, "seed": 0}
+
+    def perturb(module, a, kw):
+        if not state["on"]:
+            return None
+        gen = torch.Generator().manual_seed(state["seed"])
+        x = a[0] if a else kw["x"]
+        x = x * (1 + noise_scale * torch.randn(x.shape, generator=gen))
+        return ((x,) + tuple(a[1:]), kw) if a else ((), {**kw, "x": x})
+
+    model.layers[0].register_forward_pre_hook(perturb, with_kwargs=True)
+    result: dict = {"noise_relative": noise_scale}
+    cases = {}
+    for name in ("t2i_512", "edit_nosnap"):
+        g = load_file(str(out_dir / f"{name}.transformer.safetensors"))
+        cases[name] = {k[len("in."):]: torch.from_numpy(v) for k, v in g.items() if k.startswith("in.")}
+    samp = load_file(str(out_dir / "t2i_512.sampler.safetensors"))  # sampler step 2 of the text-to-image run (as `exact-sampler`)
+    kw0 = cases["t2i_512"]
+    cond_len = int((kw0["indicator"][0] != 2).sum())
+    z = torch.from_numpy(samp["z_in_02"])
+    cases["t2i_512_sampler_step02"] = {**kw0, "x": torch.cat([torch.zeros(1, cond_len, z.shape[-1]), z], dim=1),
+                                       "t": torch.from_numpy(samp["t_values"][len(samp["t_values"]) - 3 : len(samp["t_values"]) - 2]).clone()}
+    for name, kw in cases.items():
+        state["on"] = False
+        with torch.no_grad():
+            base_v = model(**kw).numpy()
+        base = {i: o for i, o in outs.items()}
+        rows = []
+        for seed in (1, 2):
+            state["on"], state["seed"] = True, seed
+            with torch.no_grad():
+                v = model(**kw).numpy()
+            rel = lambda a, b: float(np.linalg.norm(a - b) / np.linalg.norm(b))
+            rows.append({"seed": seed, "blocks": [rel(outs[i], base[i]) for i in range(len(base))], "velocity": rel(v, base_v)})
+        result[name] = rows
+        print(f"  {name}: perturbed vs unperturbed relL2, block 0 {rows[0]['blocks'][0]:.2e}, block 29 {rows[0]['blocks'][29]:.2e}, block 33 "
+              f"{rows[0]['blocks'][33]:.2e}, velocity {rows[0]['velocity']:.2e}")
+    (out_dir / "exact" / "sensitivity.json").write_text(json.dumps(result, indent=1))
+
+
+def exact_sampler_part(args, out_dir: Path) -> None:
+    """Twin velocities for the 12 sampler calls of `t2i_512`, from the golden latents of each step."""
+    import torch
+    from safetensors.numpy import load_file
+    from ideogram4.modeling_ideogram4_6 import Ideogram4_6Config
+    from ideogram4.pipeline_ideogram4_6 import Ideogram4_6PipelineConfig, _build_transformer, _load_indexed_or_single_state_dict
+
+    config = Ideogram4_6PipelineConfig(weights_repo=str(args.weights))
+    sd = _load_indexed_or_single_state_dict(str(args.weights), config.conditional_index_filename)
+    model = _build_transformer(Ideogram4_6Config(), sd, torch.device("cpu"), torch.float32)
+    del sd
+    report = load_converted_into(model, args.converted, "transformer")
+    assert not report["missing"] and not report["extra"], report
+    base = load_file(str(out_dir / "t2i_512.transformer.safetensors"))
+    samp = load_file(str(out_dir / "t2i_512.sampler.safetensors"))
+    kw = {k[len("in."):]: torch.from_numpy(v) for k, v in base.items() if k.startswith("in.")}
+    cond_len = int((kw["indicator"][0] != 2).sum())  # text + reference positions precede the image tokens
+    steps = len(samp["t_values"])
+    out = {}
+    for step in range(steps):
+        z = torch.from_numpy(samp[f"z_in_{step:02d}"])
+        x = torch.cat([torch.zeros(1, cond_len, z.shape[-1]), z], dim=1)
+        call = {**kw, "x": x, "t": torch.from_numpy(samp["t_values"][steps - 1 - step : steps - step]).clone()}
+        with torch.no_grad():
+            v = model(**call)
+        out[f"v_{step:02d}"] = v[:, cond_len:]
+        print(f"  step {step}", flush=True)
+    save(out_dir / "exact" / "t2i_512.sampler.safetensors", out)
+
+
+def exact_text_part(args, out_dir: Path) -> None:
+    """Float32 CPU twin Qwen3-VL language model: embedding output, the 13 taps and the stacked features, for two golden prompts."""
+    import torch
+    from safetensors.numpy import load_file
+    from ideogram4.pipeline_ideogram4_6 import Ideogram4_6Pipeline, Ideogram4_6PipelineConfig, _load_qwen3_vl
+
+    config = Ideogram4_6PipelineConfig(weights_repo=str(args.weights))
+    _, text_encoder = _load_qwen3_vl(
+        str(args.weights), torch.device("cpu"), torch.float32,
+        tokenizer_subfolder=config.tokenizer_subfolder, text_encoder_subfolder=config.text_encoder_subfolder,
+    )
+    # The converted model keeps the language tower only (no vision tower, no final norm): those parameters keep the official values.
+    report = load_converted_into(text_encoder, args.converted, "text_encoder", skip_missing_ok=("visual.", "language_model.norm."))
+    assert not report["missing"] and not report["extra"], report
+    pipe = Ideogram4_6Pipeline.__new__(Ideogram4_6Pipeline)
+    pipe.text_encoder, pipe.device, pipe.dtype = text_encoder, torch.device("cpu"), torch.float32
+    taps_seen: dict = {}
+    orig = pipe._get_qwen3_vl_embeddings
+
+    def taps(token_ids, attention_mask, pos_2d):
+        out = orig(token_ids, attention_mask, pos_2d)
+        taps_seen["taps"] = [t.detach() for t in out]
+        return out
+
+    pipe._get_qwen3_vl_embeddings = taps
+    exact = out_dir / "exact"
+    for name in ("t2i_512", "edit_nosnap"):
+        g = load_file(str(out_dir / f"{name}.prompt.safetensors"))
+        token_ids, tpos, indicator = (torch.from_numpy(g[k]) for k in ("token_ids", "text_position_ids", "indicator"))
+        n_text = int((indicator[0] == 3).sum())
+        t0 = time.perf_counter()
+        with torch.no_grad():
+            features = pipe._encode_text(token_ids, tpos, indicator)
+            embeds = text_encoder.language_model.embed_tokens(token_ids)
+        tensors = {f"tap_{i:02d}": t[0, :n_text] for i, t in zip(pipe_layers(), taps_seen["taps"])}
+        tensors["llm_features"] = features[0, :n_text]
+        tensors["embed"] = embeds[0, :n_text]
+        save(exact / f"{name}.text.safetensors", tensors)
+        print(f"  {name}: {time.perf_counter() - t0:.0f}s")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--part", action="append", choices=(*ALL_PARTS, "all"), default=None)
+    ap.add_argument("--part", action="append", choices=(*ALL_PARTS, *EXACT_PARTS, "all"), default=None)
+    ap.add_argument("--converted", type=Path, default=DEFAULT_CONVERTED, help="converted model directory the exact parts take their weights from")
     ap.add_argument("--device", choices=("cpu", "mps"), default="mps")
     ap.add_argument("--dtype", choices=("fp32", "bf16"), default="bf16")
     ap.add_argument("--ref-repo", type=Path, default=DEFAULT_REF_REPO)
     ap.add_argument("--weights", type=Path, default=DEFAULT_WEIGHTS)
     args = ap.parse_args()
     parts = set(ALL_PARTS) if not args.part or "all" in args.part else set(args.part)
+    exact_parts = parts & set(EXACT_PARTS)
+    parts -= exact_parts
 
     commit = check_reference_checkout(args.ref_repo)
     sys.path.insert(0, str(args.ref_repo / "src"))
@@ -343,7 +706,22 @@ def main() -> None:
         "rope": "mrope inv_freq kept in float32 (pipeline_ideogram4_6.py:239-242); HF Qwen3VLTextRotaryEmbedding casts cos/sin to the activation dtype",
         "parts": sorted(parts),
     }
-    (args.out / "meta.json").write_text(json.dumps(meta, indent=2))
+    if parts:
+        (args.out / "meta.json").write_text(json.dumps(meta, indent=2))
+    if exact_parts:
+        import mlx.core as mx
+
+        mx.set_default_device(mx.cpu)
+        torch.set_grad_enabled(False)
+        (args.out / "exact").mkdir(exist_ok=True)
+        (args.out / "exact" / "meta.json").write_text(json.dumps({**meta, "parts": sorted(exact_parts), "device": "cpu", "dtype": "fp32", "converted": str(args.converted)}, indent=2))
+        for part, fn in (("exact-vae", exact_vae_part), ("exact-transformer", exact_transformer_part), ("exact-substeps", exact_substeps_part), ("exact-sensitivity", exact_sensitivity_part), ("exact-sampler", exact_sampler_part), ("exact-text", exact_text_part)):
+            if part in exact_parts:
+                print(part, flush=True)
+                fn(args, args.out)
+    if not parts:
+        print("done")
+        return
 
     pipe = load_pipeline(args)
 

@@ -27,13 +27,15 @@ public final class Ideogram46PromptEncoder {
         tokenizer: any Tokenizer,
         prequantizedShards: [URL],
         bits: Int,
-        groupSize: Int = QuantizedWeightStore.defaultGroupSize
+        groupSize: Int = QuantizedWeightStore.defaultGroupSize,
+        computeDType: DType? = nil
     ) throws {
         let encoder = try Qwen3TextEncoder(
             prequantizedShards: prequantizedShards,
             bits: bits,
             groupSize: groupSize,
-            config: .ideogram46
+            config: .ideogram46,
+            computeDType: computeDType
         )
         self.init(tokenizer: tokenizer, encoder: encoder)
     }

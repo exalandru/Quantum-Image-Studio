@@ -79,7 +79,7 @@ public enum Ideogram46ReferenceImages {
         return (tokens, (gh, gw))
     }
 
-    /// Encodes one reference: snap to the 32-pixel grid (bicubic resize when needed), `x = pixels / 127.5 - 1`, VAE encoder in bf16,
+    /// Encodes one reference: snap to the 32-pixel grid (bicubic resize when needed), `x = pixels / 127.5 - 1`, VAE encoder in the VAE's compute dtype (bfloat16 in production),
     /// first 32 channels (mean) as float32, then `normalizeAndGroup`.
     // ref: pipeline_ideogram4_6.py:536-577
     public static func encode(_ image: RGBImageU8, vae: Flux2VAE, limits: Ideogram46Limits = .default) -> Ideogram46Reference {
@@ -97,7 +97,7 @@ public enum Ideogram46ReferenceImages {
         for i in 0 ..< floats.count {
             floats[i] = Float(work.rgb[i]) / 127.5 - 1.0  // ref: :555 (`x / 127.5 - 1.0`)
         }
-        let x = MLXArray(floats, [1, work.height, work.width, 3]).transposed(0, 3, 1, 2).asType(.bfloat16)
+        let x = MLXArray(floats, [1, work.height, work.width, 3]).transposed(0, 3, 1, 2).asType(vae.computeDType)
         let moments = vae.encode(x)  // (1, 32, h/8, w/8): the mean half of the moments
         let z = moments[0].asType(.float32)
         let (tokens, grid) = normalizeAndGroup(z, limits: limits)

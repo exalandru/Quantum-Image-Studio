@@ -105,13 +105,18 @@ public final class QuantizedWeightStore {
     private var usedKeys: Set<String> = []
 
     public let totalLoadedKeys: Int
+    /// The dtype the consumers of this store compute in. A quantized Linear computes in the dtype of its scales, so the loader
+    /// stores the scales and quantization biases in this dtype. bfloat16 is the production dtype.
+    public let computeDType: DType
 
     public init(
         dense: [String: MLXArray],
         quant: [String: QuantizedWeight],
         groupSize: Int = QuantizedWeightStore.defaultGroupSize,
-        bits: Int = QuantizedWeightStore.defaultBits
+        bits: Int = QuantizedWeightStore.defaultBits,
+        computeDType: DType = .bfloat16
     ) {
+        self.computeDType = computeDType
         self.dense = dense
         self.quant = quant
         self.groupSize = groupSize
@@ -147,8 +152,12 @@ public final class QuantizedWeightStore {
         groupSize: Int = QuantizedWeightStore.defaultGroupSize,
         isKeyNeeded: ((String) -> Bool)? = nil,
         denseDType: ((String) -> DType)? = nil,
-        mixedWidth8: Bool = false
+        mixedWidth8: Bool = false,
+        computeDType requestedComputeDType: DType? = nil
     ) throws -> QuantizedWeightStore {
+        // nil (every production caller): the scales and quantization biases keep the dtype they are stored in (bfloat16 in the published
+        // format) and consumers compute in bfloat16, exactly as before. A dtype: the scales and biases are cast to it.
+        let computeDType = requestedComputeDType ?? .bfloat16
         var dense: [String: MLXArray] = [:]
         var quant: [String: QuantizedWeight] = [:]
         var checkedFacts = false
@@ -195,13 +204,15 @@ public final class QuantizedWeightStore {
                     try Self.verifyQuantization(prefix: prefix, packed: wq, scales: scales, bits: bits, groupSize: groupSize)
                     checkedFacts = true
                 }
-                eval(wq, scales)
-                if let qBiases { eval(qBiases) }
+                let scalesOut = requestedComputeDType.map { scales.asType($0) } ?? scales
+                let qBiasesOut = requestedComputeDType.flatMap { dt in qBiases.map { $0.asType(dt) } } ?? qBiases
+                eval(wq, scalesOut)
+                if let qBiasesOut { eval(qBiasesOut) }
                 let origShape = [wq.dim(0), scales.dim(1) * groupSize]
                 quant[wKey] = QuantizedWeight(
                     wq: wq,
-                    scales: scales,
-                    biases: qBiases,
+                    scales: scalesOut,
+                    biases: qBiasesOut,
                     originalShape: origShape,
                     bits: ownBits
                 )
@@ -244,7 +255,8 @@ public final class QuantizedWeightStore {
             dense: dense,
             quant: quant,
             groupSize: groupSize,
-            bits: bits
+            bits: bits,
+            computeDType: computeDType
         )
     }
 
@@ -378,7 +390,7 @@ public final class QuantizedWeightStore {
                 linearBias: bias,
                 groupSize: groupSize,
                 bits: q.bits ?? bits,
-                dtype: .bfloat16
+                dtype: computeDType
             )
         }
         let w = try takeDense(wKey, shape: expectedShape)

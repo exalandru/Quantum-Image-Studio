@@ -74,9 +74,9 @@ public enum IdeogramLatentNorm {
         1.80029087, 1.67591476, 1.65655173, 1.68533454,
     ]
 
-    /// `z * scale + shift`, unpatchify `(B, gh, gw, 2, 2, 32) -> (B, 32, 2gh, 2gw)`, cast to bfloat16.
+    /// `z * scale + shift`, unpatchify `(B, gh, gw, 2, 2, 32) -> (B, 32, 2gh, 2gw)`, cast to `dtype` (bfloat16 in production).
     // ref: pipeline_ideogram4_6.py:960-978 (`_decode`)
-    public static func unpack(_ latents: MLXArray, gridH: Int, gridW: Int) -> MLXArray {
+    public static func unpack(_ latents: MLXArray, gridH: Int, gridW: Int, dtype: DType = .bfloat16) -> MLXArray {
         let batchSize = latents.dim(0)
         let shiftArr = MLXArray(shift).asType(latents.dtype).reshaped(1, 1, 128)
         let scaleArr = MLXArray(scale).asType(latents.dtype).reshaped(1, 1, 128)
@@ -85,7 +85,7 @@ public enum IdeogramLatentNorm {
         x = x.reshaped(batchSize, gridH, gridW, 2, 2, aeChannels)
         x = x.transposed(0, 5, 1, 3, 2, 4)
         x = x.reshaped(batchSize, aeChannels, gridH * 2, gridW * 2)
-        return x.asType(.bfloat16)
+        return x.asType(dtype)
     }
 
     /// `z ~ N(0, 1)` of shape `(1, gridH * gridW, 128)` float32 (one grid cell = 16 x 16 pixels).
