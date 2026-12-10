@@ -5,20 +5,36 @@ import UniformTypeIdentifiers
 
 struct ComposerView: View {
     @Bindable var app: AppModel
+    /// The Light Table's one-row composer: medium pair, model, Style and settings as icons, one-line prompt, Generate.
+    var compact: Bool = false
     @State private var isDropTargeted = false
     @State private var pasteMonitor: Any?
 
-    private var model: ModelEntry { app.selectedModel }
+    private var model: ModelEntry { app.composerModel }
+    private var isVideo: Bool { app.composerMedium == .video }
+
+    /// The Context / References row shows in the full composer, and in the compact one only while something is attached.
+    private var showsContextRow: Bool {
+        guard compact else { return true }
+        return isVideo ? app.videoComposer.firstFrame != nil || app.videoComposer.lastFrame != nil : !app.composerReferenceFilenames.isEmpty
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.s1 + 2) {
-            contextRow
+            if showsContextRow {
+                // Above the prompt panel: the reference picker opens from this row and has to draw over it.
+                contextRow.zIndex(app.showRefPicker ? 5 : 0)
+            }
+
+            HStack(alignment: .top, spacing: Theme.s2) {
+                MediumSelector(app: app, compact: compact)
 
             VStack(alignment: .leading, spacing: Theme.s2) {
                 // Prompt input
                 // A growing TextField, not a TextEditor: NSTextView draws a legacy scroller track when the
                 // system shows scroll bars always (mouse attached), and SwiftUI cannot hide it.
-                TextField("", text: $app.prompt, prompt: Text("Describe the image…").foregroundStyle(Theme.faint), axis: .vertical)
+                if !compact {
+                TextField("", text: $app.prompt, prompt: Text(app.composerPlaceholder).foregroundStyle(Theme.faint), axis: .vertical)
                     .textFieldStyle(.plain)
                     .font(Theme.fontMD())
                     .foregroundStyle(Theme.text)
@@ -31,6 +47,7 @@ struct ComposerView: View {
                     RoundedRectangle(cornerRadius: Theme.radius)
                         .stroke(app.promptError ? Theme.down : .clear, lineWidth: 1)
                 )
+                }
 
                 // Controls row
                 HStack(spacing: Theme.s2) {
@@ -53,7 +70,7 @@ struct ComposerView: View {
                                 .foregroundStyle(Theme.muted)
                         }
                         .padding(.horizontal, 12)
-                        .frame(minWidth: 168)
+                        .frame(minWidth: compact ? 150 : 168)
                         .frame(height: Theme.controlH)
                         .background(RoundedRectangle(cornerRadius: Theme.radius).fill(Theme.sunken))
                         .overlay(RoundedRectangle(cornerRadius: Theme.radius).stroke(Theme.line, lineWidth: 1))
@@ -70,8 +87,8 @@ struct ComposerView: View {
                     }
 
                     // Style button right beside the model picker (Krea 2 Turbo only) + upward popover
-                    if app.supportsStyles {
-                        StyleButton(app: app)
+                    if app.supportsStyles && !isVideo {
+                        StyleButton(app: app, compact: compact)
                     }
 
                     // Generation settings button + upward popover
@@ -85,57 +102,83 @@ struct ComposerView: View {
                             Image(systemName: "slider.horizontal.3")
                                 .font(.system(size: Theme.icon, weight: .regular))
                                 .foregroundStyle(Theme.muted)
-                            Text(app.composerSettingsSummary)
-                                .font(Theme.fontSM())
-                                .foregroundStyle(Theme.text)
-                                .lineLimit(1)
+                            if !compact {
+                                Text(app.composerSettingsLabel)
+                                    .font(Theme.fontSM())
+                                    .foregroundStyle(Theme.text)
+                                    .lineLimit(1)
+                            }
                         }
                     }
-                    .buttonStyle(QISButtonStyle(kind: .normal, size: .l))
+                    .buttonStyle(QISButtonStyle(kind: .normal, size: .l, iconOnly: compact))
                     .accessibilityIdentifier("composer.settings")
                     .trackControlFrame("composer.settings")
-                    .help("Size, steps, seed")
+                    .help(compact ? app.composerSettingsLabel : app.composerSettingsHelp)
                     .overlay(alignment: .bottomLeading) {
                         if app.showSettingsPopover {
-                            GenerationSettingsPopover(app: app)
-                                .offset(y: -(Theme.controlH + 8))
-                                .zIndex(25)
+                            Group {
+                                if isVideo {
+                                    VideoSettingsPopover(app: app)
+                                } else {
+                                    GenerationSettingsPopover(app: app)
+                                }
+                            }
+                            .offset(y: -(Theme.controlH + 8))
+                            .zIndex(25)
                         }
                     }
 
-                    Spacer(minLength: Theme.s1)
+                    if compact {
+                        TextField("", text: $app.prompt, prompt: Text(app.composerPlaceholder).foregroundStyle(Theme.faint))
+                            .textFieldStyle(.plain)
+                            .font(Theme.fontSM())
+                            .foregroundStyle(Theme.text)
+                            .padding(.horizontal, Theme.s2)
+                            .frame(height: Theme.controlH)
+                            .background(RoundedRectangle(cornerRadius: Theme.radius).fill(Theme.sunken))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: Theme.radius)
+                                    .stroke(app.promptError ? Theme.down : Theme.line, lineWidth: 1)
+                            )
+                            .accessibilityIdentifier("composer.prompt")
+                            .frame(maxWidth: .infinity)
+                    }
 
-                    // "N images" stepper (1...16), height 32 pt
+                    if !compact { Spacer(minLength: Theme.s1) }
+
+                    // Stepper (images 1...16, clips 1...8), number only: the unit is in the tooltip. Height 32 pt.
+                    if !compact {
                     HStack(spacing: 0) {
                         Button {
-                            app.adjustImageCount(-1)
+                            app.adjustComposerCount(-1)
                         } label: {
                             Image(systemName: "minus")
                                 .font(.system(size: Theme.icon, weight: .regular))
-                                .foregroundStyle(app.imageCount > 1 ? Theme.muted : Theme.faint)
+                                .foregroundStyle(app.composerCount > 1 ? Theme.muted : Theme.faint)
                                 .frame(width: Theme.controlH, height: Theme.controlH)
                         }
                         .buttonStyle(.qisPlain)
-                        .disabled(app.imageCount <= 1)
+                        .disabled(app.composerCount <= 1)
                         .accessibilityIdentifier("composer.stepperMinus")
 
-                        Text("\(app.imageCount)")
+                        Text("\(app.composerCount)")
                             .font(Theme.fontSM())
                             .foregroundStyle(Theme.text)
                             .monospacedDigit()
                             .frame(minWidth: 22)
-                            .help("\(app.imageCount) image\(app.imageCount == 1 ? "" : "s") per prompt")
+                            .help(app.composerCountHelp)
+                            .accessibilityIdentifier("composer.stepperValue")
 
                         Button {
-                            app.adjustImageCount(1)
+                            app.adjustComposerCount(1)
                         } label: {
                             Image(systemName: "plus")
                                 .font(.system(size: Theme.icon, weight: .regular))
-                                .foregroundStyle(app.imageCount < 16 ? Theme.muted : Theme.faint)
+                                .foregroundStyle(app.composerCount < app.composerCountMax ? Theme.muted : Theme.faint)
                                 .frame(width: Theme.controlH, height: Theme.controlH)
                         }
                         .buttonStyle(.qisPlain)
-                        .disabled(app.imageCount >= 16)
+                        .disabled(app.composerCount >= app.composerCountMax)
                         .accessibilityIdentifier("composer.stepperPlus")
                     }
                     .frame(height: Theme.controlH)
@@ -144,9 +187,12 @@ struct ComposerView: View {
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("composer.stepper")
                     .trackControlFrame("composer.stepper")
-                    .help("\(app.imageCount) image\(app.imageCount == 1 ? "" : "s") per prompt")
+                    .help(app.composerCountHelp)
+                    }
 
-                    // Enhance toggle (per mockup, right before Generate; locked on for Ideogram 4)
+                    // Enhance toggle (per mockup, right before Generate; locked on for Ideogram 4). Video has no rewrite yet:
+                    // the button stays where it is, dimmed.
+                    if !compact {
                     Button {
                         app.toggleEnhance()
                     } label: {
@@ -160,12 +206,15 @@ struct ComposerView: View {
                                 }
                             }
                     }
-                    .buttonStyle(QISButtonStyle(kind: app.isEnhanceEffectiveOn ? .on : .normal, size: .l, iconOnly: true))
+                    .buttonStyle(QISButtonStyle(kind: app.isEnhanceEffectiveOn && !isVideo ? .on : .normal, size: .l, iconOnly: true))
                     .fixedSize(horizontal: true, vertical: false)
+                    .disabled(isVideo)
+                    .opacity(isVideo ? 0.45 : 1)
                     .accessibilityIdentifier("composer.enhance")
                     .trackControlFrame("composer.enhance")
-                    .help(app.enhanceToggleTooltip)
+                    .help(isVideo ? "Enhance is not available for video yet" : app.enhanceToggleTooltip)
                     .accessibilityLabel("Enhance")
+                    }
 
                     // Generate button (never disabled; states what is missing)
                     Button {
@@ -174,11 +223,7 @@ struct ComposerView: View {
                         HStack(spacing: Theme.s1) {
                             Text(app.generateButtonTitle)
                                 .lineLimit(1)
-                            if app.generateErrorLabel == nil
-                                && app.installState(for: model) != .notDownloaded
-                                && !app.needsStyleDownload
-                                && !app.isWaitingForStyle
-                                && !(Catalogue.referenceImageBehavior(for: model) == .unsupported && !app.composerReferenceFilenames.isEmpty) {
+                            if showsReturnBadge {
                                 KbdBadge(text: "⌘↩", dark: true)
                             }
                         }
@@ -186,10 +231,11 @@ struct ComposerView: View {
                     }
                     .buttonStyle(QISButtonStyle(kind: .primary, size: .l))
                     .fixedSize(horizontal: true, vertical: false)
-                    .disabled(app.isWaitingForStyle)
+                    .disabled(app.isWaitingForStyle && !isVideo)
                     .accessibilityIdentifier("composer.generate")
                     .trackControlFrame("composer.generate")
                 }
+            }
             }
             .padding(Theme.s2 + 2)
             // Border lives in the background, not an overlay: the model menu and settings popover
@@ -205,7 +251,7 @@ struct ComposerView: View {
                 }
             }
         }
-        .frame(maxWidth: 880)
+        .frame(maxWidth: compact ? 780 : 960)
         .onDrop(of: [.fileURL, .image], isTargeted: $isDropTargeted) { providers in
             handleDrop(providers: providers)
         }
@@ -214,12 +260,32 @@ struct ComposerView: View {
     }
 
     private var contextRow: some View {
-        let behavior = Catalogue.referenceImageBehavior(for: model)
+        let behavior = Catalogue.referenceImageBehavior(for: app.selectedModel)
         let isExcess = app.isReferenceChipExcessOrIgnored
         return HStack(spacing: Theme.s2) {
-            HeaderLabel(text: "Context")
+            HeaderLabel(text: app.contextRowTitle)
 
-            if !app.composerReferenceFilenames.isEmpty {
+            if isVideo {
+                if let mode = app.videoModeTag {
+                    Tag(text: mode, style: .acc)
+                        .layoutPriority(2)
+                        .accessibilityIdentifier("composer.modeTag")
+                }
+                ForEach(VideoFrameSlot.allCases, id: \.self) { slot in
+                    if let file = app.videoFrame(slot) {
+                        ReferenceChipView(
+                            filename: file,
+                            label: app.videoChipLabel(slot),
+                            isWarn: slot == .last && app.videoComposer.firstFrame == nil,
+                            paths: app.paths,
+                            onRemove: { app.removeVideoFrame(slot) }
+                        )
+                        .layoutPriority(2)
+                        .accessibilityIdentifier("composer.frameChip.\(slot.rawValue)")
+                        .trackControlFrame("composer.frameChip.\(slot.rawValue)")
+                    }
+                }
+            } else if !app.composerReferenceFilenames.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: Theme.s1) {
                         ForEach(Array(app.composerReferenceFilenames.enumerated()), id: \.offset) { idx, filename in
@@ -240,7 +306,7 @@ struct ComposerView: View {
             }
 
             Button {
-                openReferenceImagePicker()
+                if app.showRefPicker { app.closeRefPicker() } else { app.openRefPicker() }
             } label: {
                 HStack(spacing: Theme.s1) {
                     Image(systemName: "photo.badge.plus")
@@ -251,7 +317,7 @@ struct ComposerView: View {
             .buttonStyle(QISButtonStyle(kind: .normal, size: .l))
             .accessibilityIdentifier("composer.addImage")
             .trackControlFrame("composer.addImage")
-            .help("Add reference image (or drag & drop / paste ⌘V)")
+            .help(app.addImageHelp)
 
             Spacer(minLength: Theme.s1)
 
@@ -274,9 +340,25 @@ struct ComposerView: View {
             RoundedRectangle(cornerRadius: Theme.radiusLg)
                 .stroke(isDropTargeted ? Theme.accent : Theme.line, lineWidth: isDropTargeted ? 2 : 1)
         )
+        .overlay(alignment: .bottomLeading) {
+            if app.showRefPicker {
+                // Opens upward over the feed, 8 pt above the row (the row is 50 pt high).
+                RefPickerView(app: app)
+                    .offset(y: -(50 + 8))
+                    .zIndex(30)
+            }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("composer.contextRow")
         .trackControlFrame("composer.contextRow")
+    }
+
+    /// ⌘↩ hint on Generate while Generate means "Generate" (not an error, a download or a refusal).
+    private var showsReturnBadge: Bool {
+        if app.generateErrorLabel != nil || app.installState(for: model) == .notDownloaded { return false }
+        if isVideo { return true }
+        return !app.needsStyleDownload && !app.isWaitingForStyle
+            && !(Catalogue.referenceImageBehavior(for: model) == .unsupported && !app.composerReferenceFilenames.isEmpty)
     }
 
     private func chipLabel(index: Int, behavior: ReferenceImageBehavior) -> String {
@@ -291,6 +373,7 @@ struct ComposerView: View {
     }
 
     private func hintColor(behavior: ReferenceImageBehavior) -> Color {
+        if isVideo { return app.videoContextHintIsWarning ? Theme.warn : Theme.faint }
         guard !app.composerReferenceFilenames.isEmpty else { return Theme.faint }
         switch behavior {
         case .edit(let maxImages):
@@ -299,18 +382,6 @@ struct ComposerView: View {
             return app.composerReferenceFilenames.count > 1 ? Theme.warn : Theme.muted
         case .unsupported:
             return Theme.warn
-        }
-    }
-
-    private func openReferenceImagePicker() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = true
-        panel.allowedContentTypes = [.png, .jpeg, .webP, .tiff, .heic]
-        panel.prompt = "Add"
-        if panel.runModal() == .OK {
-            app.importReferenceImages(from: panel.urls)
         }
     }
 
@@ -331,6 +402,7 @@ struct ComposerView: View {
                     if let url {
                         Task { @MainActor in
                             app.importReferenceImages(from: [url])
+                            if app.showRefPicker { app.closeRefPicker() }
                         }
                     }
                 }
@@ -416,16 +488,22 @@ private struct ModelPickerMenu: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            ForEach(app.pickerModels) { entry in
+            HeaderLabel(text: app.composerMenuTitle)
+                .padding(.horizontal, Theme.s2)
+                .padding(.top, 6)
+                .padding(.bottom, 4)
+                .accessibilityIdentifier("composer.menuTitle")
+            ForEach(app.composerPickerModels) { entry in
                 let bits = app.installedBits(for: entry)
                 ModelMenuRow(
                     entry: entry,
                     state: app.installState(for: entry),
+                    notPublished: app.isModelNotPublished(entry),
                     installedBits: bits,
                     description: app.modelDescription(entry),
-                    isSelected: entry.id == app.selectedModelID,
+                    isSelected: entry.id == app.composerModel.id,
                     onSelect: {
-                        app.selectModel(entry.id)
+                        app.selectComposerModel(entry.id)
                     },
                     onInstall: {
                         app.showModelMenu = false
@@ -433,6 +511,24 @@ private struct ModelPickerMenu: View {
                     }
                 )
             }
+            Rectangle().fill(Theme.line).frame(height: 1).padding(.vertical, 4)
+            Button {
+                app.showModelMenu = false
+                app.openModels()
+            } label: {
+                HStack {
+                    Text("Manage models…")
+                        .font(Theme.fontSM())
+                        .foregroundStyle(Theme.muted)
+                    Spacer()
+                    KbdBadge(text: "⌘⇧M")
+                }
+                .padding(.horizontal, Theme.s2)
+                .frame(height: Theme.controlH)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.qisPlain)
+            .accessibilityIdentifier("composer.manageModels")
         }
         .padding(Theme.s1)
         .frame(width: 420)
@@ -451,6 +547,8 @@ private struct ModelPickerMenu: View {
 private struct ModelMenuRow: View {
     let entry: ModelEntry
     let state: AppModel.ModelInstallState
+    /// Listed but not in the model catalogue yet (LTX-2.5 before its release).
+    var notPublished: Bool = false
     let installedBits: Int?
     let description: String
     let isSelected: Bool
@@ -476,7 +574,8 @@ private struct ModelMenuRow: View {
                 .font(Theme.fontXS())
                 .foregroundStyle(Theme.faint)
                 .padding(.leading, 18)
-                .lineLimit(1)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, Theme.s2)
         .padding(.vertical, 8)
@@ -508,7 +607,7 @@ private struct ModelMenuRow: View {
         case .onDisk:
             Tag(text: installedBits.map { "On disk · \($0) bits" } ?? "On disk", style: .plain)
         case .notDownloaded:
-            Tag(text: "Not downloaded", style: .warn)
+            Tag(text: notPublished ? "Not available yet" : "Not downloaded", style: .warn)
         case .comingSoon:
             Tag(text: "Coming soon", style: .plain)
         }
@@ -712,6 +811,186 @@ private struct GenerationSettingsPopover: View {
                 .font(Theme.fontSM())
                 .foregroundStyle(Theme.muted)
                 .frame(width: 80, alignment: .leading)
+            content()
+            Spacer(minLength: 0)
+        }
+    }
+}
+
+
+// MARK: - Medium selector (Image | Video)
+
+/// The 72 pt column at the left of the prompt (icon over label, ⌘1 / ⌘2); in the Light Table's compact composer a 32 pt
+/// icon-only segmented pair with the labels in tooltips.
+private struct MediumSelector: View {
+    @Bindable var app: AppModel
+    let compact: Bool
+
+    var body: some View {
+        if compact {
+            HStack(spacing: 2) {
+                ForEach(ComposerMedium.allCases, id: \.self) { medium in
+                    let on = app.composerMedium == medium
+                    Button {
+                        app.setComposerMedium(medium)
+                    } label: {
+                        Image(systemName: medium.symbol)
+                            .font(.system(size: Theme.iconSm, weight: .regular))
+                            .foregroundStyle(on ? Theme.accent : Theme.faint)
+                            .frame(width: 30, height: Theme.controlH - 4)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .fill(on ? Theme.raised : .clear)
+                                    .shadow(color: on ? .black.opacity(0.4) : .clear, radius: 1, y: 1)
+                            )
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.qisPlain)
+                    .help(medium.tooltip)
+                    .accessibilityLabel(medium.label)
+                    .accessibilityIdentifier("composer.medium.\(medium.rawValue)")
+                }
+            }
+            .padding(2)
+            .frame(height: Theme.controlH)
+            .background(RoundedRectangle(cornerRadius: Theme.radius).fill(Theme.sunken))
+            .overlay(RoundedRectangle(cornerRadius: Theme.radius).stroke(Theme.line, lineWidth: 1))
+            .trackControlFrame("composer.mediumPair")
+        } else {
+            VStack(spacing: 4) {
+                ForEach(ComposerMedium.allCases, id: \.self) { medium in
+                    let on = app.composerMedium == medium
+                    Button {
+                        app.setComposerMedium(medium)
+                    } label: {
+                        VStack(spacing: 4) {
+                            Image(systemName: medium.symbol)
+                                .font(.system(size: Theme.icon, weight: .regular))
+                                .foregroundStyle(on ? Theme.accent : Theme.faint)
+                            Text(medium.label)
+                                .font(Theme.fontXS(on ? .semibold : .regular))
+                                .foregroundStyle(on ? Theme.text : Theme.faint)
+                        }
+                        .frame(width: 72)
+                        .frame(maxHeight: .infinity)
+                        .background(RoundedRectangle(cornerRadius: Theme.radius).fill(on ? Theme.raised : .clear))
+                        .overlay(RoundedRectangle(cornerRadius: Theme.radius).stroke(on ? Theme.line : .clear, lineWidth: 1))
+                        .contentShape(RoundedRectangle(cornerRadius: Theme.radius))
+                    }
+                    .buttonStyle(.qisPlain)
+                    .help(medium.tooltip)
+                    .accessibilityIdentifier("composer.medium.\(medium.rawValue)")
+                    .trackControlFrame("composer.medium.\(medium.rawValue)")
+                }
+            }
+            .frame(width: 72, height: 108)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("composer.mediumSelector")
+        }
+    }
+}
+
+// MARK: - Video settings popover (QFM's: aspect, resolution, duration with frames, sound, seed)
+
+private struct VideoSettingsPopover: View {
+    @Bindable var app: AppModel
+
+    private var c: VideoComposerState { app.videoComposer }
+
+    var body: some View {
+        let spec = c.spec
+        VStack(alignment: .leading, spacing: 14) {
+            row("Aspect") {
+                SegmentedPill(options: VideoAspect.allCases, label: { $0.rawValue }, selection: $app.videoComposer.aspect, compact: true)
+            }
+            row("Resolution") {
+                VStack(alignment: .leading, spacing: Theme.s1) {
+                    HStack(spacing: Theme.s2) {
+                        SegmentedPill(
+                            options: Array(spec.sizes.indices), label: { spec.sizes[$0].label },
+                            selection: $app.videoComposer.sizeIndex, compact: true
+                        )
+                        Tag(text: "\(c.canvas.width)×\(c.canvas.height)", mono: true)
+                    }
+                    if !c.sizePreset.note.isEmpty {
+                        Text(c.sizePreset.note).font(Theme.fontXS()).foregroundStyle(Theme.warn)
+                    }
+                }
+            }
+            row("Duration") {
+                VStack(alignment: .leading, spacing: Theme.s1) {
+                    HStack(spacing: Theme.s2) {
+                        SegmentedPill(
+                            options: spec.durations.sorted(), label: { "\($0) s" },
+                            selection: $app.videoComposer.durationSeconds, compact: true
+                        )
+                        Tag(text: "\(String(format: "%.2f", c.seconds)) s · \(c.frames) frames", mono: true)
+                    }
+                    Text("Frame count on the model’s \(spec.grid.step)k + \(spec.grid.offset) grid.")
+                        .font(Theme.fontXS()).foregroundStyle(Theme.muted)
+                }
+            }
+            row("Frame rate") {
+                HStack(spacing: Theme.s2) {
+                    Tag(text: "\(spec.fps) fps", mono: true)
+                    Text("fixed for this model").font(Theme.fontXS()).foregroundStyle(Theme.faint)
+                }
+            }
+            row("Sound") {
+                HStack(spacing: Theme.s2) {
+                    QISSwitch(isOn: $app.videoComposer.sound)
+                    Text(c.sound ? "Generate sound with the clip" : "Silent clip")
+                        .font(Theme.fontXS()).foregroundStyle(Theme.faint)
+                }
+            }
+            row("Seed") {
+                HStack(spacing: Theme.s2) {
+                    QISSwitch(isOn: $app.videoSeedRandom)
+                    Text("Random").font(Theme.fontXS()).foregroundStyle(Theme.faint)
+                    TextField("new seed for each clip", text: $app.videoSeedText)
+                        .textFieldStyle(.plain)
+                        .font(Theme.mono)
+                        .foregroundStyle(Theme.text)
+                        .disabled(app.videoSeedRandom)
+                        .padding(.horizontal, 2)
+                        .frame(height: Theme.controlH)
+                        .background(RoundedRectangle(cornerRadius: Theme.radius).fill(Theme.sunken))
+                        .overlay(RoundedRectangle(cornerRadius: Theme.radius).stroke(Theme.line, lineWidth: 1))
+                        .opacity(app.videoSeedRandom ? 0.45 : 1.0)
+                }
+            }
+            Text("Fixed schedule: \(spec.denoiseSteps) + \(spec.refineSteps) steps, no guidance.")
+                .font(Theme.fontXS()).foregroundStyle(Theme.faint)
+            Rectangle().fill(Theme.line).frame(height: 1)
+            HStack {
+                Text(app.videoEstimateText).font(Theme.fontXS()).foregroundStyle(Theme.faint).lineLimit(2)
+                Spacer(minLength: Theme.s2)
+                Button {
+                    app.resetVideoSettings()
+                } label: {
+                    Text("Reset to defaults")
+                }
+                .buttonStyle(QISButtonStyle(kind: .normal, size: .s))
+                .accessibilityIdentifier("composer.videoSettings.reset")
+            }
+        }
+        .padding(Theme.s3)
+        .frame(width: 520)
+        .background(
+            RoundedRectangle(cornerRadius: Theme.radiusLg)
+                .fill(Theme.raised)
+                .shadow(color: .black.opacity(0.75), radius: 28, y: 12)
+        )
+        .overlay(RoundedRectangle(cornerRadius: Theme.radiusLg).stroke(Theme.line, lineWidth: 1))
+        .accessibilityIdentifier("composer.videoSettings")
+    }
+
+    private func row<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {
+        HStack(alignment: .center, spacing: Theme.s2) {
+            Text(label)
+                .font(Theme.fontSM())
+                .foregroundStyle(Theme.muted)
+                .frame(width: 96, alignment: .leading)
             content()
             Spacer(minLength: 0)
         }

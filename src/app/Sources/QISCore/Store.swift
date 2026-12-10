@@ -154,6 +154,8 @@ public struct ProjectSummary: Codable, Equatable, Sendable, Identifiable {
     public var isGenerating: Bool
     /// Clips of the project (`clips` rows); the toolbar and rail count images and clips.
     public var clipCount: Int
+    /// Poster of the project's latest clip (`posters/<name>`): the rail's cover for a project that has no image yet.
+    public var coverPoster: String?
 
     public init(
         project: Project,
@@ -161,7 +163,8 @@ public struct ProjectSummary: Codable, Equatable, Sendable, Identifiable {
         generationCount: Int,
         imageCount: Int,
         isGenerating: Bool,
-        clipCount: Int = 0
+        clipCount: Int = 0,
+        coverPoster: String? = nil
     ) {
         self.project = project
         self.coverImage = coverImage
@@ -169,6 +172,7 @@ public struct ProjectSummary: Codable, Equatable, Sendable, Identifiable {
         self.imageCount = imageCount
         self.isGenerating = isGenerating
         self.clipCount = clipCount
+        self.coverPoster = coverPoster
     }
 }
 
@@ -710,7 +714,15 @@ public final class Store: @unchecked Sendable {
                     FROM clips c
                     JOIN generations g ON g.id = c.generation_id
                     WHERE g.project_id = p.id
-                ) AS clip_count
+                ) AS clip_count,
+                (
+                    SELECT c.poster_filename
+                    FROM clips c
+                    JOIN generations g ON g.id = c.generation_id
+                    WHERE g.project_id = p.id AND c.poster_filename IS NOT NULL
+                    ORDER BY g.created_at DESC, g.rowid DESC, c.position DESC
+                    LIMIT 1
+                ) AS cover_poster
             FROM projects p
             ORDER BY p.updated_at DESC, p.rowid DESC;
             """
@@ -735,7 +747,8 @@ public final class Store: @unchecked Sendable {
                         generationCount: Int(sqlite3_column_int64(stmt, 5)),
                         imageCount: Int(sqlite3_column_int64(stmt, 6)),
                         isGenerating: sqlite3_column_int64(stmt, 7) != 0,
-                        clipCount: Int(sqlite3_column_int64(stmt, 8))
+                        clipCount: Int(sqlite3_column_int64(stmt, 8)),
+                        coverPoster: columnOptionalText(stmt, 9)
                     )
                 )
             }

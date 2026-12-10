@@ -10,37 +10,63 @@ struct GalleryWorkspaceView: View {
         GeometryReader { geo in
             let tiles = app.galleryTiles
             ScrollView {
-                if tiles.isEmpty {
-                    emptyState
-                } else {
-                    let contentW = Double(max(240, geo.size.width - 2 * Theme.s4))
-                    let targetH = max(180, min(300, contentW / 5.0))
-                    let rows = Justify.justifyRows(
-                        tiles,
-                        options: JustifyOptions(
-                            containerWidth: contentW,
-                            targetHeight: targetH,
-                            gap: gap
+                VStack(alignment: .leading, spacing: Theme.s2) {
+                    filterBar
+                    if tiles.isEmpty {
+                        emptyState
+                    } else {
+                        let contentW = Double(max(240, geo.size.width - 2 * Theme.s4))
+                        let targetH = max(180, min(300, contentW / 5.0))
+                        let rows = Justify.justifyRows(
+                            tiles,
+                            options: JustifyOptions(
+                                containerWidth: contentW,
+                                targetHeight: targetH,
+                                gap: gap
+                            )
                         )
-                    )
-                    LazyVStack(alignment: .leading, spacing: gap) {
-                        ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                            HStack(spacing: gap) {
-                                ForEach(row.items) { tile in
-                                    let tileW = max(48, floor(tile.aspect * row.height))
-                                    let tileH = max(48, floor(row.height))
-                                    tileView(tile, width: tileW, height: tileH)
+                        LazyVStack(alignment: .leading, spacing: gap) {
+                            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                                HStack(spacing: gap) {
+                                    ForEach(row.items) { tile in
+                                        let tileW = max(48, floor(tile.aspect * row.height))
+                                        let tileH = max(48, floor(row.height))
+                                        tileView(tile, width: tileW, height: tileH)
+                                    }
                                 }
                             }
                         }
                     }
-                    .padding(.top, Theme.s4)
-                    .padding(.horizontal, Theme.s4)
-                    .padding(.bottom, 190)
                 }
+                .padding(.top, Theme.s4)
+                .padding(.horizontal, Theme.s4)
+                .padding(.bottom, 190)
             }
         }
         .background(Theme.bg)
+    }
+
+    /// `All · N | Images · N | Clips · N` (the counts are finished pictures), and the order.
+    private var filterBar: some View {
+        let counts = app.galleryCounts
+        return HStack(spacing: Theme.s2) {
+            SegmentedPill(
+                options: GalleryMediumFilter.allCases,
+                label: { filter in
+                    switch filter {
+                    case .all: return "All · \(counts.all)"
+                    case .images: return "Images · \(counts.images)"
+                    case .clips: return "Clips · \(counts.clips)"
+                    }
+                },
+                selection: $app.galleryFilter
+            )
+            .accessibilityIdentifier("gallery.filter")
+            .trackControlFrame("gallery.filter")
+            Text("Newest first")
+                .font(Theme.fontXS())
+                .foregroundStyle(Theme.faint)
+        }
     }
 
     @ViewBuilder
@@ -48,6 +74,14 @@ struct GalleryWorkspaceView: View {
         switch tile {
         case .image(let item):
             GalleryImageTile(app: app, item: item, width: width, height: height)
+        case .clip(let item):
+            ClipTileView(app: app, item: item, width: width, height: height)
+        case .pending(let slot) where slot.generation.medium == .video:
+            if slot.live {
+                RunningClipTile(app: app, generation: slot.generation, clipIndex: slot.index, width: width, height: height)
+            } else {
+                WaitingClipTile(generation: slot.generation, clipIndex: slot.index, width: width, height: height)
+            }
         case .pending(let slot):
             if slot.live {
                 RunningSlotView(
@@ -74,7 +108,7 @@ struct GalleryWorkspaceView: View {
             Image(systemName: "photo.on.rectangle")
                 .font(.system(size: 32))
                 .foregroundStyle(Theme.faint)
-            Text("Nothing generated in this project yet")
+            Text(app.galleryFilter == .all ? "Nothing generated in this project yet" : "No \(app.galleryFilter == .clips ? "clips" : "images") in this project yet")
                 .font(Theme.fontMD(.medium))
                 .foregroundStyle(Theme.muted)
             Text("Type a prompt below and press ⌘↩ to generate.")
@@ -171,6 +205,15 @@ private struct GalleryImageTile: View {
                             .accessibilityIdentifier("gallery.tileAction.refine")
                             .trackControlFrame("gallery.tileAction.refine")
                         }
+
+                        OverlayIconButton(
+                            symbol: "film.fill.badge.plus",
+                            help: "Turn to video · opens it in the composer"
+                        ) {
+                            app.turnToVideo(item: item)
+                        }
+                        .accessibilityIdentifier("gallery.tileAction.turnToVideo")
+                        .trackControlFrame("gallery.tileAction.turnToVideo")
 
                         OverlayIconButton(
                             symbol: "arrow.clockwise",

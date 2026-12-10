@@ -15,11 +15,17 @@ struct PromptsWorkspaceView: View {
                         } else {
                             let contentW = max(240, geo.size.width - 2 * Theme.s4)
                             ForEach(app.groups) { group in
-                                FeedEntryCard(
-                                    app: app,
-                                    group: group,
-                                    containerWidth: contentW
-                                )
+                                Group {
+                                    if group.generations.first?.medium == .video {
+                                        ClipEntryCard(app: app, group: group, containerWidth: contentW)
+                                    } else {
+                                        FeedEntryCard(
+                                            app: app,
+                                            group: group,
+                                            containerWidth: contentW
+                                        )
+                                    }
+                                }
                                 .id(group.id)
                             }
                         }
@@ -43,6 +49,10 @@ struct PromptsWorkspaceView: View {
                 }
                 .onChange(of: app.selectedProjectID) { _, _ in
                     scrollToBottom(proxy: proxy, animated: false)
+                }
+                .onChange(of: app.forceScrollGroupID) { _, id in
+                    guard let id else { return }
+                    DispatchQueue.main.async { proxy.scrollTo(id, anchor: .top) }
                 }
             }
         }
@@ -311,7 +321,8 @@ private struct FeedEntryCard: View {
                         Tag(text: "enhanced", style: .acc)
                     }
                     if let dur = durationSeconds {
-                        Tag(text: AppModel.formatDuration(dur), mono: true)
+                        Tag(text: "\(AppModel.formatDuration(dur)) · measured", mono: true)
+                            .help("Measured on this Mac")
                     }
                     Tag(text: "\(totalImagesCount) image\(totalImagesCount == 1 ? "" : "s")", mono: true)
                 }
@@ -547,6 +558,15 @@ private struct ImageTileView: View {
                             .accessibilityIdentifier("feed.tileAction.refine")
                             .trackControlFrame("feed.tileAction.refine")
                         }
+
+                        OverlayIconButton(
+                            symbol: "film.fill.badge.plus",
+                            help: "Turn to video · opens it in the composer"
+                        ) {
+                            app.turnToVideo(item: item)
+                        }
+                        .accessibilityIdentifier("feed.tileAction.turnToVideo")
+                        .trackControlFrame("feed.tileAction.turnToVideo")
 
                         OverlayIconButton(
                             symbol: "arrow.clockwise",

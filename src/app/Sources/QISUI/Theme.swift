@@ -376,6 +376,44 @@ private struct QISButtonBody: View {
     }
 }
 
+/// `film.fill.badge.plus` is not an SF Symbol on any macOS (the mockup draws it as its own sprite symbol): this is that drawing, a
+/// film frame with a plus, stroked like the other line icons.
+struct FilmBadgePlusGlyph: View {
+    var size: CGFloat = Theme.iconSm
+
+    var body: some View {
+        Canvas { ctx, canvas in
+            let k = canvas.width / 16
+            var path = Path()
+            path.addRoundedRect(in: CGRect(x: 1.5 * k, y: 3 * k, width: 9 * k, height: 10 * k), cornerSize: CGSize(width: 1.5 * k, height: 1.5 * k))
+            for x in [3.8, 8.2] {
+                path.move(to: CGPoint(x: x * k, y: 3 * k))
+                path.addLine(to: CGPoint(x: x * k, y: 13 * k))
+            }
+            path.move(to: CGPoint(x: 13 * k, y: 7 * k))
+            path.addLine(to: CGPoint(x: 13 * k, y: 12 * k))
+            path.move(to: CGPoint(x: 10.5 * k, y: 9.5 * k))
+            path.addLine(to: CGPoint(x: 15.5 * k, y: 9.5 * k))
+            ctx.stroke(path, with: .foreground, style: StrokeStyle(lineWidth: 1.5 * k, lineCap: .round, lineJoin: .round))
+        }
+        .frame(width: size, height: size)
+    }
+}
+
+/// An SF Symbol by name, or the drawn glyph for the names SF Symbols lacks.
+struct SymbolImage: View {
+    let name: String
+    var size: CGFloat = Theme.iconSm
+
+    var body: some View {
+        if name == "film.fill.badge.plus" {
+            FilmBadgePlusGlyph(size: size + 2)
+        } else {
+            Image(systemName: name).font(.system(size: size, weight: .regular))
+        }
+    }
+}
+
 /// Overlay icon button for hover actions on cards/tiles (S = 28×28) or stage nav/zoom (L = 32×32).
 struct OverlayIconButton: View {
     let symbol: String
@@ -392,8 +430,7 @@ struct OverlayIconButton: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: iconSize, weight: .regular))
+            SymbolImage(name: symbol, size: iconSize)
                 .foregroundStyle(fg)
                 .frame(width: dim, height: dim)
                 .background(

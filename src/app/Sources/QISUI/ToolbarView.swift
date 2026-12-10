@@ -10,8 +10,8 @@ struct ToolbarView: View {
         return raw.isEmpty ? "Quantum Image Studio" : raw
     }
 
-    private var imageCount: Int {
-        app.selectedProject?.imageCount ?? 0
+    private var countsLabel: String {
+        AppModel.mediaCountsLabel(images: app.selectedProject?.imageCount ?? 0, clips: app.selectedProject?.clipCount ?? 0)
     }
 
     private var runningCount: Int {
@@ -46,11 +46,12 @@ struct ToolbarView: View {
                 .allowsHitTesting(false)
 
             if app.selectedProject != nil {
-                Tag(text: "\(imageCount) image\(imageCount == 1 ? "" : "s")", mono: true)
+                Tag(text: countsLabel, mono: true)
                     .allowsHitTesting(false)
+                    .accessibilityIdentifier("toolbar.countTag")
             }
 
-            Spacer(minLength: Theme.s2)
+            Spacer(minLength: 0)
 
             // Segmented workspace switcher: Prompts / Gallery / Light Table
             SegmentedPill(
@@ -64,7 +65,7 @@ struct ToolbarView: View {
             .accessibilityIdentifier("toolbar.segmented")
             .trackControlFrame("toolbar.segmented")
 
-            Spacer(minLength: Theme.s2)
+            Spacer(minLength: 0)
 
             HStack(spacing: Theme.s2) {
                 // Queue status pill
@@ -245,7 +246,27 @@ private struct QueueJobRow: View {
             HStack(spacing: Theme.s2) {
                 // Thumbnail placeholder, source image (for upscale), or latest completed image in this batch
                 Group {
-                    if let first = job.images.last,
+                    if job.medium == .video {
+                        // The clip's first frame (a text-to-video job has none yet: its latest poster, else the icon below).
+                        if let first = job.params.firstFrame ?? job.contextImage,
+                           let img = PosterCache.shared.image(at: app.inputURL(first), maxEdge: 240) {
+                            Image(nsImage: img).resizable().scaledToFill()
+                        } else if let poster = job.clips.last.flatMap({ app.paths.posterURL($0.posterFilename ?? "") }),
+                                  let img = PosterCache.shared.image(at: poster, maxEdge: 240) {
+                            Image(nsImage: img).resizable().scaledToFill()
+                        } else {
+                            ZStack {
+                                Theme.fieldset
+                                if isRunning {
+                                    QISSpinner()
+                                } else {
+                                    Image(systemName: "video")
+                                        .font(.system(size: Theme.iconSm))
+                                        .foregroundStyle(Theme.faint)
+                                }
+                            }
+                        }
+                    } else if let first = job.images.last,
                        let img = ImageCache.thumbnail(for: first.filename, paths: app.paths) {
                         Image(nsImage: img)
                             .resizable()
@@ -334,6 +355,14 @@ private struct QueueJobRow: View {
             let srcW = max(1, job.width / max(1, scale))
             let srcH = max(1, job.height / max(1, scale))
             return "Real-ESRGAN ×\(scale) · \(srcW)×\(srcH) → \(job.width)×\(job.height)"
+        }
+        if job.medium == .video {
+            if isRunning, let prog = app.progress, prog.generationID == job.id, prog.isVideo {
+                var parts = [modelEntry.label, VideoFmt.stageLine(prog) ?? "starting"]
+                if let eta = prog.etaSeconds { parts.append(VideoFmt.left(eta)) }
+                return parts.joined(separator: " · ")
+            }
+            return "\(modelEntry.label) · \(app.queueClipDescription(job))"
         }
         if isRunning, let prog = app.progress, prog.generationID == job.id {
             var parts = [modelEntry.label]

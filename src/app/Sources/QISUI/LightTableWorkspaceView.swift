@@ -30,13 +30,23 @@ struct LightTableWorkspaceView: View {
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
 
+                        if case .clip(let clip) = current {
+                            ClipTransportRow(app: app, item: clip)
+                        }
+
                         filmstripView(frames: frames, currentID: current.id)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding(.bottom, 152)
 
                     // Right column: 300 pt Info panel (extends full height)
-                    infoPanel(frame: current)
+                    Group {
+                        if case .clip(let clip) = current {
+                            ClipInfoPanel(app: app, item: clip)
+                        } else {
+                            infoPanel(frame: current)
+                        }
+                    }
                         .frame(width: 300)
                         .frame(maxHeight: .infinity)
                         .accessibilityIdentifier("lt.info.panel")
@@ -46,6 +56,7 @@ struct LightTableWorkspaceView: View {
                 .onChange(of: current.id) { _, _ in
                     promptExpanded = false
                     enhancedExpanded = false
+                    if case .clip = current {} else { app.player.unload() }
                 }
             } else {
                 emptyState
@@ -58,6 +69,7 @@ struct LightTableWorkspaceView: View {
         }
         .onDisappear {
             removeKeyMonitor()
+            app.player.unload()
         }
     }
 
@@ -73,6 +85,8 @@ struct LightTableWorkspaceView: View {
             switch frame {
             case .image(let item):
                 stageImageContent(item: item)
+            case .clip(let item):
+                ClipStageContent(app: app, item: item)
             case .pending(let slot):
                 stagePendingContent(slot: slot)
             }
@@ -87,6 +101,9 @@ struct LightTableWorkspaceView: View {
                     Spacer()
 
                     // Top-right zoom to fit / 100 % toggle (L = 32×32)
+                    if case .clip(let clip) = frame {
+                        ClipSoundLabel(hasAudio: clip.storedClip.hasAudio)
+                    }
                     if case .image = frame {
                         OverlayIconButton(
                             symbol: "arrow.up.left.and.arrow.down.right",
@@ -188,7 +205,17 @@ struct LightTableWorkspaceView: View {
     @ViewBuilder
     private func stagePendingContent(slot: PendingSlot) -> some View {
         VStack(spacing: Theme.s3) {
-            if slot.generation.status == .running {
+            if slot.generation.status == .running && slot.generation.medium == .video {
+                RunningClipTile(
+                    app: app, generation: slot.generation, clipIndex: slot.index,
+                    width: 420, height: max(180, min(320, 420 / max(0.4, slot.aspect)))
+                )
+            } else if slot.generation.status == .queued && slot.generation.medium == .video {
+                WaitingClipTile(
+                    generation: slot.generation, clipIndex: slot.index,
+                    width: 420, height: max(180, min(320, 420 / max(0.4, slot.aspect)))
+                )
+            } else if slot.generation.status == .running {
                 RunningSlotView(
                     app: app,
                     generation: slot.generation,
@@ -228,6 +255,9 @@ struct LightTableWorkspaceView: View {
         let dimText: String
         switch frame {
         case .image(let item):
+            gen = item.generation
+            dimText = "\(item.width)×\(item.height) · \(index + 1) / \(total)"
+        case .clip(let item):
             gen = item.generation
             dimText = "\(item.width)×\(item.height) · \(index + 1) / \(total)"
         case .pending(let slot):
@@ -306,6 +336,10 @@ struct LightTableWorkspaceView: View {
             generation = item.generation
             root = item.root
             imageItem = item
+        case .clip(let item):
+            generation = item.generation
+            root = item.root
+            imageItem = nil
         case .pending(let slot):
             generation = slot.generation
             root = slot.root
@@ -430,7 +464,7 @@ struct LightTableWorkspaceView: View {
                         if let start = generation.startedAt,
                            let end = generation.finishedAt,
                            end >= start {
-                            kvMonoRow("Time", AppModel.formatDuration(end - start))
+                            kvMonoRow("Time", "\(AppModel.formatDuration(end - start)) (measured)")
                         }
 
                         // Created
@@ -443,6 +477,15 @@ struct LightTableWorkspaceView: View {
                     VStack(alignment: .leading, spacing: Theme.s2) {
                         HeaderLabel(text: "Actions")
                         VStack(spacing: Theme.s1) {
+                            actionButton(
+                                id: "lt.action.turnToVideo",
+                                symbol: "film.fill.badge.plus",
+                                title: "Turn to video",
+                                kind: .primary
+                            ) {
+                                app.turnToVideo(item: item)
+                            }
+
                             actionButton(
                                 id: "lt.action.reusePrompt",
                                 symbol: "text.quote",
@@ -570,8 +613,7 @@ struct LightTableWorkspaceView: View {
     ) -> some View {
         Button(action: action) {
             HStack(spacing: Theme.s2) {
-                Image(systemName: symbol)
-                    .font(.system(size: Theme.icon, weight: .regular))
+                SymbolImage(name: symbol, size: Theme.icon)
                 Text(title)
             }
         }
@@ -608,6 +650,12 @@ struct LightTableWorkspaceView: View {
                 return event
             }
             switch event.keyCode {
+            case 49: // Space plays / pauses the clip on the stage
+                if case .clip = app.currentLightTableFrame {
+                    app.player.toggle()
+                    return nil
+                }
+                return event
             case 123: // Left arrow
                 app.stepLightTable(-1)
                 return nil
@@ -648,6 +696,16 @@ private struct FilmstripTile: View {
                     } else {
                         Theme.sunken
                     }
+                case .clip(let item):
+                    FillImage(image: PosterCache.shared.image(at: app.posterURL(item), maxEdge: 300))
+                        .overlay(alignment: .bottomTrailing) {
+                            if item.storedClip.hasAudio {
+                                Image(systemName: "speaker.wave.2.fill")
+                                    .font(.system(size: 9))
+                                    .foregroundStyle(Theme.text)
+                                    .padding(4)
+                            }
+                        }
                 case .pending(let slot):
                     ZStack {
                         Theme.sunken

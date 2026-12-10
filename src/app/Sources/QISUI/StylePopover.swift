@@ -6,6 +6,8 @@ import SwiftUI
 /// thumbnail and name (+N). Opens the styles popover upward.
 struct StyleButton: View {
     @Bindable var app: AppModel
+    /// The Light Table's compact composer: the icon (or the first style's thumbnail) alone.
+    var compact: Bool = false
 
     private var applied: [AppliedStyle] { app.composerStyles }
 
@@ -21,24 +23,30 @@ struct StyleButton: View {
                     StyleThumb(style: style, catalogue: app.styleCatalogue)
                         .frame(width: 18, height: 18)
                         .clipShape(RoundedRectangle(cornerRadius: 4))
-                    Text(applied.count == 1 ? style.displayName : "\(style.displayName) +\(applied.count - 1)")
-                        .font(Theme.fontSM())
-                        .foregroundStyle(Theme.text)
-                        .lineLimit(1)
+                    if !compact {
+                        Text(applied.count == 1 ? style.displayName : "\(style.displayName) +\(applied.count - 1)")
+                            .font(Theme.fontSM())
+                            .foregroundStyle(Theme.text)
+                            .lineLimit(1)
+                    }
                 } else {
                     Image(systemName: "paintpalette")
                         .font(.system(size: Theme.icon, weight: .regular))
                         .foregroundStyle(Theme.muted)
-                    Text("Style")
-                        .font(Theme.fontSM())
-                        .foregroundStyle(Theme.text)
+                    if !compact {
+                        Text("Style")
+                            .font(Theme.fontSM())
+                            .foregroundStyle(Theme.text)
+                    }
                 }
-                Image(systemName: "chevron.down")
-                    .font(.system(size: Theme.iconSm, weight: .regular))
-                    .foregroundStyle(Theme.muted)
+                if !compact {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: Theme.iconSm, weight: .regular))
+                        .foregroundStyle(Theme.muted)
+                }
             }
         }
-        .buttonStyle(QISButtonStyle(kind: applied.isEmpty ? .normal : .on, size: .l))
+        .buttonStyle(QISButtonStyle(kind: applied.isEmpty ? .normal : .on, size: .l, iconOnly: compact))
         .fixedSize(horizontal: true, vertical: false)
         .accessibilityIdentifier("composer.style")
         .trackControlFrame("composer.style")

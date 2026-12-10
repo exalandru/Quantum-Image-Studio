@@ -143,18 +143,16 @@ public struct MainView: View {
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                                 // Dismiss popovers when clicking outside
-                                if app.showModelMenu || app.showSettingsPopover || app.showQueuePopover || app.showStylePopover {
+                                if app.showModelMenu || app.showSettingsPopover || app.showQueuePopover || app.showStylePopover
+                                    || app.showRefPicker {
                                     Color.black.opacity(0.001)
                                         .ignoresSafeArea()
                                         .onTapGesture {
-                                            app.showModelMenu = false
-                                            app.showSettingsPopover = false
-                                            app.showQueuePopover = false
-                                            app.showStylePopover = false
+                                            app.closePopovers()
                                         }
                                 }
 
-                                ComposerView(app: app)
+                                ComposerView(app: app, compact: app.activeTab == .lightTable)
                                     .padding(.leading, app.activeTab == .lightTable ? Theme.s3 : Theme.s4)
                                     .padding(.trailing, app.activeTab == .lightTable ? (300 + Theme.s3 * 2) : Theme.s4)
                                     .padding(.bottom, Theme.s3)
@@ -269,7 +267,24 @@ public struct MainView: View {
             }
         } message: { summary in
             let title = summary.project.title ?? "Untitled project"
-            Text("Delete “\(title)” and all \(summary.imageCount) images in it? This cannot be undone.")
+            Text("Delete “\(title)” and all \(AppModel.mediaCountsLabel(images: summary.imageCount, clips: summary.clipCount)) in it? This cannot be undone.")
+        }
+        .alert(
+            "Delete clip?",
+            isPresented: Binding(
+                get: { app.clipPendingDelete != nil },
+                set: { if !$0 { app.clipPendingDelete = nil } }
+            ),
+            presenting: app.clipPendingDelete
+        ) { clip in
+            Button("Delete", role: .destructive) {
+                app.performDeleteClip(clip)
+            }
+            Button("Cancel", role: .cancel) {
+                app.clipPendingDelete = nil
+            }
+        } message: { clip in
+            Text(verbatim: "Delete this \(clip.width)×\(clip.height) clip (seed \(clip.storedClip.seed))? This cannot be undone.")
         }
         .alert(
             "Delete image?",

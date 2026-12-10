@@ -13,6 +13,9 @@ import SwiftUI
 ///   4. `QP_STORE_ROOT=<temp store> qis-verify --styles-shots <out-dir>`
 ///      The composer with the Style button, the styles popover and a feed entry with style tags (`styles-*.png`), on a fresh
 ///      data root. Generates nothing.
+///   5. `QP_STORE_ROOT=<temp store> qis-verify --video-shots <out-dir>`
+///      The merged window's video states (`feed`, `turn-video`, `refpick`, `video-models`, `gallery`, `lt-v`, `queue`…, named like the
+///      mockup's states) on a fresh data root filled with the mockup's pictures and real MP4s. Generates nothing.
 ///   3. `QP_STORE_ROOT=<temp store> qis-verify --models-shots <out-dir>`
 ///      The Models sheet (`models.png`) and the sheet opened from the composer by a missing model (`models-needed.png`),
 ///      through the same `AppModel` calls the toolbar and the Generate button make. Loads no model.
@@ -39,6 +42,12 @@ enum QISVerifyCLI {
                 exit(2)
             }
             mode = .stylesShots(outDir: URL(fileURLWithPath: args[2], isDirectory: true))
+        } else if args[1] == "--video-shots" {
+            guard args.count >= 3 else {
+                fputs("Usage: QP_STORE_ROOT=<temp store> qis-verify --video-shots <out-dir>\n", stderr)
+                exit(2)
+            }
+            mode = .videoShots(outDir: URL(fileURLWithPath: args[2], isDirectory: true))
         } else if args[1] == "--models-shots" {
             guard args.count >= 3 else {
                 fputs("Usage: QP_STORE_ROOT=<temp store> qis-verify --models-shots <out-dir>\n", stderr)
@@ -76,6 +85,7 @@ enum VerifyMode {
     case readmeShots(projectTitlePrefix: String, outDir: URL)
     case modelsShots(outDir: URL)
     case stylesShots(outDir: URL)
+    case videoShots(outDir: URL)
 }
 
 @MainActor
@@ -94,6 +104,7 @@ final class VerifyDelegate: NSObject, NSApplicationDelegate {
         var freshRoot = false
         if case .modelsShots = mode { freshRoot = true }
         if case .stylesShots = mode { freshRoot = true }
+        if case .videoShots = mode { freshRoot = true }
         if freshRoot {
             // A fresh app data root: no library, no generations.
             let tmp = FileManager.default.temporaryDirectory
@@ -134,6 +145,8 @@ final class VerifyDelegate: NSObject, NSApplicationDelegate {
                 await runModelsShotsCapture(app: model, win: win, outputDir: outDir)
             case .stylesShots(let outDir):
                 await runStylesShotsCapture(app: model, win: win, outputDir: outDir)
+            case .videoShots(let outDir):
+                await runVideoShotsCapture(app: model, win: win, outputDir: outDir)
             }
         }
     }
@@ -217,6 +230,159 @@ final class VerifyDelegate: NSObject, NSApplicationDelegate {
         app.previewStylesState = nil
         app.previewBaseModelReady = false
         fputs("[qis-verify] captured styles shots (styles: \(app.composerStyles.map(\.modelId)), button: \(app.generateButtonTitle))\n", stderr)
+        app.clearStyles()
+        app.shutdownOnQuit()
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        NSApp.terminate(nil)
+    }
+
+    /// The merged window's video states, named like the mockup's (`#feed`, `#turn-video`, `#refpick`, `#video-models`, `#gallery`, `#lt,v`…),
+    /// on a fresh data root with the mockup's pictures and real MP4s (`VideoFixtures`). The queue stays paused; nothing is generated.
+    private func runVideoShotsCapture(app: AppModel, win: NSWindow, outputDir: URL) async {
+        try? FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
+        setWindowSize(win, width: 1440, height: 900)
+        try? await Task.sleep(nanoseconds: 450_000_000)
+        fputs("[qis-verify] video shots: start\n", stderr)
+        await app.modelSource.start()
+        fputs("[qis-verify] model source started\n", stderr)
+        try? app.queue.pause()
+        let lib: VideoFixtures.Library
+        do {
+            lib = try await VideoFixtures.build(app: app)
+        } catch {
+            fputs("[qis-verify] fixtures failed: \(error)\n", stderr)
+            NSApp.terminate(nil)
+            return
+        }
+        app.reloadFromStore()
+        app.selectProject(lib.synthwave.id)
+        app.previewBaseModelReady = true
+        app.previewStylesState = .installed
+        app.selectModel("krea-2-turbo")
+        app.toggleStyle("retroanime")
+        app.aspect = "16:9"
+        app.resolutionMP = 2.0
+        app.imageCount = 2
+        app.prompt = "Night drive poster, a convertible on a neon highway, palm silhouettes, chrome sun"
+        let preview = try? Data(contentsOf: VideoFixtures.mockupImages.appendingPathComponent("lora_retroanime.jpg"))
+        app.progress = QueueProgress(
+            generationID: lib.runningGenerationID, imageIndex: 0, imageCount: 2, step: 5, steps: 8, stage: .denoise, loadingComponent: nil,
+            etaSeconds: 40, previewJPEGData: preview, previewStep: 5)
+        app.setWorkspaceTab(.prompts)
+        // The queue is paused here so nothing runs; the toolbar shows the running state of the mockup.
+        app.queuePaused = false
+
+        func shot(_ name: String, wait: UInt64 = 1_000_000_000, keepToast: Bool = false) async {
+            try? await Task.sleep(nanoseconds: wait)
+            if !keepToast { app.toast = nil }
+            app.queuePaused = false
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            captureWindowRegion(win: win, to: outputDir.appendingPathComponent("\(name).png"))
+            fputs("[qis-verify] captured \(name).png\n", stderr)
+        }
+        let groups = app.projectGroups
+        let motoGroup = groups.first { $0.images.count == 2 && $0.root.prompt.contains("lone woman") }
+        let moto = motoGroup?.images.first
+        let foxItem = groups.flatMap(\.clips).first { $0.id == lib.foxClipFilename }
+
+        // #feed
+        await shot("feed", wait: 1_800_000_000)
+        // #feed,hover — the first image tile of the moto entry shows Turn to video.
+        if let motoGroup, let moto {
+            app.forceScrollGroupID = motoGroup.id
+            app.forceHoverTileFilename = moto.storedImage.filename
+            await shot("feed-hover", wait: 1_200_000_000)
+            app.forceHoverTileFilename = nil
+        }
+        // clip entry with a hovered tile
+        if let foxItem, let foxGroup = groups.first(where: { $0.clips.contains { $0.id == foxItem.id } }) {
+            app.forceScrollGroupID = foxGroup.id
+            app.forceHoverClipID = foxItem.id
+            await shot("feed-clip-hover", wait: 1_200_000_000)
+            app.forceHoverClipID = nil
+        }
+        app.forceScrollGroupID = nil
+        app.selectProject(lib.synthwave.id)
+        // #turn-video
+        if let moto {
+            app.turnToVideo(item: moto)
+            await shot("turn-video", wait: 900_000_000, keepToast: true)
+        }
+        // #video-settings (extra)
+        app.showSettingsPopover = true
+        await shot("video-settings")
+        app.showSettingsPopover = false
+        // #video-models
+        app.showModelMenu = true
+        await shot("video-models")
+        app.showModelMenu = false
+        // #video-models without the model installed
+        app.previewBaseModelReady = false
+        app.showModelMenu = true
+        await shot("video-models-missing")
+        app.showModelMenu = false
+        app.previewBaseModelReady = true
+
+        // #refpick (Image): Qwen-Image takes pictures; two are picked, one is a clip.
+        app.setComposerMedium(.image)
+        app.selectModel("qwen-image-2.1")
+        app.prompt = "Put the cassette from picture 1 on the dashboard of the car in picture 2"
+        app.addReferenceImage(filename: lib.cassImageFilename)
+        app.openRefPicker()
+        let ids = app.refPickerItems.map(\.id)
+        if ids.count > 5 {
+            app.toggleRefPick(ids[3])
+            app.toggleRefPick(ids[5])
+        }
+        await shot("refpick")
+        // #refpick,v (Video): a clip is picked, its frame choice appears.
+        app.closeRefPicker()
+        app.clearComposerReferences()
+        app.setComposerMedium(.video)
+        app.prompt = "The fox runs out of frame, the snow settles"
+        app.openRefPicker()
+        if let foxItem = app.refPickerItems.first(where: { $0.filename == foxItem?.storedClip.filename }) {
+            app.toggleRefPick(foxItem.id)
+        }
+        await shot("refpick-v")
+        // #refpick,file
+        app.refPickerTab = .file
+        await shot("refpick-file")
+        app.closeRefPicker()
+        app.refPickerTab = .library
+
+        // #gallery, #gallery,f=vid
+        app.setComposerMedium(.image)
+        app.selectModel("krea-2-turbo")
+        app.prompt = "Night drive poster, a convertible on a neon highway, palm silhouettes, chrome sun"
+        app.setWorkspaceTab(.gallery)
+        app.galleryFilter = .all
+        await shot("gallery")
+        app.galleryFilter = .clips
+        await shot("gallery-fvid")
+        app.galleryFilter = .all
+        // #lt (image), #lt,v (clip)
+        if let moto {
+            app.openLightTable(filename: moto.storedImage.filename)
+            await shot("lt")
+        }
+        if let foxItem {
+            app.setComposerMedium(.video)
+            app.prompt = "A close-up of a red fox walking through fresh snow at dawn, soft golden light"
+            app.openLightTable(filename: foxItem.id)
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            app.player.seek(to: 2.13)
+            await shot("lt-v", wait: 900_000_000)
+        }
+        // #queue
+        app.setComposerMedium(.image)
+        app.prompt = "Night drive poster, a convertible on a neon highway, palm silhouettes, chrome sun"
+        app.setWorkspaceTab(.prompts)
+        app.showQueuePopover = true
+        await shot("queue")
+        app.showQueuePopover = false
+
+        fputs("[qis-verify] captured video shots (project \(lib.synthwave.id))\n", stderr)
         app.clearStyles()
         app.shutdownOnQuit()
         try? await Task.sleep(nanoseconds: 150_000_000)

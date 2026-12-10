@@ -47,6 +47,25 @@ struct QISApp: App {
                 .keyboardShortcut("f", modifiers: .command)
             }
             CommandMenu("Generation") {
+                Button("Image") {
+                    model.setComposerMedium(.image)
+                }
+                .keyboardShortcut("1", modifiers: .command)
+
+                Button("Video") {
+                    model.setComposerMedium(.video)
+                }
+                .keyboardShortcut("2", modifiers: .command)
+
+                Divider()
+
+                Button("Models…") {
+                    model.openModels()
+                }
+                .keyboardShortcut("m", modifiers: [.command, .shift])
+
+                Divider()
+
                 Button("Generate") {
                     model.submitGenerate()
                 }

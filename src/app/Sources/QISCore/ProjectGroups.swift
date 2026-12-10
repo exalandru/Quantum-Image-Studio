@@ -26,6 +26,46 @@ public struct ProjectGroupImage: Equatable, Sendable, Identifiable {
     }
 }
 
+/// One clip flattened out of its lineage: the video counterpart of `ProjectGroupImage` (a clip is a `clips` row of a `medium: .video`
+/// generation; its id is the MP4 filename, unique like an image filename).
+public struct ProjectGroupClip: Equatable, Sendable, Identifiable {
+    public var id: String { storedClip.filename }
+    public var storedClip: StoredClip
+    public var generation: Generation
+    public var root: Generation
+
+    public var width: Int { storedClip.width ?? generation.width }
+    public var height: Int { storedClip.height ?? generation.height }
+    public var aspect: Double {
+        Double(max(1, width)) / Double(max(1, height))
+    }
+    /// Seconds: the stored duration, else frames / fps from the request.
+    public var seconds: Double {
+        if let d = storedClip.duration, d > 0 { return d }
+        let fps = Double(max(1, storedClip.fps ?? generation.params.fps ?? 24))
+        return Double(storedClip.frames ?? generation.params.frames ?? 0) / fps
+    }
+
+    public init(storedClip: StoredClip, generation: Generation, root: Generation) {
+        self.storedClip = storedClip
+        self.generation = generation
+        self.root = root
+    }
+}
+
+/// Which medium the Gallery shows: `All · N | Images · N | Clips · N`.
+public enum GalleryMediumFilter: String, CaseIterable, Sendable, Hashable {
+    case all, images, clips
+
+    public var label: String {
+        switch self {
+        case .all: return "All"
+        case .images: return "Images"
+        case .clips: return "Clips"
+        }
+    }
+}
+
 /// A run with no picture yet (queued/running) or a run that ended without one (failed/cancelled).
 public struct PendingSlot: Equatable, Sendable, Identifiable {
     public var id: String { "pending:\(generation.id):\(index)" }
@@ -67,6 +107,8 @@ public struct ProjectGroup: Equatable, Sendable, Identifiable {
     public var images: [ProjectGroupImage]
     public var requested: Int
     public var pending: [PendingSlot]
+    /// The clips of the group's video generations (empty for an image group).
+    public var clips: [ProjectGroupClip]
 
     public init(
         id: String,
@@ -74,7 +116,8 @@ public struct ProjectGroup: Equatable, Sendable, Identifiable {
         members: [Generation],
         images: [ProjectGroupImage],
         requested: Int,
-        pending: [PendingSlot]
+        pending: [PendingSlot],
+        clips: [ProjectGroupClip] = []
     ) {
         self.id = id
         self.root = root
@@ -82,17 +125,20 @@ public struct ProjectGroup: Equatable, Sendable, Identifiable {
         self.images = images
         self.requested = requested
         self.pending = pending
+        self.clips = clips
     }
 }
 
 /// One cell in the Gallery wall: either a finished image or a pending placeholder.
 public enum GalleryTile: Equatable, Sendable, Identifiable, Justifiable {
     case image(ProjectGroupImage)
+    case clip(ProjectGroupClip)
     case pending(PendingSlot)
 
     public var id: String {
         switch self {
         case .image(let img): return "img:\(img.id)"
+        case .clip(let clip): return "clip:\(clip.id)"
         case .pending(let slot): return slot.id
         }
     }
@@ -100,6 +146,7 @@ public enum GalleryTile: Equatable, Sendable, Identifiable, Justifiable {
     public var aspect: Double {
         switch self {
         case .image(let img): return img.aspect
+        case .clip(let clip): return clip.aspect
         case .pending(let slot): return slot.aspect
         }
     }
@@ -108,11 +155,13 @@ public enum GalleryTile: Equatable, Sendable, Identifiable, Justifiable {
 /// One frame in the Light Table filmstrip and stage.
 public enum LightTableFrame: Equatable, Sendable, Identifiable {
     case image(ProjectGroupImage)
+    case clip(ProjectGroupClip)
     case pending(PendingSlot)
 
     public var id: String {
         switch self {
         case .image(let img): return img.id
+        case .clip(let clip): return clip.id
         case .pending(let slot): return slot.id
         }
     }
@@ -120,13 +169,14 @@ public enum LightTableFrame: Equatable, Sendable, Identifiable {
     public var aspect: Double {
         switch self {
         case .image(let img): return img.aspect
+        case .clip(let clip): return clip.aspect
         case .pending(let slot): return slot.aspect
         }
     }
 
     public var isInFlight: Bool {
         switch self {
-        case .image:
+        case .image, .clip:
             return false
         case .pending(let slot):
             return slot.generation.status == .queued || slot.generation.status == .running
@@ -139,19 +189,20 @@ public enum ProjectGroups {
     public static func pendingSlots(for entry: Generation, root: Generation) -> [PendingSlot] {
         switch entry.status {
         case .queued, .running:
-            let owed = max(0, entry.n - entry.images.count)
+            let done = entry.medium == .video ? entry.clips.count : entry.images.count
+            let owed = max(0, entry.n - done)
             guard owed > 0 else { return [] }
             return (0..<owed).map { offset in
                 PendingSlot(
                     generation: entry,
                     root: root,
-                    index: entry.images.count + offset + 1,
+                    index: done + offset + 1,
                     live: entry.status == .running && offset == 0,
                     carriesStatus: offset == 0
                 )
             }
         case .failed, .cancelled:
-            if entry.images.isEmpty {
+            if entry.images.isEmpty && entry.clips.isEmpty {
                 return [
                     PendingSlot(
                         generation: entry,
@@ -181,6 +232,11 @@ public enum ProjectGroups {
                         ProjectGroupImage(storedImage: $0, generation: entry, root: existing.root)
                     }
                 )
+                existing.clips.append(
+                    contentsOf: entry.clips.map {
+                        ProjectGroupClip(storedClip: $0, generation: entry, root: existing.root)
+                    }
+                )
                 existing.requested += entry.n
                 map[entry.groupID] = existing
             } else {
@@ -194,7 +250,8 @@ public enum ProjectGroups {
                     members: [entry],
                     images: imgs,
                     requested: entry.n,
-                    pending: []
+                    pending: [],
+                    clips: entry.clips.map { ProjectGroupClip(storedClip: $0, generation: entry, root: entry) }
                 )
             }
         }
@@ -217,23 +274,40 @@ public enum ProjectGroups {
     /// in-flight work is immediately visible at the top.
     public static func galleryTiles(
         from groups: [ProjectGroup],
-        newestFirst: Bool = true
+        newestFirst: Bool = true,
+        filter: GalleryMediumFilter = .all
     ) -> [GalleryTile] {
         let ordered = newestFirst ? Array(groups.reversed()) : groups
         return ordered.flatMap { group -> [GalleryTile] in
-            let imageTiles = (newestFirst ? Array(group.images.reversed()) : group.images)
+            let imageTiles: [GalleryTile] = filter == .clips ? [] : (newestFirst ? Array(group.images.reversed()) : group.images)
                 .map { GalleryTile.image($0) }
+            let clipTiles: [GalleryTile] = filter == .images ? [] : (newestFirst ? Array(group.clips.reversed()) : group.clips)
+                .map { GalleryTile.clip($0) }
             // Only active (queued/running) slots appear in the Gallery wall as progress placeholders;
-            // failed/cancelled runs without images do not clutter the image wall.
+            // failed/cancelled runs without pictures do not clutter the wall.
             let activePending = group.pending
                 .filter { $0.generation.status.isActive }
+                .filter { slot in
+                    switch filter {
+                    case .all: return true
+                    case .images: return slot.generation.medium == .image
+                    case .clips: return slot.generation.medium == .video
+                    }
+                }
                 .map { GalleryTile.pending($0) }
             if newestFirst {
-                return activePending + imageTiles
+                return activePending + clipTiles + imageTiles
             } else {
-                return imageTiles + activePending
+                return imageTiles + clipTiles + activePending
             }
         }
+    }
+
+    /// The Gallery filter's counts: finished images, finished clips and their sum (`All · N`).
+    public static func mediumCounts(from groups: [ProjectGroup]) -> (all: Int, images: Int, clips: Int) {
+        let images = groups.reduce(0) { $0 + $1.images.count }
+        let clips = groups.reduce(0) { $0 + $1.clips.count }
+        return (images + clips, images, clips)
     }
 
     /// Flattens groups into Light Table frames (one frame per image + one `carriesStatus` frame
@@ -246,6 +320,7 @@ public enum ProjectGroups {
         return ordered.flatMap { group -> [LightTableFrame] in
             let imageFrames = (newestFirst ? Array(group.images.reversed()) : group.images)
                 .map { LightTableFrame.image($0) }
+                + (newestFirst ? Array(group.clips.reversed()) : group.clips).map { LightTableFrame.clip($0) }
             let pendingFrames = group.pending
                 .filter(\.carriesStatus)
                 .map { LightTableFrame.pending($0) }
@@ -277,8 +352,10 @@ public enum ProjectGroups {
             return inFlightIdx
         }
         if let firstImageIdx = frames.firstIndex(where: {
-            if case .image = $0 { return true }
-            return false
+            switch $0 {
+            case .image, .clip: return true
+            case .pending: return false
+            }
         }) {
             return firstImageIdx
         }

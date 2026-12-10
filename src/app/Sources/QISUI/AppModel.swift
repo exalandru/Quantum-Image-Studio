@@ -51,6 +51,27 @@ public enum WorkspaceTab: String, CaseIterable, Hashable {
     case lightTable = "Light Table"
 }
 
+/// What the composer makes: PNG images or MP4 clips (the Image | Video selector).
+public enum ComposerMedium: String, CaseIterable, Hashable, Sendable {
+    case image
+    case video
+
+    public var label: String { self == .image ? "Image" : "Video" }
+    public var symbol: String { self == .image ? "photo" : "video" }
+    public var tooltip: String { self == .image ? "Make images (⌘1)" : "Make clips (⌘2)" }
+}
+
+public enum VideoFrameSlot: String, CaseIterable, Sendable {
+    case first, last
+    public var label: String { self == .first ? "First frame" : "Last frame" }
+}
+
+public enum RefPickerTab: String, CaseIterable, Hashable, Sendable { case library, file }
+public enum RefPickerScope: String, CaseIterable, Hashable, Sendable {
+    case thisProject, allProjects
+    public var label: String { self == .thisProject ? "This project" : "All projects" }
+}
+
 public enum ComposerOrientation: String, CaseIterable, Hashable, Sendable {
     case landscape = "landscape"
     case portrait = "portrait"
@@ -136,10 +157,40 @@ public final class AppModel {
     /// Reference images attached in the composer Context row (stored as filenames in `paths.imagesDir`).
     public var composerReferenceFilenames: [String] = []
     public var forceHoverTileFilename: String? = nil
+    /// Screenshots only (`qis-verify`): scrolls the Prompts feed to this entry (a generation group id).
+    public var forceScrollGroupID: String? = nil
     public var forceExpandEnhancedPromptGroupID: String? = nil
     var promptError: Bool = false
     var generateErrorLabel: String?
     public var selectedModelID: String = "krea-2-turbo"
+
+    // Video in the composer (the Image | Video selector). The prompt text is shared by both media (`prompt`).
+    public var composerMedium: ComposerMedium = .image
+    public var videoComposer = VideoComposerState()
+    /// The first frame came from "Turn to video" (the chip says `First frame · from image`, the hint asks what moves).
+    public var videoFirstFromImage: Bool = false
+    public var videoSeedRandom: Bool = true
+    public var videoSeedText: String = ""
+    /// The reference picker (Add image): Library | From file.
+    public var showRefPicker: Bool = false
+    public var refPickerTab: RefPickerTab = .library
+    public var refPickerScope: RefPickerScope = .thisProject
+    public var refPickerSearch: String = "" {
+        didSet { if oldValue != refPickerSearch { reloadRefPicker() } }
+    }
+    public var refPickerItems: [QISCore.LibraryItem] = []
+    /// `LibraryItem.id` in pick order.
+    public var refPickerSelection: [String] = []
+    /// For a picked clip: which of its frames is taken.
+    public var refPickerClipFrame: VideoFrameSlot = .last
+    /// Gallery filter (All | Images | Clips).
+    public var galleryFilter: GalleryMediumFilter = .all
+    var clipPendingDelete: ProjectGroupClip?
+    /// The Light Table's player and the tiles' hover scrubber (one of each for the window).
+    public let player = PlayerController()
+    public let scrub = HoverScrubber()
+    /// Screenshots only (`qis-verify`): forces the hover chrome of one clip tile.
+    public var forceHoverClipID: String?
     public var aspect: String = "Auto" {
         didSet { persistComposerSettings() }
     }
@@ -377,6 +428,12 @@ public final class AppModel {
     }
 
     /// Re-reads the store (installs, catalogue cache) for the Models rows and the composer's installed state.
+    /// Re-reads projects, the feed and the queue from the store (rows written outside the queue: `qis-verify`'s fixtures).
+    public func reloadFromStore() {
+        refreshProjects()
+        refreshQueue()
+    }
+
     public func refreshWeightsAndDisk() {
         Task { await modelSource.reload() }
     }
@@ -391,20 +448,26 @@ public final class AppModel {
                 engineState = .generating(modelLabel: label)
             }
             if let fam = engine.loadedFamily {
-                loadedModelID = Catalogue.models.first(where: { $0.family.rawValue == fam && $0.status == .available })?.id
+                loadedModelID = Self.availableModel(forFamily: fam)?.id
             }
             return
         }
 
         if engine.isRunning {
             let fam = engine.loadedFamily
-            let model = fam.flatMap { f in Catalogue.models.first(where: { $0.family.rawValue == f && $0.status == .available }) }
+            let model = fam.flatMap { f in Self.availableModel(forFamily: f) }
             loadedModelID = model?.id
             engineState = .ready(modelLabel: model?.label)
         } else {
             loadedModelID = nil
             engineState = .stopped
         }
+    }
+
+    /// The runnable model of an engine family (image catalogue first, then the video catalogue).
+    static func availableModel(forFamily family: String) -> ModelEntry? {
+        Catalogue.models.first(where: { $0.family.rawValue == family && $0.status == .available })
+            ?? VideoCatalogue.models.first(where: { $0.family.rawValue == family })
     }
 
     // MARK: - Queue Callbacks
@@ -427,8 +490,8 @@ public final class AppModel {
             // and a new image just landed, switch to the newly arrived image immediately.
             if let held = lightTableHeldFrameID,
                held.hasPrefix("pending:\(gen.id):"),
-               let latest = gen.images.last {
-                lightTableHeldFrameID = latest.filename
+               let latest = gen.images.last?.filename ?? gen.clips.last?.filename {
+                lightTableHeldFrameID = latest
             }
         }
     }
@@ -565,7 +628,12 @@ public final class AppModel {
     }
 
     public var galleryTiles: [GalleryTile] {
-        ProjectGroups.galleryTiles(from: projectGroups, newestFirst: true)
+        ProjectGroups.galleryTiles(from: projectGroups, newestFirst: true, filter: galleryFilter)
+    }
+
+    /// `All · N | Images · N | Clips · N`.
+    public var galleryCounts: (all: Int, images: Int, clips: Int) {
+        ProjectGroups.mediumCounts(from: projectGroups)
     }
 
     public var lightTableFrames: [LightTableFrame] {
@@ -640,7 +708,7 @@ public final class AppModel {
         if loadedModelID == model.id && engine.isRunning {
             return .loaded
         }
-        if previewBaseModelReady && model.id == selectedModel.id { return .onDisk }
+        if previewBaseModelReady && model.id == composerModel.id { return .onDisk }
         if let need = modelNeed(for: model), modelSource.isInstalled(need) {
             return .onDisk
         }
@@ -706,6 +774,14 @@ public final class AppModel {
             parts.append("\(model.capabilities.defaultSteps) steps")
             parts.append("renders English and Chinese text")
             parts.append("negative prompt + guidance")
+        case .ltx25:
+            let spec = VideoCatalogue.ltx25Spec
+            parts.append("Text, first and last frame")
+            parts.append("with sound")
+            parts.append("\(spec.denoiseSteps) + \(spec.refineSteps) steps")
+            if let t = LTXEstimate.seconds(width: 768, height: 512, frames: spec.frames(seconds: 5)) {
+                parts.append("\(VideoFmt.estimate(t)) for 5 s at 768×512 (est.)")
+            }
         default:
             if model.capabilities.defaultSteps > 1 {
                 parts.append("\(model.capabilities.defaultSteps) steps")
@@ -1133,7 +1209,16 @@ public final class AppModel {
     }
 
     public var contextRowHint: String {
-        Catalogue.referenceImageHint(for: selectedModel, count: composerReferenceFilenames.count)
+        if composerMedium == .video { return videoContextRowHint }
+        let model = selectedModel
+        let count = composerReferenceFilenames.count
+        guard count == 0 else { return Catalogue.referenceImageHint(for: model, count: count) }
+        // Empty: how to add one, then what the model takes (mockup `References` row).
+        switch Catalogue.referenceImageBehavior(for: model) {
+        case .edit(let maxImages): return "Drop, paste or pick from the library · \(model.label) takes up to \(maxImages) pictures"
+        case .imageToImage: return "Drop, paste or pick from the library · \(model.label) takes one reference"
+        case .unsupported: return "\(model.label) takes no reference image"
+        }
     }
 
     public var isReferenceChipExcessOrIgnored: (Int) -> Bool {
@@ -1181,12 +1266,21 @@ public final class AppModel {
         let fm = FileManager.default
         try? fm.createDirectory(at: paths.imagesDir, withIntermediateDirectories: true)
         for url in urls {
+            if composerMedium == .video {
+                // A video's frames are content-addressed context inputs (the same picture twice keeps one file).
+                if let filename = try? ContextInputs.importImage(at: url, in: paths) { added.append(filename) }
+                continue
+            }
             guard let nsImg = NSImage(contentsOf: url),
                   let filename = saveImageToLibraryAsPNG(nsImg) else {
                 continue
             }
             composerReferenceFilenames.append(filename)
             added.append(filename)
+        }
+        if composerMedium == .video {
+            placeVideoFrames(added)
+            return added
         }
         if !added.isEmpty {
             if selectedModel.capabilities.supportsImageToImage {
@@ -1210,6 +1304,14 @@ public final class AppModel {
                 return !importReferenceImages(from: imageURLs).isEmpty
             }
         }
+        if composerMedium == .video, let nsImg = NSImage(pasteboard: pb),
+           let tiff = nsImg.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
+           let png = rep.representation(using: .png, properties: [:]),
+           let filename = try? ContextInputs.store(png: png, in: paths) {
+            placeVideoFrames([filename])
+            return true
+        }
+        if composerMedium == .video { return false }
         if let nsImg = NSImage(pasteboard: pb),
            let filename = saveImageToLibraryAsPNG(nsImg) {
             composerReferenceFilenames.append(filename)
@@ -1243,6 +1345,7 @@ public final class AppModel {
         if let err = generateErrorLabel {
             return err
         }
+        if composerMedium == .video { return videoGenerateButtonTitle }
         let state = installState(for: selectedModel)
         if state == .notDownloaded {
             return "Get \(selectedModel.label)…"
@@ -1266,11 +1369,28 @@ public final class AppModel {
         return "Generate"
     }
 
+    /// Makes the Generate button state what is wrong for 1.8 s (and outlines the prompt when it is the prompt).
+    func flashGenerateError(_ text: String, prompt promptField: Bool = false) {
+        if promptField { promptError = true }
+        generateErrorLabel = text
+        errorLabelTask?.cancel()
+        errorLabelTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            if !Task.isCancelled {
+                self?.generateErrorLabel = nil
+            }
+        }
+    }
+
     func adjustImageCount(_ delta: Int) {
         imageCount = max(1, min(16, imageCount + delta))
     }
 
     public func submitGenerate() {
+        if composerMedium == .video {
+            submitVideoGenerate()
+            return
+        }
         let model = selectedModel
         let state = installState(for: model)
         if state == .notDownloaded {
@@ -1558,6 +1678,11 @@ public final class AppModel {
     }
 
     public func reuseSettings(from generation: Generation) {
+        if generation.medium == .video {
+            reuseVideoSettings(from: generation)
+            return
+        }
+        composerMedium = .image
         let resolvedModel = Catalogue.resolveForHistory(modelID: generation.modelID)
         if resolvedModel.status == .retired {
             showToast("\(resolvedModel.label) is retired — choose an available model in the composer", duration: 3.5)
@@ -1960,7 +2085,7 @@ public final class AppModel {
                 let key = gen.params.upscaleModel ?? gen.modelID
                 return Upscalers.entry(forAnyID: key).map { ids.contains($0.storeModelId) } ?? false
             }
-            guard let model = Catalogue.model(id: gen.modelID),
+            guard let model = Catalogue.model(id: gen.modelID) ?? VideoCatalogue.model(id: gen.modelID),
                   let need = ModelNeed.generation(model, variant: gen.params.variant) else { return false }
             return !Set(need.modelIds).isDisjoint(with: ids)
         }.count

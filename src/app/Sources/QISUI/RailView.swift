@@ -186,6 +186,7 @@ private struct ProjectRowView: View {
             HStack(spacing: Theme.s2) {
                 ProjectCoverView(
                     filename: summary.coverImage,
+                    posterFilename: summary.coverPoster,
                     paths: app.paths,
                     showRunningDot: false
                 )
@@ -221,7 +222,7 @@ private struct ProjectRowView: View {
                         let ageText = summary.generationCount > 0
                             ? AppModel.formatAge(since: summary.project.updatedAt)
                             : "empty"
-                        Text("\(summary.generationCount) prompt\(summary.generationCount == 1 ? "" : "s") · \(ageText)")
+                        Text("\(AppModel.mediaCountsLabel(images: summary.imageCount, clips: summary.clipCount)) · \(ageText)")
                             .font(Theme.fontXS())
                             .foregroundStyle(Theme.faint)
                             .lineLimit(1)
@@ -289,6 +290,7 @@ private struct CollapsedProjectRow: View {
     var body: some View {
         ProjectCoverView(
             filename: summary.coverImage,
+            posterFilename: summary.coverPoster,
             paths: app.paths,
             showRunningDot: summary.isGenerating
         )
@@ -311,6 +313,8 @@ private struct CollapsedProjectRow: View {
 
 struct ProjectCoverView: View {
     let filename: String?
+    /// Poster of the latest clip: the cover of a project that has no image.
+    var posterFilename: String?
     let paths: Paths
     let showRunningDot: Bool
 
@@ -318,6 +322,11 @@ struct ProjectCoverView: View {
         ZStack(alignment: .topTrailing) {
             Group {
                 if let filename, let nsImg = ImageCache.thumbnail(for: filename, paths: paths) {
+                    Image(nsImage: nsImg)
+                        .resizable()
+                        .scaledToFill()
+                } else if filename == nil, let posterFilename,
+                          let nsImg = PosterCache.shared.image(at: paths.posterURL(posterFilename), maxEdge: 120) {
                     Image(nsImage: nsImg)
                         .resizable()
                         .scaledToFill()
