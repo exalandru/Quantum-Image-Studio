@@ -10,6 +10,8 @@ public enum RewriteTarget: String, CaseIterable, Codable, Equatable, Sendable {
     case ideogram4 = "ideogram4"
     case fibo2 = "fibo2"
     case moss = "moss"
+    /// LTX-2.5 video (the `ltx25` family): the official LTX enhancer prompt, Stylus target `ltx`.
+    case ltx25 = "ltx25"
 
     public static let allNames: [String] = allCases.map(\.rawValue)
 
@@ -26,6 +28,8 @@ public enum RewriteTarget: String, CaseIterable, Codable, Equatable, Sendable {
             return "ideogram4"
         case .fibo2:
             return "fibo2"
+        case .ltx25:
+            return "ltx25"
         }
     }
 
@@ -48,6 +52,8 @@ public enum RewriteTarget: String, CaseIterable, Codable, Equatable, Sendable {
             return "fibo-2"
         case .moss:
             return "moss-image"
+        case .ltx25:
+            return "ltx"
         }
     }
 
@@ -56,7 +62,7 @@ public enum RewriteTarget: String, CaseIterable, Codable, Equatable, Sendable {
         switch self {
         case .krea2, .flux3, .h3image, .moss:
             return true
-        case .qwen21, .anima, .ideogram4, .fibo2:
+        case .qwen21, .anima, .ideogram4, .fibo2, .ltx25:
             return false
         }
     }
@@ -74,6 +80,8 @@ public enum RewriteTarget: String, CaseIterable, Codable, Equatable, Sendable {
             return 768
         case .fibo2:
             return 900
+        case .ltx25:
+            return 600 // GEMMA4_ENHANCE_GENERATION_KWARGS max_new_tokens in Lightricks/LTX-2
         }
     }
 
@@ -82,6 +90,8 @@ public enum RewriteTarget: String, CaseIterable, Codable, Equatable, Sendable {
         switch self {
         case .ideogram4, .fibo2:
             return 0.4
+        case .ltx25:
+            return 0 // the official enhancer is greedy (do_sample False)
         case .krea2, .qwen21, .flux3, .h3image, .anima, .moss:
             return 0.6
         }

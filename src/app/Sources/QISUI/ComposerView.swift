@@ -190,8 +190,8 @@ struct ComposerView: View {
                     .help(app.composerCountHelp)
                     }
 
-                    // Enhance toggle (per mockup, right before Generate; locked on for Ideogram 4). Video has no rewrite yet:
-                    // the button stays where it is, dimmed.
+                    // Enhance toggle (per mockup, right before Generate; locked on for Ideogram 4). Video runs the same rewrite
+                    // phase (LTX-2.5 prompt style), so the button is enabled for both media.
                     if !compact {
                     Button {
                         app.toggleEnhance()
@@ -206,13 +206,11 @@ struct ComposerView: View {
                                 }
                             }
                     }
-                    .buttonStyle(QISButtonStyle(kind: app.isEnhanceEffectiveOn && !isVideo ? .on : .normal, size: .l, iconOnly: true))
+                    .buttonStyle(QISButtonStyle(kind: app.isEnhanceEffectiveOn ? .on : .normal, size: .l, iconOnly: true))
                     .fixedSize(horizontal: true, vertical: false)
-                    .disabled(isVideo)
-                    .opacity(isVideo ? 0.45 : 1)
                     .accessibilityIdentifier("composer.enhance")
                     .trackControlFrame("composer.enhance")
-                    .help(isVideo ? "Enhance is not available for video yet" : app.enhanceToggleTooltip)
+                    .help(app.enhanceToggleTooltip)
                     .accessibilityLabel("Enhance")
                     }
 

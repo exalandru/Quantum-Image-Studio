@@ -1030,7 +1030,7 @@ public final class AppModel {
     }
 
     public var isEnhanceLockedForSelectedModel: Bool {
-        selectedModel.family == .ideogram4
+        composerMedium == .image && selectedModel.family == .ideogram4
     }
 
     public var isEnhanceEffectiveOn: Bool {
@@ -1041,8 +1041,14 @@ public final class AppModel {
         if isEnhanceLockedForSelectedModel {
             return "Ideogram 4 needs a structured caption — Enhance writes it"
         }
+        if composerMedium == .video {
+            return Self.videoEnhanceTooltip
+        }
         return "Enhance: rewrite the prompt with the local rewriter before generating"
     }
+
+    /// The Enhance tooltip of the Video composer (the LTX-2.5 prompt style: one detailed audio-visual caption).
+    public static let videoEnhanceTooltip = "Enhance: rewrite the prompt as a detailed video caption with the local rewriter before generating"
 
     public func toggleEnhance() {
         if isEnhanceLockedForSelectedModel {

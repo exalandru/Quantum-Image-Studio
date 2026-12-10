@@ -66,21 +66,33 @@ public enum StylusPrompts {
     /// The system prompt, verbatim: Stylus was trained on exactly this text.
     public static let systemPrompt = "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt."
 
-    /// The user turn: the target line, one blank line, the idea.
-    public static func userTurn(target: RewriteTarget, prompt: String) -> String {
-        "Target: \(target.stylusName)\n\n\(prompt)"
+    /// The option part of the target line: the clip length of a video target, rounded to whole seconds (`5 s`);
+    /// nil for the image targets or when the job carries no length.
+    public static func options(target: RewriteTarget, durationSeconds: Double?) -> String? {
+        guard target == .ltx25, let durationSeconds, durationSeconds.isFinite else { return nil }
+        return "\(max(1, Int(durationSeconds.rounded()))) s"
+    }
+
+    /// The user turn: the target line (`Target: ltx, 5 s`), one blank line, the idea.
+    public static func userTurn(target: RewriteTarget, prompt: String, durationSeconds: Double? = nil) -> String {
+        let line = [target.stylusName, options(target: target, durationSeconds: durationSeconds)]
+            .compactMap { $0 }
+            .joined(separator: ", ")
+        return "Target: \(line)\n\n\(prompt)"
     }
 
     /// The full message list of a Stylus rewrite (system prompt + `Target:` turn).
-    public static func messages(target: RewriteTarget, prompt: String) -> [Chat.Message] {
-        [.system(systemPrompt), .user(userTurn(target: target, prompt: prompt))]
+    public static func messages(target: RewriteTarget, prompt: String, durationSeconds: Double? = nil) -> [Chat.Message] {
+        [.system(systemPrompt), .user(userTurn(target: target, prompt: prompt, durationSeconds: durationSeconds))]
     }
 
-    /// The token budget per target (HF-USAGE): 1,800 for the JSON-caption targets, 700 for the prose image targets.
+    /// The token budget per target (HF-USAGE): 1,800 for the JSON-caption targets, 700 for the prose image targets, 1,100 for video.
     public static func maxTokens(for target: RewriteTarget) -> Int {
         switch target {
         case .qwen21, .ideogram4, .fibo2:
             return 1800
+        case .ltx25:
+            return 1100
         case .krea2, .flux3, .h3image, .anima, .moss:
             return 700
         }

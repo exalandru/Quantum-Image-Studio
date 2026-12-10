@@ -577,171 +577,20 @@ public final class GenerationQueue: @unchecked Sendable {
         var effectivePrompt = runningJob.prompt
 
         if needsRewrite {
-            if lock.withLock({ cancelledActiveID == runningJob.id }) {
+            // The rewrite phase is shared with video jobs (`runRewritePhase`); the applied styles' triggers are part of the idea.
+            let rewriteIdea = KreaStyleCatalogue.bundled.jobPrompt(runningJob.prompt, applied: effectiveStyles)
+            switch await runRewritePhase(
+                job: runningJob, target: model.family.rawValue, idea: rewriteIdea, imageCount: count,
+                steps: expectedSteps, isVideo: false, required: isIdeogram, durationSeconds: nil
+            ) {
+            case .rewritten(let text): effectivePrompt = text
+            case .unchanged: break
+            case .cancelled:
                 finish(id: runningJob.id, status: .cancelled, error: nil)
                 return
-            }
-
-            // The rewriter is the developer's custom folder when the Settings toggle is on; the store Gemma otherwise.
-            let custom = customRewriter?()
-            let rewriterReady: Bool
-            let rewriterUnavailableReason: String
-            switch custom {
-            case .some(.success):
-                rewriterReady = true
-                rewriterUnavailableReason = ""
-            case .some(.failure(let error)):
-                rewriterReady = false
-                rewriterUnavailableReason = error.localizedDescription
-            case .none:
-                rewriterReady = await models.isInstalled(.rewriter)
-                rewriterUnavailableReason = "Rewriter model (Gemma 4 E4B) is not installed"
-            }
-            if !rewriterReady {
-                let reason = rewriterUnavailableReason
-                if isIdeogram {
-                    if let updated = try? store.updateGenerationRewrite(
-                        id: runningJob.id,
-                        rewrittenPrompt: nil,
-                        rewriteError: reason
-                    ) {
-                        notifyGeneration(updated)
-                    }
-                    finish(id: runningJob.id, status: .failed, error: "Enhance failed: \(reason)")
-                    return
-                } else {
-                    if let updated = try? store.updateGenerationRewrite(
-                        id: runningJob.id,
-                        rewrittenPrompt: nil,
-                        rewriteError: reason
-                    ) {
-                        notifyGeneration(updated)
-                    }
-                }
-            } else {
-                updateProgress(QueueProgress(
-                    generationID: runningJob.id,
-                    imageIndex: 0,
-                    imageCount: count,
-                    step: 0,
-                    steps: expectedSteps,
-                    stage: nil,
-                    loadingComponent: nil,
-                    etaSeconds: nil,
-                    isEnhancing: true
-                ))
-
-                let rewriteOutcome: EngineRewriteOutcome
-                var rewriterLease: JobLease?
-                // The rewriter sees the applied styles' triggers, so it writes for the style instead of against it.
-                let rewriteIdea = KreaStyleCatalogue.bundled.jobPrompt(runningJob.prompt, applied: effectiveStyles)
-                do {
-                    let rewriteReq: EngineRewriteRequest
-                    if case .some(.success(let weights)) = custom {
-                        // A folder job has no store lease: the engine keeps the rewriter resident like any other.
-                        rewriteReq = EngineRewriteRequest(
-                            id: runningJob.id,
-                            weights: weights,
-                            target: model.family.rawValue,
-                            prompt: rewriteIdea
-                        )
-                    } else {
-                        let lease = try await models.acquire(.rewriter)
-                        rewriterLease = lease
-                        rewriteReq = EngineRewriteRequest(
-                            id: runningJob.id,
-                            weights: try lease.engineWeights(),
-                            target: model.family.rawValue,
-                            prompt: rewriteIdea
-                        )
-                    }
-                    rewriteOutcome = try await engine.rewrite(rewriteReq) { [weak self] event in
-                        guard let self else { return }
-                        if case .loading(_, let comp) = event {
-                            self.updateProgress(QueueProgress(
-                                generationID: runningJob.id,
-                                imageIndex: 0,
-                                imageCount: count,
-                                step: 0,
-                                steps: expectedSteps,
-                                stage: nil,
-                                loadingComponent: comp,
-                                etaSeconds: nil,
-                                isEnhancing: true
-                            ))
-                        } else if case .loaded = event {
-                            self.updateProgress(QueueProgress(
-                                generationID: runningJob.id,
-                                imageIndex: 0,
-                                imageCount: count,
-                                step: 0,
-                                steps: expectedSteps,
-                                stage: nil,
-                                loadingComponent: nil,
-                                etaSeconds: nil,
-                                isEnhancing: true
-                            ))
-                        }
-                    }
-                } catch {
-                    if let l = rewriterLease { await l.release(); rewriterLease = nil }
-                    let msg = error.localizedDescription
-                    if let updated = try? store.updateGenerationRewrite(
-                        id: runningJob.id,
-                        rewrittenPrompt: nil,
-                        rewriteError: msg
-                    ) {
-                        notifyGeneration(updated)
-                    }
-                    if isIdeogram {
-                        finish(id: runningJob.id, status: .failed, error: "Enhance failed: \(msg)")
-                        return
-                    }
-                    rewriteOutcome = .error(code: .internal, message: msg)
-                }
-                // The warm engine keeps the rewriter loaded after a good rewrite: its lease stays until it unloads (I5).
-                if let l = rewriterLease {
-                    if case .done = rewriteOutcome { await keepWarm(l, in: .rewriter) } else { await l.release() }
-                }
-
-                switch rewriteOutcome {
-                case .done(let rewrittenText, _, _, _, _, _):
-                    effectivePrompt = rewrittenText
-                    if let updated = try? store.updateGenerationRewrite(
-                        id: runningJob.id,
-                        rewrittenPrompt: rewrittenText,
-                        rewriteError: nil
-                    ) {
-                        notifyGeneration(updated)
-                    }
-                case .cancelled:
-                    finish(id: runningJob.id, status: .cancelled, error: nil)
-                    return
-                case .error(_, let message):
-                    if let updated = try? store.updateGenerationRewrite(
-                        id: runningJob.id,
-                        rewrittenPrompt: nil,
-                        rewriteError: message
-                    ) {
-                        notifyGeneration(updated)
-                    }
-                    if isIdeogram {
-                        finish(id: runningJob.id, status: .failed, error: "Enhance failed: \(message)")
-                        return
-                    }
-                case .died(let message, _, _):
-                    if let updated = try? store.updateGenerationRewrite(
-                        id: runningJob.id,
-                        rewrittenPrompt: nil,
-                        rewriteError: message
-                    ) {
-                        notifyGeneration(updated)
-                    }
-                    if isIdeogram {
-                        finish(id: runningJob.id, status: .failed, error: "Enhance failed: \(message)")
-                        return
-                    }
-                }
+            case .failed(let message):
+                finish(id: runningJob.id, status: .failed, error: message)
+                return
             }
         }
 
@@ -1101,10 +950,106 @@ public final class GenerationQueue: @unchecked Sendable {
         }
     }
 
+    // MARK: - Rewrite phase (image and video)
+
+    /// How the rewrite phase of a job ended.
+    private enum RewritePhase {
+        /// The rewritten prompt (already stored on the job).
+        case rewritten(String)
+        /// The job goes on with the user's prompt; the reason is stored as the job's `rewriteError` when there is one.
+        case unchanged
+        case cancelled
+        /// A required rewrite (Ideogram 4) failed: the job's failure message.
+        case failed(String)
+    }
+
+    /// The `rewrite` request of a job, before its `generate`: the custom folder rewriter when the Settings toggle is on, the
+    /// store Gemma otherwise. The caller holds the GPU slot. `required` jobs fail instead of continuing with the user's prompt.
+    private func runRewritePhase(
+        job: Generation, target: String, idea: String, imageCount: Int, steps: Int, isVideo: Bool, required: Bool,
+        durationSeconds: Double?
+    ) async -> RewritePhase {
+        if lock.withLock({ cancelledActiveID == job.id }) { return .cancelled }
+
+        func record(_ rewritten: String?, error: String?) {
+            if let updated = try? store.updateGenerationRewrite(id: job.id, rewrittenPrompt: rewritten, rewriteError: error) {
+                notifyGeneration(updated)
+            }
+        }
+        func progress(loading: EngineComponent?) {
+            updateProgress(QueueProgress(
+                generationID: job.id, imageIndex: 0, imageCount: imageCount, step: 0, steps: steps, stage: nil,
+                loadingComponent: loading, etaSeconds: nil, isEnhancing: true, isVideo: isVideo
+            ))
+        }
+
+        let custom = customRewriter?()
+        let rewriterReady: Bool
+        let unavailableReason: String
+        switch custom {
+        case .some(.success):
+            rewriterReady = true
+            unavailableReason = ""
+        case .some(.failure(let error)):
+            rewriterReady = false
+            unavailableReason = error.localizedDescription
+        case .none:
+            rewriterReady = await models.isInstalled(.rewriter)
+            unavailableReason = "Rewriter model (Gemma 4 E4B) is not installed"
+        }
+        guard rewriterReady else {
+            record(nil, error: unavailableReason)
+            return required ? .failed("Enhance failed: \(unavailableReason)") : .unchanged
+        }
+
+        progress(loading: nil)
+        let outcome: EngineRewriteOutcome
+        var rewriterLease: JobLease?
+        do {
+            let request: EngineRewriteRequest
+            if case .some(.success(let weights)) = custom {
+                // A folder job has no store lease: the engine keeps the rewriter resident like any other.
+                request = EngineRewriteRequest(id: job.id, weights: weights, target: target, prompt: idea, durationSeconds: durationSeconds)
+            } else {
+                let lease = try await models.acquire(.rewriter)
+                rewriterLease = lease
+                request = EngineRewriteRequest(
+                    id: job.id, weights: try lease.engineWeights(), target: target, prompt: idea, durationSeconds: durationSeconds)
+            }
+            outcome = try await engine.rewrite(request) { event in
+                if case .loading(_, let comp) = event {
+                    progress(loading: comp)
+                } else if case .loaded = event {
+                    progress(loading: nil)
+                }
+            }
+        } catch {
+            if let l = rewriterLease { await l.release(); rewriterLease = nil }
+            let msg = error.localizedDescription
+            record(nil, error: msg)
+            return required ? .failed("Enhance failed: \(msg)") : .unchanged
+        }
+        // The warm engine keeps the rewriter loaded after a good rewrite: its lease stays until it unloads (I5).
+        if let l = rewriterLease {
+            if case .done = outcome { await keepWarm(l, in: .rewriter) } else { await l.release() }
+        }
+
+        switch outcome {
+        case .done(let text, _, _, _, _, _):
+            record(text, error: nil)
+            return .rewritten(text)
+        case .cancelled:
+            return .cancelled
+        case .error(_, let message), .died(let message, _, _):
+            record(nil, error: message)
+            return required ? .failed("Enhance failed: \(message)") : .unchanged
+        }
+    }
+
     // MARK: - Video
 
     /// One `ltx25` request for the whole batch: `n` clips (one per seed), the prompt encoded once. Same lifecycle as the image path
-    /// (store lease, GPU slot, cancel keeps the finished clips); there is no rewrite phase and no steps parameter (distilled schedule).
+    /// (store lease, GPU slot, cancel keeps the finished clips), with the same optional rewrite phase before `generate`; no steps parameter (distilled schedule).
     private func executeVideo(_ runningJob: Generation) async {
         // 1. The model: LTX-2.5 (the one video family with an engine).
         guard let model = VideoCatalogue.model(id: runningJob.modelID), let spec = VideoCatalogue.spec(for: model) else {
@@ -1181,6 +1126,29 @@ public final class GenerationQueue: @unchecked Sendable {
             finish(id: runningJob.id, status: .cancelled, error: nil)
             return
         }
+
+        // Enhance: the rewrite phase runs before the clip request, exactly as for images (same GPU slot, cancel and error surfacing);
+        // the clip length goes to the rewriter (Stylus `Target: ltx, 5 s`). Any prompt length is accepted.
+        var effectivePrompt = runningJob.prompt
+        if runningJob.params.enhance == true {
+            switch await runRewritePhase(
+                job: runningJob, target: model.family.rawValue, idea: runningJob.prompt, imageCount: count, steps: spec.totalSteps,
+                isVideo: true, required: false, durationSeconds: spec.seconds(frames: frames)
+            ) {
+            case .rewritten(let text): effectivePrompt = text
+            case .unchanged: break
+            case .cancelled:
+                finish(id: runningJob.id, status: .cancelled, error: nil)
+                return
+            case .failed(let message):
+                finish(id: runningJob.id, status: .failed, error: message)
+                return
+            }
+            if lock.withLock({ cancelledActiveID == runningJob.id }) {
+                finish(id: runningJob.id, status: .cancelled, error: nil)
+                return
+            }
+        }
         let genLease: JobLease
         let request: EngineVideoRequest
         do {
@@ -1199,7 +1167,7 @@ public final class GenerationQueue: @unchecked Sendable {
             }
             request = try VideoCatalogue.buildRequest(
                 id: runningJob.id,
-                prompt: runningJob.prompt,
+                prompt: effectivePrompt,
                 width: runningJob.width,
                 height: runningJob.height,
                 frames: frames,

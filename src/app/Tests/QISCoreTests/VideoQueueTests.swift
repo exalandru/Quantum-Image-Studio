@@ -115,6 +115,60 @@ final class VideoQueueTests: XCTestCase {
 
     // MARK: - Mixed queue
 
+    /// Every request the fake engine received, in order.
+    private func allRequests(_ rig: Rig) throws -> [[String: Any]] {
+        try String(contentsOf: rig.requestLog, encoding: .utf8).split(separator: "\n").compactMap {
+            try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]
+        }
+    }
+
+    func testEnhancedClipJobSendsRewriteThenGenerateWithTheRewrittenPrompt() async throws {
+        let rig = try await makeRig()
+        try await rig.env.install("gemma-4-e4b-it")
+        let state = VideoComposerState(prompt: "A red fox in snow", sizeIndex: 2, durationSeconds: 5, enhance: true)
+        let gen = try state.makeGeneration(projectID: rig.project.id, id: "g-enh", createdAt: 10)
+        XCTAssertEqual(gen.params.enhance, true)
+        try rig.queue.enqueue(gen)
+        await rig.queue.waitUntilIdle()
+
+        let done = try XCTUnwrap(rig.store.getGeneration(id: "g-enh"))
+        XCTAssertEqual(done.status, .completed)
+        XCTAssertEqual(done.prompt, "A red fox in snow", "the stored prompt stays the user's text")
+        XCTAssertTrue(done.rewrittenPrompt?.contains("Enhanced:") == true)
+        XCTAssertNil(done.rewriteError)
+        let reqs = try allRequests(rig)
+        XCTAssertEqual(reqs.compactMap { $0["cmd"] as? String }, ["rewrite", "generate"])
+        XCTAssertEqual(reqs[0]["target"] as? String, "ltx25")
+        XCTAssertEqual(reqs[0]["prompt"] as? String, "A red fox in snow")
+        let seconds = try XCTUnwrap(reqs[0]["durationSeconds"] as? Double, "the clip length goes to the rewriter")
+        XCTAssertEqual(seconds, 5.0, accuracy: 0.1, "5 s on the 8k+1 frame grid (the engine rounds to whole seconds)")
+        XCTAssertEqual(reqs[1]["prompt"] as? String, done.rewrittenPrompt)
+    }
+
+    func testEnhanceOffClipJobSendsNoRewrite() async throws {
+        let rig = try await makeRig()
+        let gen = try videoGeneration(rig, id: "g-plain", createdAt: 10)
+        try rig.queue.enqueue(gen)
+        await rig.queue.waitUntilIdle()
+        XCTAssertEqual(try allRequests(rig).compactMap { $0["cmd"] as? String }, ["generate"])
+        XCTAssertNil(try rig.store.getGeneration(id: "g-plain")?.rewrittenPrompt)
+    }
+
+    func testFailedRewriteSurfacesTheErrorAndTheClipStillRunsWithTheUsersPrompt() async throws {
+        let rig = try await makeRig(engine: ["FAKE_ENGINE_REWRITE_MODE": "fail", "FAKE_ENGINE_REWRITE_ERROR": "rewriter exploded"])
+        try await rig.env.install("gemma-4-e4b-it")
+        let state = VideoComposerState(prompt: "A red fox in snow", sizeIndex: 2, durationSeconds: 5, enhance: true)
+        try rig.queue.enqueue(try state.makeGeneration(projectID: rig.project.id, id: "g-bad", createdAt: 10))
+        await rig.queue.waitUntilIdle()
+        let done = try XCTUnwrap(rig.store.getGeneration(id: "g-bad"))
+        XCTAssertEqual(done.status, .completed)
+        XCTAssertNil(done.rewrittenPrompt)
+        XCTAssertTrue(done.rewriteError?.contains("rewriter exploded") == true)
+        let reqs = try allRequests(rig)
+        XCTAssertEqual(reqs.last?["cmd"] as? String, "generate")
+        XCTAssertEqual(reqs.last?["prompt"] as? String, "A red fox in snow")
+    }
+
     func testMixedQueueRunsImageThenClipsThenImageOnOneEngineAndWritesClipRowsFilesAndPosters() async throws {
         let rig = try await makeRig(installKrea: true)
         let order = NSLock()

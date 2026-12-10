@@ -67,6 +67,37 @@ final class VideoUITests: XCTestCase {
         return try XCTUnwrap(try app.store.getGeneration(id: g.id))
     }
 
+    // MARK: - Enhance for video
+
+    func testEnhanceIsAvailableInTheVideoComposerWithItsOwnTooltipAndNeverLockedByTheImageModel() async throws {
+        let env = try await TestStoreEnv.make(includeLTX: true); defer { env.cleanUp() }
+        let app = try makeApp(env); defer { app.shutdownOnQuit() }
+
+        app.selectModel("ideogram-4")
+        XCTAssertTrue(app.isEnhanceLockedForSelectedModel, "image composer: Ideogram 4 locks Enhance")
+        app.setComposerMedium(.video)
+        XCTAssertFalse(app.isEnhanceLockedForSelectedModel, "the video composer is not locked by the image model")
+        XCTAssertEqual(app.enhanceToggleTooltip, AppModel.videoEnhanceTooltip)
+        XCTAssertNotEqual(AppModel.videoEnhanceTooltip, "Enhance is not available for video yet")
+
+        app.composerEnhance = false
+        XCTAssertFalse(app.isEnhanceEffectiveOn)
+        app.composerEnhance = true
+        XCTAssertTrue(app.isEnhanceEffectiveOn)
+        // The toggle turns off again in video (no lock).
+        app.toggleEnhance()
+        XCTAssertFalse(app.composerEnhance)
+    }
+
+    func testReuseOfAnEnhancedClipRestoresTheEnhanceToggle() async throws {
+        let env = try await TestStoreEnv.make(includeLTX: true); defer { env.cleanUp() }
+        let app = try makeApp(env); defer { app.shutdownOnQuit() }
+        let gen = try VideoComposerState(prompt: "a fox", enhance: true).makeGeneration(projectID: "p")
+        app.reuseVideoSettings(from: gen)
+        XCTAssertTrue(app.composerEnhance)
+        XCTAssertTrue(app.videoComposer.enhance)
+    }
+
     // MARK: - Image | Video
 
     func testMediumSwitchSwapsModelListSettingsStepperPlaceholderAndContextTitle() async throws {

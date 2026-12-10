@@ -116,6 +116,7 @@ final class EngineRunner {
                 let result = try await session.rewrite(
                     target: req.target,
                     prompt: req.prompt,
+                    durationSeconds: req.durationSeconds,
                     shouldCancel: shouldCancel
                 )
                 box.result = .success(result)

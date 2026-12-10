@@ -19,6 +19,8 @@ public struct VideoComposerState: Equatable, Sendable {
     public var seed: Int64?
     /// The LTX decoder the next clip request asks for (per job; captured into the job at Generate). Default Fast.
     public var decoder: LTXVideoDecoderPreference
+    /// Enhance (✨): the job rewrites the prompt with the local rewriter before generating.
+    public var enhance: Bool
 
     public init(
         modelID: String = VideoCatalogue.defaultModelID,
@@ -31,7 +33,8 @@ public struct VideoComposerState: Equatable, Sendable {
         firstFrame: String? = nil,
         lastFrame: String? = nil,
         seed: Int64? = nil,
-        decoder: LTXVideoDecoderPreference = .fast
+        decoder: LTXVideoDecoderPreference = .fast,
+        enhance: Bool = false
     ) {
         self.modelID = modelID
         self.prompt = prompt
@@ -44,6 +47,7 @@ public struct VideoComposerState: Equatable, Sendable {
         self.lastFrame = lastFrame
         self.seed = seed
         self.decoder = decoder
+        self.enhance = enhance
     }
 
     // MARK: Derived
@@ -128,7 +132,8 @@ public struct VideoComposerState: Equatable, Sendable {
             firstFrame: generation.params.firstFrame ?? generation.contextImage,
             lastFrame: generation.params.lastFrame,
             seed: generation.seeds.first,
-            decoder: generation.params.effectiveVideoDecoder
+            decoder: generation.params.effectiveVideoDecoder,
+            enhance: generation.params.enhance ?? false
         )
     }
 
@@ -168,8 +173,8 @@ public struct VideoComposerState: Equatable, Sendable {
             height: c.height,
             steps: spec.totalSteps,
             params: GenerationParams(
-                aspect: aspect.rawValue, frames: frames, fps: fps, audio: sound, firstFrame: firstFrame, lastFrame: lastFrame,
-                videoDecoder: decoder
+                aspect: aspect.rawValue, enhance: enhance ? true : nil, frames: frames, fps: fps, audio: sound, firstFrame: firstFrame,
+                lastFrame: lastFrame, videoDecoder: decoder
             ),
             seeds: seeds,
             contextImage: firstFrame,

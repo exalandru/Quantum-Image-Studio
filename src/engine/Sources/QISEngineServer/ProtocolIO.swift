@@ -118,6 +118,8 @@ struct RewriteRequest {
     let model: JobModel
     let target: RewriteTarget
     let prompt: String
+    /// The clip length of a video target (`ltx25`); Stylus puts it in the `Target:` line (`ltx, 5 s`).
+    let durationSeconds: Double?
 }
 
 /// Validation failure mapped to a protocol `error` event.
@@ -1196,6 +1198,14 @@ enum RequestValidator {
             throw RequestValidationError(id: id, code: .invalid, message: "rewrite requires a non-empty string field 'prompt'")
         }
 
+        var durationSeconds: Double?
+        if let raw = obj["durationSeconds"], !(raw is NSNull) {
+            guard let n = raw as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite, n.doubleValue > 0 else {
+                throw RequestValidationError(id: id, code: .invalid, message: "'durationSeconds' must be a positive number")
+            }
+            durationSeconds = n.doubleValue
+        }
+
         do {
             try PromptRewriterSession.validate(jobWeights.models[0].files)
         } catch {
@@ -1206,7 +1216,8 @@ enum RequestValidator {
             id: id,
             model: rewriteModel,
             target: target,
-            prompt: prompt
+            prompt: prompt,
+            durationSeconds: durationSeconds
         )
     }
 

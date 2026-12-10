@@ -20,6 +20,7 @@ final class StylusFormatTests: XCTestCase {
             .ideogram4: "ideogram-4",
             .fibo2: "fibo-2",
             .moss: "moss-image",
+            .ltx25: "ltx",
         ]
         XCTAssertEqual(Set(expected.keys), Set(RewriteTarget.allCases), "the table must cover every target")
         for target in RewriteTarget.allCases {
@@ -43,6 +44,30 @@ final class StylusFormatTests: XCTestCase {
         for target in [RewriteTarget.krea2, .flux3, .h3image, .anima, .moss] {
             XCTAssertEqual(StylusPrompts.maxTokens(for: target), 700, "prose budget of \(target.rawValue)")
         }
+    }
+
+    func testLTXTurnCarriesTheRoundedClipLengthAndTheVideoBudget() {
+        XCTAssertEqual(StylusPrompts.userTurn(target: .ltx25, prompt: "a fox", durationSeconds: 5), "Target: ltx, 5 s\n\na fox")
+        XCTAssertEqual(StylusPrompts.userTurn(target: .ltx25, prompt: "a fox", durationSeconds: 4.6), "Target: ltx, 5 s\n\na fox")
+        XCTAssertEqual(StylusPrompts.userTurn(target: .ltx25, prompt: "a fox", durationSeconds: 0.2), "Target: ltx, 1 s\n\na fox")
+        XCTAssertEqual(StylusPrompts.userTurn(target: .ltx25, prompt: "a fox"), "Target: ltx\n\na fox")
+        // image targets never carry a length
+        XCTAssertEqual(StylusPrompts.userTurn(target: .krea2, prompt: "idea", durationSeconds: 5), "Target: krea-2\n\nidea")
+        let messages = roleContents(StylusPrompts.messages(target: .ltx25, prompt: "a fox", durationSeconds: 5))
+        XCTAssertEqual(messages[0].content, StylusPrompts.systemPrompt)
+        XCTAssertEqual(messages[1].content, "Target: ltx, 5 s\n\na fox")
+        XCTAssertEqual(StylusPrompts.maxTokens(for: .ltx25), 1100)
+    }
+
+    func testLTXGemmaTemplateIsTheOfficialSystemPrompt() throws {
+        XCTAssertEqual(RewriteTarget.ltx25.templateName, "ltx25")
+        let text = try RewritePrompts.buildSystemPrompt(target: .ltx25, userPrompt: "a red fox, photographic")
+        XCTAssertTrue(text.hasPrefix("You are given a user's short text-to-video request."))
+        XCTAssertFalse(text.contains("The user named the medium themselves"), "no register rule on video")
+        XCTAssertEqual(RewriteTarget.ltx25.maxTokens, 600)
+        XCTAssertEqual(RewriteTarget.ltx25.temperature, 0)
+        let verdict = RewriteGuarantees.verify(target: .ltx25, userPrompt: "a fox", rawOutput: "A fox runs across the snow in the morning light, with soft steps.")
+        guard case .valid = verdict else { return XCTFail("a prose clip caption is valid: \(verdict)") }
     }
 
     func testRepetitionPenaltyIsAnimaOnly() {

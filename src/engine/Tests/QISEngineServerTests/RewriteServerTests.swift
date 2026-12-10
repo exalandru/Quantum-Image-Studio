@@ -199,6 +199,18 @@ final class RewriteServerTests: XCTestCase {
         XCTAssertEqual(e4["event"] as? String, "error")
         XCTAssertEqual(e4["id"] as? String, "v4")
         XCTAssertEqual(e4["code"] as? String, "weights")
+
+        // 5. The video target takes a positive `durationSeconds`: a bad one is invalid, a good one gets to the weights check
+        for (n, bad) in [("v5", -3.0), ("v6", 0.0)].map({ ($0.0, $0.1) }) {
+            try proc.sendJSON(["cmd": "rewrite", "id": n, "weights": rewriterJob(snapshot: "/tmp"), "target": "ltx25", "prompt": "a fox", "durationSeconds": bad])
+            let e = try XCTUnwrap(proc.nextEvent())
+            XCTAssertEqual(e["id"] as? String, n)
+            XCTAssertEqual(e["code"] as? String, "invalid")
+        }
+        try proc.sendJSON(["cmd": "rewrite", "id": "v7", "weights": rewriterJob(snapshot: "/nonexistent/rewriter"), "target": "ltx25", "prompt": "a fox", "durationSeconds": 5])
+        let e7 = try XCTUnwrap(proc.nextEvent())
+        XCTAssertEqual(e7["id"] as? String, "v7")
+        XCTAssertEqual(e7["code"] as? String, "weights", "ltx25 + durationSeconds validate; only the files are missing")
     }
 
     func testRewriteBusyAndCancelWithRealGemma() throws {

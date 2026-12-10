@@ -419,13 +419,17 @@ public struct EngineRewriteRequest: Codable, Equatable, Sendable {
     public var weights: EngineWeights
     public var target: String
     public var prompt: String
+    /// The clip length of a video target (`ltx25`), in seconds; omitted for images (PROTOCOL.md `durationSeconds`).
+    public var durationSeconds: Double?
 
     public init(
         id: String,
         weights: EngineWeights,
         target: String,
-        prompt: String
+        prompt: String,
+        durationSeconds: Double? = nil
     ) {
+        self.durationSeconds = durationSeconds
         self.cmd = "rewrite"
         self.id = id
         self.weights = weights

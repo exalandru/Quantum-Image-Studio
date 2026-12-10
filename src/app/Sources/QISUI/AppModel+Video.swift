@@ -214,6 +214,7 @@ extension AppModel {
         }
         var request = videoComposer
         request.prompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        request.enhance = composerEnhance
         request.seed = nil
         if !videoSeedRandom, let parsed = Int64(videoSeedText.trimmingCharacters(in: .whitespacesAndNewlines)), parsed >= 0 {
             request.seed = parsed
@@ -233,6 +234,10 @@ extension AppModel {
             projectID = created.id
         } else {
             showToast("Could not create project")
+            return
+        }
+        if request.enhance && !rewriterInstalled {
+            openModelsForRewriter(requestedBy: "Enhance")
             return
         }
         if !videoDecoderAvailable(request.decoder) {
@@ -287,6 +292,7 @@ extension AppModel {
     func reuseVideoSettings(from generation: Generation) {
         guard let state = VideoComposerState.reusing(settingsOf: generation) else { return }
         videoComposer = state
+        composerEnhance = state.enhance
         videoFirstFromImage = false
         videoSeedRandom = true
         prompt = state.prompt
