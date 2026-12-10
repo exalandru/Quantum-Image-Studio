@@ -198,7 +198,7 @@ private struct StylesDownloadHeader: View {
                     .truncationMode(.tail)
                     .accessibilityIdentifier("style.error")
                 Spacer(minLength: Theme.s1)
-                Button("Retry") { app.installStyles() }
+                Button("Retry") { app.retryStyles() }
                     .buttonStyle(QISButtonStyle(kind: .normal, size: .s))
                     .accessibilityIdentifier("style.retry")
             }

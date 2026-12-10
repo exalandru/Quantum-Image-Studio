@@ -389,6 +389,9 @@ public final class AppModel {
 
         syncComposerDefaults(for: selectedModelID)
         refreshAll()
+        // Opens the store and fetches the catalogue once per launch (models published since the last launch, e.g. the
+        // Krea styles, are otherwise unknown until the Models sheet opens).
+        Task { await modelSource.start() }
         if let first = projects.first {
             selectedProjectID = first.id
             activeTab = rememberedWorkspace(for: first.id)
@@ -930,6 +933,18 @@ public final class AppModel {
 
     /// Starts the download of the styles model through the same controller the Models sheet row uses (`AppModels.get`): space
     /// check, licence step, install. No-op when installed or already on its way. While another row downloads, it waits its turn.
+    /// Retry from the popover: a failure may come from a stale catalogue (styles published after it was fetched), so the
+    /// catalogue is fetched again first.
+    public func retryStyles() {
+        stylesNotice = nil
+        if let row = stylesRow { models.dismissIssue(row.id) }
+        Task { [weak self] in
+            guard let self else { return }
+            await self.modelSource.refreshCatalogue()
+            self.installStyles()
+        }
+    }
+
     public func installStyles() {
         guard let row = stylesRow, row.installedVariant == nil else { return }
         if case .downloading? = models.activities[row.id] { return }
