@@ -13,6 +13,7 @@ struct ClipEntryCard: View {
     let containerWidth: CGFloat
 
     @State private var expanded = false
+    @State private var enhancedExpanded = false
     @State private var hover = false
 
     private let tileHeight: CGFloat = 200
@@ -63,6 +64,31 @@ struct ClipEntryCard: View {
                 .pointerCursor()
                 .onTapGesture { expanded.toggle() }
                 .help(expanded ? "Click to collapse" : "Click to show full prompt")
+
+            // The Enhanced prompt disclosure and the Enhance-failed note, as on image cards.
+            if let rewritten = root.rewrittenPrompt,
+               !rewritten.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                EnhancedPromptDisclosureView(
+                    rewrittenPrompt: rewritten,
+                    isExpanded: Binding(
+                        get: { enhancedExpanded || app.forceExpandEnhancedPromptGroupID == group.id },
+                        set: { enhancedExpanded = $0 }
+                    ),
+                    onUsePrompt: { app.reusePrompt(rewritten) }
+                )
+            }
+            if let rewriteErr = root.rewriteError,
+               !rewriteErr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                HStack(spacing: Theme.s1) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: Theme.iconSm - 2))
+                        .foregroundStyle(Theme.warn)
+                    Text("Enhance failed: \(rewriteErr)")
+                        .font(Theme.fontXS())
+                        .foregroundStyle(Theme.muted)
+                        .lineLimit(2)
+                }
+            }
 
             HStack(alignment: .center, spacing: Theme.s1) {
                 FlowTags(spacing: Theme.s1) {
