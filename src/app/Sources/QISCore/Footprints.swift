@@ -124,7 +124,7 @@ public enum PrecisionRecommendation {
         switch id {
         case "fibo-2-dev", "fibo-2-edit-turbo": return "fibo-2"
         case "moss-image-sft": return "moss-image"
-        case "krea-2-turbo", "ideogram-4", "qwen-image-2.1", "flux-3-image-klein", "anima": return id
+        case "krea-2-turbo", "ideogram-4", "qwen-image-2.1", "flux-3-image-klein", "anima", VideoCatalogue.ltx25StoreModelID: return id
         case "minimax-h3-image": return "h3-image"
         default: return nil
         }

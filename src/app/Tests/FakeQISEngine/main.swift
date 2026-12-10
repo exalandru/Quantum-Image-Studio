@@ -1,4 +1,7 @@
+import AVFoundation
 import CoreGraphics
+import CoreMedia
+import CoreVideo
 import CryptoKit
 import Darwin
 import Foundation
@@ -17,6 +20,12 @@ import UniformTypeIdentifiers
 //     - "ignore_quit": ignores quit and SIGTERM (for testing stop() escalation to SIGKILL)
 //     - "slow_ready": sleeps FAKE_ENGINE_READY_DELAY_MS before emitting ready
 //     - "exit_before_ready": exits immediately with code 42 without emitting ready
+//
+//   `ltx25` (video, PROTOCOL.md): validates the request like the engine, emits stage / step (denoise 8, refine 3) / preview / clip
+//   events and writes a tiny real MP4 (AVFoundation, H.264 + AAC when `audio`) and a poster JPEG per clip; honours the same modes
+//   (fail, hang, sigkill_mid, sigkill_once, ignore_cancel). FAKE_ENGINE_STEP_DELAY_MS is the delay per step.
+//   Extra knobs: FAKE_ENGINE_SKIP_CLIP_EVENTS=1 (only `done.clips[]` reports the clips), FAKE_ENGINE_NO_POSTER_FILES=1 (the poster
+//   file is removed after the `clip` event), FAKE_ENGINE_KILL_AFTER_CLIPS=n (SIGKILL after n finished clips).
 //
 //   FAKE_ENGINE_STEPS: override step count (default: request.steps or 4)
 //   FAKE_ENGINE_STEP_DELAY_MS: sleep per step in ms (default: 10)
@@ -124,7 +133,7 @@ emit([
     "event": "ready",
     "protocol": 1,
     "pid": Int(getpid()),
-    "families": ["krea2", "ideogram4", "h3image", "qwen21", "flux3", "anima"],
+    "families": ["krea2", "ideogram4", "h3image", "qwen21", "flux3", "anima", "ltx25"],
 ])
 
 let cond = NSCondition()
@@ -139,6 +148,310 @@ var pendingRewrite: [String: Any]?
 var pendingUnload = false
 var loadedFamily: String?
 var rewriterLoaded = false
+
+// MARK: - ltx25 (video)
+
+enum FakeVideoError: Error { case writer(String) }
+
+func makePixelBuffer(width: Int, height: Int, color: (UInt8, UInt8, UInt8)) -> CVPixelBuffer? {
+    var pb: CVPixelBuffer?
+    CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, nil, &pb)
+    guard let pb else { return nil }
+    CVPixelBufferLockBaseAddress(pb, [])
+    defer { CVPixelBufferUnlockBaseAddress(pb, []) }
+    guard let base = CVPixelBufferGetBaseAddress(pb)?.assumingMemoryBound(to: UInt8.self) else { return nil }
+    let stride = CVPixelBufferGetBytesPerRow(pb)
+    for y in 0..<height {
+        for x in 0..<width {
+            let o = y * stride + x * 4
+            let bar = (x * 8 / width) % 2 == 0
+            base[o] = bar ? color.2 : 255 - color.2
+            base[o + 1] = bar ? color.1 : 255 - color.1
+            base[o + 2] = bar ? color.0 : 255 - color.0
+            base[o + 3] = 255
+        }
+    }
+    return pb
+}
+
+func sineSampleBuffer(startFrame: Int, frameCount: Int, sampleRate: Double = 48000) -> CMSampleBuffer? {
+    var asbd = AudioStreamBasicDescription(mSampleRate: sampleRate, mFormatID: kAudioFormatLinearPCM,
+                                           mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked, mBytesPerPacket: 8,
+                                           mFramesPerPacket: 1, mBytesPerFrame: 8, mChannelsPerFrame: 2, mBitsPerChannel: 32, mReserved: 0)
+    var fmt: CMAudioFormatDescription?
+    guard CMAudioFormatDescriptionCreate(allocator: nil, asbd: &asbd, layoutSize: 0, layout: nil, magicCookieSize: 0, magicCookie: nil,
+                                         extensions: nil, formatDescriptionOut: &fmt) == noErr, let fmt else { return nil }
+    var samples = [Float](repeating: 0, count: frameCount * 2)
+    for i in 0..<frameCount {
+        let v = Float(0.25 * sin(2 * Double.pi * 440 * Double(startFrame + i) / sampleRate))
+        samples[2 * i] = v; samples[2 * i + 1] = v
+    }
+    let bytes = samples.count * MemoryLayout<Float>.size
+    var block: CMBlockBuffer?
+    guard CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: bytes, blockAllocator: nil, customBlockSource: nil,
+                                             offsetToData: 0, dataLength: bytes, flags: 0, blockBufferOut: &block) == noErr, let block else { return nil }
+    guard CMBlockBufferAssureBlockMemory(block) == noErr,
+          samples.withUnsafeBytes({ CMBlockBufferReplaceDataBytes(with: $0.baseAddress!, blockBuffer: block, offsetIntoDestination: 0, dataLength: bytes) }) == noErr else { return nil }
+    var sb: CMSampleBuffer?
+    guard CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+        allocator: nil, dataBuffer: block, formatDescription: fmt, sampleCount: frameCount,
+        presentationTimeStamp: CMTime(value: CMTimeValue(startFrame), timescale: Int32(sampleRate)), packetDescriptions: nil, sampleBufferOut: &sb) == noErr
+    else { return nil }
+    return sb
+}
+
+/// Writes `frames` coloured frames (and, optionally, a 440 Hz AAC track of the same length) to `url` as an MP4.
+func writeMP4(to url: URL, width: Int, height: Int, frames: Int, fps: Int, seed: UInt64, audio: Bool) throws {
+    try? FileManager.default.removeItem(at: url)
+    let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+    let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: [
+        AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height])
+    let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: videoInput, sourcePixelBufferAttributes: [
+        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+        kCVPixelBufferWidthKey as String: width, kCVPixelBufferHeightKey as String: height])
+    writer.add(videoInput)
+    var audioInput: AVAssetWriterInput?
+    if audio {
+        var layout = AudioChannelLayout()
+        layout.mChannelLayoutTag = kAudioChannelLayoutTag_Stereo
+        let a = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+            AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 48000, AVNumberOfChannelsKey: 2, AVEncoderBitRateKey: 96000,
+            AVChannelLayoutKey: Data(bytes: &layout, count: MemoryLayout<AudioChannelLayout>.size)])
+        writer.add(a)
+        audioInput = a
+    }
+    guard writer.startWriting() else { throw FakeVideoError.writer(writer.error?.localizedDescription ?? "startWriting failed") }
+    writer.startSession(atSourceTime: .zero)
+    func waitReady(_ input: AVAssetWriterInput) { while !input.isReadyForMoreMediaData { usleep(1000) } }
+    let base = (UInt8(truncatingIfNeeded: seed &* 37), UInt8(truncatingIfNeeded: seed &* 73), UInt8(truncatingIfNeeded: seed &* 131))
+    for i in 0..<frames {
+        waitReady(videoInput)
+        let tint = UInt8(truncatingIfNeeded: Int(base.0) + i * 9)
+        guard let pb = makePixelBuffer(width: width, height: height, color: (tint, base.1, base.2)),
+              adaptor.append(pb, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: Int32(fps))) else {
+            throw FakeVideoError.writer(writer.error?.localizedDescription ?? "append video failed")
+        }
+    }
+    videoInput.markAsFinished()
+    if let audioInput {
+        let total = Int(Double(frames) / Double(fps) * 48000)
+        var done = 0
+        while done < total {
+            let n = min(4800, total - done)
+            waitReady(audioInput)
+            guard let sb = sineSampleBuffer(startFrame: done, frameCount: n), audioInput.append(sb) else {
+                throw FakeVideoError.writer(writer.error?.localizedDescription ?? "append audio failed")
+            }
+            done += n
+        }
+        audioInput.markAsFinished()
+    }
+    let sem = DispatchSemaphore(value: 0)
+    writer.finishWriting { sem.signal() }
+    sem.wait()
+    guard writer.status == .completed else { throw FakeVideoError.writer(writer.error?.localizedDescription ?? "finishWriting failed") }
+}
+
+/// A tiny JPEG (the same stripes as frame 0) at `path`, written `<path>.part` then renamed.
+func writeTinyJPEG(to path: String, width: Int, height: Int, seed: UInt64) {
+    let w = max(1, min(width, 64)), h = max(1, min(height, 64))
+    var pixels = [UInt8](repeating: 255, count: w * h * 4)
+    let c = (UInt8(truncatingIfNeeded: seed &* 37), UInt8(truncatingIfNeeded: seed &* 73), UInt8(truncatingIfNeeded: seed &* 131))
+    for y in 0..<h {
+        for x in 0..<w {
+            let o = (y * w + x) * 4
+            let bar = (x * 8 / w) % 2 == 0
+            pixels[o] = bar ? c.0 : 255 - c.0
+            pixels[o + 1] = bar ? c.1 : 255 - c.1
+            pixels[o + 2] = bar ? c.2 : 255 - c.2
+        }
+    }
+    guard let ctx = CGContext(data: &pixels, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+          let image = ctx.makeImage() else { return }
+    let part = path + ".part"
+    try? FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+    guard let dest = CGImageDestinationCreateWithURL(URL(fileURLWithPath: part) as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else { return }
+    CGImageDestinationAddImage(dest, image, nil)
+    if CGImageDestinationFinalize(dest) { _ = rename(part, path) }
+}
+
+/// The `ltx25` `generate` of PROTOCOL.md: validation, events, files.
+func runLTX(_ obj: [String: Any]) {
+    let id = (obj["id"] as? String) ?? "unknown"
+    func invalid(_ message: String) { emit(["event": "error", "id": id, "code": "invalid", "message": message]) }
+
+    // Rejected fields (distilled schedule: no steps, guidance, CFG, references, init, loras ...).
+    for key in ["steps", "guidance", "negativePrompt", "references", "init", "loras", "sampler", "preset", "variant", "minArea", "images"]
+    where obj[key] != nil {
+        invalid("\(key) is not valid for ltx25")
+        return
+    }
+    guard let prompt = obj["prompt"] as? String, !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        invalid("prompt is empty")
+        return
+    }
+    guard let width = obj["width"] as? Int, let height = obj["height"] as? Int, width >= 64, height >= 64, width % 64 == 0, height % 64 == 0 else {
+        invalid("width and height must be multiples of 64")
+        return
+    }
+    guard let frames = obj["frames"] as? Int, frames >= 9, (frames - 1) % 8 == 0 else {
+        invalid("frames must be 8k+1 and >= 9")
+        return
+    }
+    guard let fps = obj["fps"] as? Int, (1...120).contains(fps) else {
+        invalid("fps must be in 1...120")
+        return
+    }
+    let firstFrame = obj["firstFrame"] as? String
+    let lastFrame = obj["lastFrame"] as? String
+    if lastFrame != nil && firstFrame == nil {
+        invalid("lastFrame requires firstFrame")
+        return
+    }
+    for p in [firstFrame, lastFrame].compactMap({ $0 }) where !p.hasPrefix("/") || !FileManager.default.fileExists(atPath: p) {
+        invalid("image path is not absolute or does not exist: \(p)")
+        return
+    }
+    var wantsAudio = true
+    if let raw = obj["audio"] {
+        guard let n = raw as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else {
+            invalid("audio must be a bool")
+            return
+        }
+        wantsAudio = n.boolValue
+    }
+    guard let clips = obj["clips"] as? [[String: Any]], (1...8).contains(clips.count) else {
+        invalid("clips must hold 1...8 entries")
+        return
+    }
+    var seenPaths = Set<String>()
+    for c in clips {
+        guard let out = c["out"] as? String, out.hasPrefix("/"), out.hasSuffix(".mp4"), seenPaths.insert(out).inserted else {
+            invalid("bad clip out path")
+            return
+        }
+        if let p = c["poster"] as? String {
+            guard p.hasPrefix("/"), p.hasSuffix(".jpg"), seenPaths.insert(p).inserted else {
+                invalid("bad clip poster path")
+                return
+            }
+        }
+    }
+    let preview = (obj["preview"] as? Bool) ?? false
+    let denoiseSteps = 8
+    let refineSteps = 3
+
+    if mode == "hang" {
+        while true {
+            cond.lock()
+            let q = quitRequested
+            cond.unlock()
+            if q { return }
+            usleep(20_000)
+        }
+    }
+    if mode == "fail" {
+        emit(["event": "error", "id": id, "code": errorCode, "message": errorMessage])
+        return
+    }
+
+    let started = Date()
+    let previewDir = FileManager.default.temporaryDirectory.appendingPathComponent("qis-engine-\(getpid())/\(id)", isDirectory: true)
+    if preview { try? FileManager.default.createDirectory(at: previewDir, withIntermediateDirectories: true) }
+    func cleanupPreview() { if preview { try? FileManager.default.removeItem(at: previewDir) } }
+
+    // One resident generation family at a time (image or video).
+    if loadedFamily != "ltx25" {
+        for c in ["text_encoder", "transformer", "vae", "audio_vae", "upscaler"] {
+            emit(["event": "loading", "id": id, "component": c])
+            emit(["event": "loaded", "id": id, "component": c, "seconds": 0.01])
+        }
+        emit(["event": "resident", "model": "ltx25-q8", "activeGB": 44.0, "reason": loadedFamily == nil ? "load" : "model_change"])
+        loadedFamily = "ltx25"
+    }
+
+    var finished: [[String: Any]] = []
+    var completed: [Int] = []
+    func isCancelled() -> Bool {
+        cond.lock()
+        defer { cond.unlock() }
+        return cancelRequested && mode != "ignore_cancel"
+    }
+    emit(["event": "stage", "id": id, "clip": 0, "stage": "encode"])
+    for (index, clip) in clips.enumerated() {
+        let seed = (clip["seed"] as? NSNumber)?.uint64Value ?? UInt64(index + 1)
+        let out = clip["out"] as! String
+        let posterPath = clip["poster"] as? String
+        let clipStart = Date()
+        func abort() {
+            try? FileManager.default.removeItem(atPath: out + ".part")
+            cleanupPreview()
+            emit(["event": "cancelled", "id": id, "completed": completed])
+        }
+        for (stage, count) in [("denoise", denoiseSteps), ("refine", refineSteps)] {
+            if stage == "refine" { emit(["event": "stage", "id": id, "clip": index, "stage": "upscale"]) }
+            emit(["event": "stage", "id": id, "clip": index, "stage": stage])
+            for s in 1...count {
+                if isCancelled() {
+                    abort()
+                    return
+                }
+                if stepDelayMs > 0 { usleep(useconds_t(stepDelayMs * 1000)) }
+                emit(["event": "step", "id": id, "clip": index, "stage": stage, "step": s, "steps": count,
+                      "seconds": Double(stepDelayMs) / 1000.0])
+                if preview {
+                    let overall = (stage == "refine" ? denoiseSteps : 0) + s
+                    let p = previewDir.appendingPathComponent("preview-\(index)-\(overall).jpg").path
+                    writeTinyJPEG(to: p, width: 16, height: 16, seed: seed &+ UInt64(overall))
+                    emit(["event": "preview", "id": id, "clip": index, "step": overall, "steps": denoiseSteps + refineSteps, "path": p])
+                }
+                if mode == "sigkill_mid" && index == 0 && stage == "denoise" && s == 1 { kill(getpid(), SIGKILL) }
+                if mode == "sigkill_once", let marker = markerFile, !FileManager.default.fileExists(atPath: marker) {
+                    try? Data("killed".utf8).write(to: URL(fileURLWithPath: marker))
+                    kill(getpid(), SIGKILL)
+                }
+            }
+        }
+        if isCancelled() {
+            abort()
+            return
+        }
+        if wantsAudio { emit(["event": "stage", "id": id, "clip": index, "stage": "audio"]) }
+        emit(["event": "stage", "id": id, "clip": index, "stage": "decode"])
+        emit(["event": "stage", "id": id, "clip": index, "stage": "write"])
+        let scale = min(1.0, 128.0 / Double(max(width, height, 1)))
+        let w = max(64, Int(Double(width) * scale) / 16 * 16)
+        let h = max(64, Int(Double(height) * scale) / 16 * 16)
+        do {
+            try? FileManager.default.createDirectory(atPath: (out as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            try writeMP4(to: URL(fileURLWithPath: out + ".part"), width: w, height: h, frames: min(frames, 12), fps: fps, seed: seed, audio: wantsAudio)
+            try? FileManager.default.removeItem(atPath: out)
+            try FileManager.default.moveItem(atPath: out + ".part", toPath: out)
+        } catch {
+            try? FileManager.default.removeItem(atPath: out + ".part")
+            cleanupPreview()
+            emit(["event": "error", "id": id, "code": "internal", "message": "\(error)", "completed": completed])
+            return
+        }
+        if let posterPath { writeTinyJPEG(to: posterPath, width: w, height: h, seed: seed) }
+        completed.append(index)
+        var clipEvent: [String: Any] = ["event": "clip", "id": id, "clip": index, "seed": NSNumber(value: seed), "out": out,
+                                        "seconds": Date().timeIntervalSince(clipStart), "frames": frames, "hasAudio": wantsAudio]
+        var entry: [String: Any] = ["clip": index, "seed": NSNumber(value: seed), "out": out, "frames": frames, "hasAudio": wantsAudio]
+        if let posterPath {
+            clipEvent["poster"] = posterPath
+            entry["poster"] = posterPath
+        }
+        finished.append(entry)
+        if env["FAKE_ENGINE_NO_POSTER_FILES"] == "1", let posterPath { try? FileManager.default.removeItem(atPath: posterPath) }
+        if env["FAKE_ENGINE_SKIP_CLIP_EVENTS"] != "1" { emit(clipEvent) }
+        if let n = Int(env["FAKE_ENGINE_KILL_AFTER_CLIPS"] ?? ""), completed.count == n { kill(getpid(), SIGKILL) }
+    }
+    cleanupPreview()
+    emit(["event": "done", "id": id, "seconds": Date().timeIntervalSince(started), "peakMemoryGB": 44.5, "width": width, "height": height,
+          "frames": frames, "fps": fps, "clips": finished])
+}
 
 Thread.detachNewThread {
     while let line = readLine(strippingNewline: true) {
@@ -293,6 +606,7 @@ while true {
     cond.unlock()
 
     if doUnload {
+        if loadedFamily != nil { emit(["event": "resident", "model": NSNull(), "activeGB": 0.0, "reason": "unload"]) }
         loadedFamily = nil
         rewriterLoaded = false
         emit(["event": "unloaded"])
@@ -525,6 +839,8 @@ while true {
                 ])
             }
         }
+    } else if let obj = gen, (obj["family"] as? String) == "ltx25" {
+        runLTX(obj)
     } else if let obj = gen {
         let id = (obj["id"] as? String) ?? "unknown"
         let family = (obj["family"] as? String) ?? "krea2"
@@ -574,6 +890,8 @@ while true {
                 emit(["event": "loaded", "id": id, "component": "transformer", "seconds": 0.01])
                 emit(["event": "loading", "id": id, "component": "vae"])
                 emit(["event": "loaded", "id": id, "component": "vae", "seconds": 0.01])
+                emit(["event": "resident", "model": "\(family)-q8", "activeGB": 1.0,
+                      "reason": loadedFamily == nil ? "load" : "model_change"])
                 loadedFamily = family
             }
 

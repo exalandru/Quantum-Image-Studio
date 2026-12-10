@@ -1,0 +1,351 @@
+import Foundation
+
+// Video in QIS: the LTX-2.5 family spec (ported from QFM `Catalogue.swift` for LTX only), the `ltx25` wire request
+// (`src/engine/PROTOCOL.md`) and the time estimate (QFM `ModelInstall.swift` `LTXEstimate`).
+
+// MARK: - Aspects and the frame grid
+
+public enum VideoAspect: String, CaseIterable, Codable, Sendable {
+    case wide = "16:9"
+    case tall = "9:16"
+    case square = "1:1"
+    case ultrawide = "21:9"
+
+    var ratio: (Int, Int) {
+        switch self {
+        case .wide: return (16, 9)
+        case .tall: return (9, 16)
+        case .square: return (1, 1)
+        case .ultrawide: return (21, 9)
+        }
+    }
+
+    /// The aspect closest to `width:height` (by log ratio), for "Turn to video" from an image.
+    public static func nearest(width: Int, height: Int) -> VideoAspect {
+        guard width > 0, height > 0 else { return .wide }
+        let target = log(Double(width) / Double(height))
+        return allCases.min { a, b in
+            abs(log(Double(a.ratio.0) / Double(a.ratio.1)) - target) < abs(log(Double(b.ratio.0) / Double(b.ratio.1)) - target)
+        } ?? .wide
+    }
+}
+
+/// `step * k + offset` frames: LTX `8k+1`.
+public struct FrameGrid: Equatable, Sendable {
+    public var step: Int
+    public var offset: Int
+
+    public init(step: Int, offset: Int) {
+        self.step = step
+        self.offset = offset
+    }
+
+    public func isValid(_ frames: Int) -> Bool {
+        frames >= step + offset && (frames - offset) % step == 0
+    }
+
+    /// Frames for a duration: the grid value nearest to `seconds * fps`, never below one step (`5 s @ 24 fps` → 121).
+    public func frames(seconds: Double, fps: Int) -> Int {
+        let k = max(1, Int((seconds * Double(fps) / Double(step)).rounded(.toNearestOrAwayFromZero)))
+        return step * k + offset
+    }
+
+    /// The nearest valid frame count.
+    public func snap(_ frames: Int) -> Int {
+        let k = max(1, Int((Double(frames - offset) / Double(step)).rounded(.toNearestOrAwayFromZero)))
+        return step * k + offset
+    }
+}
+
+public struct VideoSizePreset: Equatable, Sendable {
+    public var id: String
+    /// Short edge in pixels.
+    public var shortEdge: Int
+    public var label: String
+    public var note: String
+}
+
+// MARK: - Problems
+
+public struct VideoProblem: Equatable, Sendable {
+    public enum Code: String, Sendable {
+        case missingPrompt, lastWithoutFirst, badSize, badFrames, badFPS, badClipCount, notAvailable
+    }
+    public var code: Code
+    public var message: String
+}
+
+// MARK: - The LTX-2.5 family
+
+/// What the app knows about the one video family with an engine today: LTX-2.5 distilled (8 half-resolution steps +
+/// 3 full-resolution steps, no guidance, no negative prompt, sound in the same pass; first and last frame optional).
+public struct VideoFamilySpec: Sendable {
+    public var label: String
+    public var summary: String
+    /// Canvas edges are multiples of this (two-stage path runs stage 1 at half size: `assert_resolution` divisor 64).
+    public var multiple: Int
+    public var grid: FrameGrid
+    public var fps: Int
+    /// Duration choices in seconds; the first is the default.
+    public var durations: [Int]
+    public var sizes: [VideoSizePreset]
+    /// The distilled schedule is fixed: 8 denoise steps at half size, then 3 refine steps at full size.
+    public var denoiseSteps: Int
+    public var refineSteps: Int
+    public var maxClips: Int
+
+    public var totalSteps: Int { denoiseSteps + refineSteps }
+    /// What the settings popover shows where image models show a step count.
+    public var stepsNote: String { "Fixed: \(denoiseSteps) + \(refineSteps) steps" }
+
+    public func frames(seconds: Double) -> Int { grid.frames(seconds: seconds, fps: fps) }
+
+    /// Clip length in seconds for a frame count.
+    public func seconds(frames: Int) -> Double { Double(frames) / Double(fps) }
+
+    /// (width, height) for an aspect and a size class, snapped to `multiple`.
+    public func canvas(aspect: VideoAspect, size: VideoSizePreset) -> (width: Int, height: Int) {
+        let (aw, ah) = aspect.ratio
+        let short = Double(size.shortEdge)
+        let long = short * Double(max(aw, ah)) / Double(min(aw, ah))
+        func snap(_ v: Double) -> Int { max(multiple, Int((v / Double(multiple)).rounded()) * multiple) }
+        return aw >= ah ? (snap(long), snap(short)) : (snap(short), snap(long))
+    }
+
+    /// Everything wrong with a request, in the order the composer should flash the areas. Empty = ready.
+    public func validate(
+        prompt: String, width: Int, height: Int, frames: Int, fps requestedFPS: Int, firstFrame: String?, lastFrame: String?, clips: Int = 1
+    ) -> [VideoProblem] {
+        var p: [VideoProblem] = []
+        if prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            p.append(VideoProblem(code: .missingPrompt, message: "Describe the scene first"))
+        }
+        if lastFrame != nil && firstFrame == nil {
+            p.append(VideoProblem(code: .lastWithoutFirst, message: "A last frame needs a first frame: add the first frame too"))
+        }
+        if width <= 0 || height <= 0 || width % multiple != 0 || height % multiple != 0 {
+            p.append(VideoProblem(code: .badSize, message: "\(label) needs a size in multiples of \(multiple) (got \(width)×\(height))"))
+        }
+        if requestedFPS != fps { p.append(VideoProblem(code: .badFPS, message: "\(label) renders at \(fps) fps (got \(requestedFPS))")) }
+        if !grid.isValid(frames) {
+            p.append(VideoProblem(
+                code: .badFrames,
+                message: "\(label) needs \(grid.step)k+\(grid.offset) frames (\(frames) is off the grid, nearest is \(grid.snap(frames)))"
+            ))
+        }
+        if clips < 1 || clips > maxClips {
+            p.append(VideoProblem(code: .badClipCount, message: "A request makes 1 to \(maxClips) clips (got \(clips))"))
+        }
+        return p
+    }
+}
+
+public enum VideoCatalogue {
+    /// The store model of the only video family with an engine (`quantum-requirements.json`).
+    public static let ltx25StoreModelID = "ltx-2.5-distilled"
+    public static let defaultModelID = ltx25StoreModelID
+
+    public static let ltx25Spec = VideoFamilySpec(
+        label: "LTX-2.5",
+        summary: "Video and sound in one pass · prompt, first and last frame",
+        multiple: 64,
+        grid: FrameGrid(step: 8, offset: 1),
+        fps: 24,
+        durations: [5, 3, 8, 10],
+        sizes: [
+            VideoSizePreset(id: "768", shortEdge: 768, label: "768p", note: ""),
+            VideoSizePreset(id: "512", shortEdge: 512, label: "512p", note: ""),
+            VideoSizePreset(id: "256", shortEdge: 256, label: "256p", note: "wiring test"),
+        ],
+        denoiseSteps: 8,
+        refineSteps: 3,
+        maxClips: 8
+    )
+
+    /// The catalogue entry of the video model. Kept out of `Catalogue.models` (the image picker iterates that list).
+    public static let models: [ModelEntry] = [
+        ModelEntry(
+            id: ltx25StoreModelID,
+            label: "LTX-2.5",
+            subtitle: "Lightricks · text, first and last frame to video · with sound",
+            family: .ltx25,
+            status: .available,
+            capabilities: ModelCapabilities(
+                supportsNegativePrompt: false,
+                stepsMin: ltx25Spec.totalSteps,
+                stepsMax: ltx25Spec.totalSteps,
+                defaultSteps: ltx25Spec.totalSteps,
+                sizeRules: SizeRules(minDimension: 64, maxDimension: nil, multiple: 64, defaultWidth: 768, defaultHeight: 512)
+            ),
+            qdsModelIDs: []
+        ),
+    ]
+
+    public static func model(id: String) -> ModelEntry? {
+        models.first { $0.id == id }
+    }
+
+    /// The video model "Turn to video" and the Video composer start with.
+    public static var defaultModel: ModelEntry { models[0] }
+
+    public static func spec(for model: ModelEntry) -> VideoFamilySpec? {
+        model.family == .ltx25 ? ltx25Spec : nil
+    }
+
+    /// Builds the `ltx25` `generate` request, refusing exactly what `PROTOCOL.md` refuses (the engine would answer `invalid`).
+    public static func buildRequest(
+        id: String,
+        prompt: String,
+        width: Int,
+        height: Int,
+        frames: Int,
+        fps: Int,
+        audio: Bool,
+        firstFrame: String?,
+        lastFrame: String?,
+        clips: [EngineClipTarget],
+        weights: EngineWeights,
+        preview: Bool? = true
+    ) throws -> EngineVideoRequest {
+        let spec = ltx25Spec
+        guard !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw CatalogueRequestError.emptyRequestID }
+        guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw CatalogueRequestError.emptyPrompt }
+        guard width >= spec.multiple, height >= spec.multiple, width % spec.multiple == 0, height % spec.multiple == 0 else {
+            throw CatalogueRequestError.invalidDimension("width/height (\(width)×\(height)) must be multiples of \(spec.multiple)")
+        }
+        guard spec.grid.isValid(frames) else {
+            throw CatalogueRequestError.invalidDimension("frames (\(frames)) must be \(spec.grid.step)k+\(spec.grid.offset) and at least 9")
+        }
+        guard (1...120).contains(fps) else {
+            throw CatalogueRequestError.invalidDimension("fps (\(fps)) must be in 1...120")
+        }
+        if lastFrame != nil && firstFrame == nil {
+            throw CatalogueRequestError.invalidDimension("lastFrame needs a firstFrame")
+        }
+        for path in [firstFrame, lastFrame].compactMap({ $0 }) {
+            guard path.hasPrefix("/") else { throw CatalogueRequestError.invalidReferenceImagePath(path) }
+        }
+        guard (1...spec.maxClips).contains(clips.count) else {
+            throw CatalogueRequestError.invalidImageCount(clips.count)
+        }
+        var seen = Set<String>()
+        for c in clips {
+            guard c.out.hasPrefix("/"), c.out.hasSuffix(".mp4"), !c.out.hasSuffix("/.mp4") else {
+                throw CatalogueRequestError.invalidOutputPath(c.out)
+            }
+            guard seen.insert(URL(fileURLWithPath: c.out).standardizedFileURL.path).inserted else {
+                throw CatalogueRequestError.duplicateOutputPath(c.out)
+            }
+            if let poster = c.poster {
+                guard poster.hasPrefix("/"), poster.hasSuffix(".jpg"), !poster.hasSuffix("/.jpg") else {
+                    throw CatalogueRequestError.invalidOutputPath(poster)
+                }
+                guard seen.insert(URL(fileURLWithPath: poster).standardizedFileURL.path).inserted else {
+                    throw CatalogueRequestError.duplicateOutputPath(poster)
+                }
+            }
+        }
+        return EngineVideoRequest(
+            id: id, weights: weights, prompt: prompt, width: width, height: height, frames: frames, fps: fps, audio: audio,
+            firstFrame: firstFrame, lastFrame: lastFrame, clips: clips, preview: preview
+        )
+    }
+}
+
+// MARK: - Wire request
+
+public struct EngineClipTarget: Codable, Equatable, Sendable {
+    public var seed: UInt64
+    public var out: String
+    public var poster: String?
+
+    public init(seed: UInt64, out: String, poster: String? = nil) {
+        self.seed = seed
+        self.out = out
+        self.poster = poster
+    }
+}
+
+/// Wire payload of `PROTOCOL.md` `generate` for `family: "ltx25"`. Optional fields are omitted when nil.
+public struct EngineVideoRequest: Codable, Equatable, Sendable {
+    public var cmd: String
+    public var id: String
+    public var family: String
+    public var weights: EngineWeights
+    public var prompt: String
+    public var width: Int
+    public var height: Int
+    public var frames: Int
+    public var fps: Int
+    public var audio: Bool
+    public var firstFrame: String?
+    public var lastFrame: String?
+    public var clips: [EngineClipTarget]
+    public var preview: Bool?
+
+    public init(
+        id: String, weights: EngineWeights, prompt: String, width: Int, height: Int, frames: Int, fps: Int, audio: Bool,
+        firstFrame: String? = nil, lastFrame: String? = nil, clips: [EngineClipTarget], preview: Bool? = nil
+    ) {
+        self.cmd = "generate"
+        self.id = id
+        self.family = ModelFamily.ltx25.rawValue
+        self.weights = weights
+        self.prompt = prompt
+        self.width = width
+        self.height = height
+        self.frames = frames
+        self.fps = fps
+        self.audio = audio
+        self.firstFrame = firstFrame
+        self.lastFrame = lastFrame
+        self.clips = clips
+        self.preview = preview
+    }
+
+    public func toJSONData() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return try encoder.encode(self)
+    }
+}
+
+// MARK: - Time estimate
+
+/// Time estimate for one LTX-2.5 clip from the measured stage seconds of `src/engine/FOOTPRINTS.md` ("Warm engine and faster
+/// decode": q8, 121 frames, with sound, single runs, M3 Ultra 96 GB, components resident). Two sizes were measured; each stage is
+/// a power law of the full-size token count through both points, so the stage figures are exact at 768x512 and 1344x768 and
+/// interpolated elsewhere. For a warm engine (the first request after an idle unload is ~10 s longer). Always shown with `~`.
+public enum LTXEstimate {
+    struct Stage { var small: Double; var large: Double }
+    // 768x512 (6144 tokens at stage 2) and 1344x768 (16128 tokens).
+    static let smallTokens = 6144.0
+    static let largeTokens = 16128.0
+    /// Prompt encoding with the text encoder resident.
+    static let loadSeconds = 2.4
+    static let stage1 = Stage(small: 24.6, large: 62.5)
+    static let upscale = Stage(small: 0.3, large: 0.8)
+    static let stage2 = Stage(small: 36.8, large: 118.8)
+    static let audio = Stage(small: 0.8, large: 0.8)
+    static let decode = Stage(small: 7.2, large: 25.6)
+
+    /// Latent tokens of the full-size stage: (w/32) x (h/32) x ((frames - 1)/8 + 1).
+    public static func tokens(width: Int, height: Int, frames: Int) -> Double {
+        Double(width / 32) * Double(height / 32) * Double((frames - 1) / 8 + 1)
+    }
+
+    private static func scaled(_ s: Stage, _ tokens: Double) -> Double {
+        guard s.large > s.small else { return s.small }
+        let exponent = log(s.large / s.small) / log(largeTokens / smallTokens)
+        return s.small * pow(tokens / smallTokens, exponent)
+    }
+
+    /// Seconds for one clip (prompt encoding included, models resident), or `nil` for a request that is not a valid LTX canvas.
+    public static func seconds(width: Int, height: Int, frames: Int, audio withAudio: Bool = true) -> Double? {
+        guard width >= 64, height >= 64, frames >= 9 else { return nil }
+        let t = tokens(width: width, height: height, frames: frames)
+        var total = loadSeconds + scaled(stage1, t) + scaled(upscale, t) + scaled(stage2, t) + scaled(decode, t)
+        if withAudio { total += scaled(audio, t) }
+        return total
+    }
+}

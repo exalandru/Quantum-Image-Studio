@@ -7,6 +7,9 @@ public struct Paths: Sendable, Equatable {
     public var databaseURL: URL
     public var imagesDir: URL
     public var thumbnailsDir: URL
+    /// Video clips (`clips/<uuid>.mp4`) and their poster frames (`posters/<uuid>.jpg`).
+    public var clipsDir: URL
+    public var postersDir: URL
     public var logsDir: URL
     public var settingsURL: URL
 
@@ -15,6 +18,8 @@ public struct Paths: Sendable, Equatable {
         databaseURL: URL? = nil,
         imagesDir: URL? = nil,
         thumbnailsDir: URL? = nil,
+        clipsDir: URL? = nil,
+        postersDir: URL? = nil,
         logsDir: URL? = nil,
         settingsURL: URL? = nil
     ) {
@@ -22,6 +27,8 @@ public struct Paths: Sendable, Equatable {
         self.databaseURL = databaseURL ?? root.appendingPathComponent("qis.db", isDirectory: false)
         self.imagesDir = imagesDir ?? root.appendingPathComponent("images", isDirectory: true)
         self.thumbnailsDir = thumbnailsDir ?? root.appendingPathComponent("thumbnails", isDirectory: true)
+        self.clipsDir = clipsDir ?? root.appendingPathComponent("clips", isDirectory: true)
+        self.postersDir = postersDir ?? root.appendingPathComponent("posters", isDirectory: true)
         self.logsDir = logsDir ?? root.appendingPathComponent("logs", isDirectory: true)
         self.settingsURL = settingsURL ?? root.appendingPathComponent("settings.json", isDirectory: false)
     }
@@ -46,6 +53,14 @@ public struct Paths: Sendable, Equatable {
         imagesDir.appendingPathComponent(filename, isDirectory: false)
     }
 
+    public func clipURL(_ filename: String) -> URL {
+        clipsDir.appendingPathComponent(filename, isDirectory: false)
+    }
+
+    public func posterURL(_ filename: String) -> URL {
+        postersDir.appendingPathComponent(filename, isDirectory: false)
+    }
+
     public func thumbnailURL(_ filename: String) -> URL {
         thumbnailsDir.appendingPathComponent("\(filename).\(Self.thumbnailExtension)", isDirectory: false)
     }
@@ -59,13 +74,15 @@ public struct Paths: Sendable, Equatable {
         logsDir.appendingPathComponent("engine.log", isDirectory: false)
     }
 
-    /// Creates `root`, `images/`, `thumbnails/`, `logs/`, and parent directories of `databaseURL` and `settingsURL`.
+    /// Creates `root`, `images/`, `thumbnails/`, `clips/`, `posters/`, `logs/`, and parent directories of `databaseURL` and `settingsURL`.
     public func ensureDirectories() throws {
         let fm = FileManager.default
         let dirs = [
             root,
             imagesDir,
             thumbnailsDir,
+            clipsDir,
+            postersDir,
             logsDir,
             databaseURL.deletingLastPathComponent(),
             settingsURL.deletingLastPathComponent(),

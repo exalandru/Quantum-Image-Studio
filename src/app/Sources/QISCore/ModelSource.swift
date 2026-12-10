@@ -52,6 +52,7 @@ public struct ModelNeed: Hashable, Sendable {
                              title: turbo ? "\(model.label) (turbo edits)" : "\(model.label) (dev)")
         case .h3image: return ModelNeed(modelIds: ["minimax-h3-image", "qwen3-vl-32b-text-encoder"], title: model.label)
         case .anima: return ModelNeed(modelIds: ["anima"], title: model.label)
+        case .ltx25: return ModelNeed(modelIds: [VideoCatalogue.ltx25StoreModelID], title: model.label)
         default: return nil
         }
     }
@@ -275,6 +276,20 @@ public final class ModelSource {
     public func installedVariant(for need: ModelNeed) -> Variant? { row(for: need)?.installedVariant }
 
     public func isInstalled(_ need: ModelNeed) -> Bool { installedVariant(for: need) != nil }
+
+    /// Where a need stands: installed, in the catalogue but not installed, or not in the catalogue at all (a model the app lists in
+    /// `quantum-requirements.json` before it is published: LTX-2.5 until its publication). The app shows the last as "not available yet".
+    public enum Availability: Equatable, Sendable {
+        case installed(Variant)
+        case notInstalled
+        case notPublished
+    }
+
+    public func availability(of need: ModelNeed) -> Availability {
+        guard let row = row(for: need), row.inCatalogue else { return .notPublished }
+        guard let v = row.installedVariant else { return .notInstalled }
+        return .installed(v)
+    }
 
     /// Resolves every model of `need` under store leases, all or nothing. The caller keeps the returned lease for the whole
     /// step and calls `release()` when the step ends, is cancelled or fails (or hands it to `resident`).

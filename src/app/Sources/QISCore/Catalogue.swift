@@ -9,6 +9,8 @@ public enum ModelFamily: String, Codable, Equatable, Sendable, CaseIterable {
     case anima
     case fibo2
     case moss
+    /// Video (`VideoCatalogue`); not in `Catalogue.models`.
+    case ltx25
     case realesrgan
     case qwen
     case sd35
@@ -702,6 +704,9 @@ public enum Catalogue {
     public static func resolveForHistory(modelID: String) -> ModelEntry {
         if let known = model(forQDSModelID: modelID) {
             return known
+        }
+        if let video = VideoCatalogue.model(id: modelID) {
+            return video
         }
         if let upscaler = Upscalers.entry(forAnyID: modelID) {
             return ModelEntry(

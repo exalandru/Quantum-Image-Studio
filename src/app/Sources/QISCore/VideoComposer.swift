@@ -1,0 +1,174 @@
+import Foundation
+
+/// The Video composer's state as the core sees it: everything a clip request is made of, before it is queued. The UI binds to it;
+/// "Turn to video" and "Reuse settings" build it from library items; `makeGeneration` turns it into the queued row.
+public struct VideoComposerState: Equatable, Sendable {
+    public var modelID: String
+    public var prompt: String
+    public var aspect: VideoAspect
+    /// Index into `spec.sizes` (0 = the largest).
+    public var sizeIndex: Int
+    public var durationSeconds: Int
+    public var sound: Bool
+    /// Clips per prompt (one per seed), 1...8.
+    public var clipCount: Int
+    /// First and last frame: filenames in `images/` (`ContextInputs`, or any library image).
+    public var firstFrame: String?
+    public var lastFrame: String?
+    /// The seed of the first clip (the others follow); nil = the queue draws one.
+    public var seed: Int64?
+
+    public init(
+        modelID: String = VideoCatalogue.defaultModelID,
+        prompt: String = "",
+        aspect: VideoAspect = .wide,
+        sizeIndex: Int = 0,
+        durationSeconds: Int? = nil,
+        sound: Bool = true,
+        clipCount: Int = 1,
+        firstFrame: String? = nil,
+        lastFrame: String? = nil,
+        seed: Int64? = nil
+    ) {
+        self.modelID = modelID
+        self.prompt = prompt
+        self.aspect = aspect
+        self.sizeIndex = sizeIndex
+        self.durationSeconds = durationSeconds ?? VideoCatalogue.ltx25Spec.durations[0]
+        self.sound = sound
+        self.clipCount = clipCount
+        self.firstFrame = firstFrame
+        self.lastFrame = lastFrame
+        self.seed = seed
+    }
+
+    // MARK: Derived
+
+    public var model: ModelEntry { VideoCatalogue.model(id: modelID) ?? VideoCatalogue.defaultModel }
+    public var spec: VideoFamilySpec { VideoCatalogue.spec(for: model) ?? VideoCatalogue.ltx25Spec }
+    public var sizePreset: VideoSizePreset { spec.sizes[min(max(0, sizeIndex), spec.sizes.count - 1)] }
+    public var canvas: (width: Int, height: Int) { spec.canvas(aspect: aspect, size: sizePreset) }
+    public var frames: Int { spec.frames(seconds: Double(durationSeconds)) }
+    public var fps: Int { spec.fps }
+    public var seconds: Double { spec.seconds(frames: frames) }
+
+    /// What the request starts from: text, one frame, or a first and a last frame.
+    public enum InputMode: String, Sendable { case text, image, firstLast }
+
+    public var inputMode: InputMode {
+        if lastFrame != nil { return .firstLast }
+        return firstFrame != nil ? .image : .text
+    }
+
+    /// The generation `kind` stored for this request.
+    public var kind: String {
+        switch inputMode {
+        case .text: return "txt2vid"
+        case .image: return "img2vid"
+        case .firstLast: return "flf2vid"
+        }
+    }
+
+    /// `16:9 · 1344×768 · 5 s · sound`
+    public var summary: String {
+        let c = canvas
+        return "\(aspect.rawValue) · \(c.width)×\(c.height) · \(durationSeconds) s · \(sound ? "sound" : "no sound")"
+    }
+
+    /// Estimate for one clip, to be shown with `~`.
+    public var estimateSeconds: Double? {
+        let c = canvas
+        return LTXEstimate.seconds(width: c.width, height: c.height, frames: frames, audio: sound)
+    }
+
+    /// Everything wrong or missing; empty = ready to queue.
+    public var problems: [VideoProblem] {
+        let c = canvas
+        return spec.validate(
+            prompt: prompt, width: c.width, height: c.height, frames: frames, fps: fps,
+            firstFrame: firstFrame, lastFrame: lastFrame, clips: clipCount
+        )
+    }
+
+    // MARK: From the library
+
+    /// "Turn to video": the image becomes the first frame, its prompt (the one the user typed) the starting prompt, the canvas
+    /// follows the image's aspect, the model is the default video model. Nothing is queued.
+    public static func turnToVideo(from generation: Generation, image: StoredImage) -> VideoComposerState {
+        VideoComposerState(
+            prompt: generation.prompt,
+            aspect: VideoAspect.nearest(width: image.width ?? generation.width, height: image.height ?? generation.height),
+            firstFrame: image.filename
+        )
+    }
+
+    /// "Reuse settings" of a video generation: prompt, canvas, duration, sound, frames and the first seed. `nil` for an image.
+    public static func reusing(settingsOf generation: Generation) -> VideoComposerState? {
+        guard generation.medium == .video else { return nil }
+        let spec = VideoCatalogue.ltx25Spec
+        let aspect = generation.params.aspect.flatMap(VideoAspect.init(rawValue:))
+            ?? VideoAspect.nearest(width: generation.width, height: generation.height)
+        let short = min(generation.width, generation.height)
+        let sizeIndex = spec.sizes.indices.min { abs(spec.sizes[$0].shortEdge - short) < abs(spec.sizes[$1].shortEdge - short) } ?? 0
+        let fps = generation.params.fps ?? spec.fps
+        let seconds = Double(generation.params.frames ?? spec.frames(seconds: 5)) / Double(max(1, fps))
+        let duration = spec.durations.min { abs(Double($0) - seconds) < abs(Double($1) - seconds) } ?? spec.durations[0]
+        return VideoComposerState(
+            modelID: VideoCatalogue.model(id: generation.modelID)?.id ?? VideoCatalogue.defaultModelID,
+            prompt: generation.prompt,
+            aspect: aspect,
+            sizeIndex: sizeIndex,
+            durationSeconds: duration,
+            sound: generation.params.audio ?? true,
+            clipCount: min(max(1, generation.n), spec.maxClips),
+            firstFrame: generation.params.firstFrame ?? generation.contextImage,
+            lastFrame: generation.params.lastFrame,
+            seed: generation.seeds.first
+        )
+    }
+
+    /// "Reuse prompt": only the prompt the user typed (never the rewritten one) comes back.
+    public mutating func reusePrompt(of generation: Generation) {
+        prompt = generation.prompt
+    }
+
+    // MARK: To the queue
+
+    public enum ComposeError: Error, LocalizedError, Equatable {
+        case notReady(String)
+        public var errorDescription: String? {
+            switch self {
+            case .notReady(let m): return m
+            }
+        }
+    }
+
+    /// The `queued` row for this request (not yet in the store): `medium: .video`, canvas, frames, fps, sound and frames in `params`,
+    /// the first frame also as `contextImage` (so deleting clips keeps the input while something refers to it).
+    public func makeGeneration(
+        projectID: String, id: String = UUID().uuidString.lowercased(), groupID: String? = nil, createdAt: Double = Date().timeIntervalSince1970
+    ) throws -> Generation {
+        if let first = problems.first { throw ComposeError.notReady(first.message) }
+        let c = canvas
+        let seeds: [Int64] = seed.map { s in (0..<clipCount).map { s &+ Int64($0) } } ?? []
+        return Generation(
+            id: id,
+            projectID: projectID,
+            groupID: groupID ?? id,
+            prompt: prompt,
+            modelID: modelID,
+            kind: kind,
+            n: clipCount,
+            width: c.width,
+            height: c.height,
+            steps: spec.totalSteps,
+            params: GenerationParams(
+                aspect: aspect.rawValue, frames: frames, fps: fps, audio: sound, firstFrame: firstFrame, lastFrame: lastFrame
+            ),
+            seeds: seeds,
+            contextImage: firstFrame,
+            createdAt: createdAt,
+            medium: .video
+        )
+    }
+}

@@ -96,6 +96,15 @@
       "role": "Text to image · Apache-2.0"
     },
     {
+      "modelId": "ltx-2.5-distilled",
+      "minRelease": 1,
+      "defaultVariant": "q8",
+      "optional": true,
+      "section": "Video models",
+      "sectionHint": "install the ones you make clips with",
+      "role": "Text, first and last frame · with sound"
+    },
+    {
       "modelId": "realesrgan-x4plus",
       "minRelease": 2,
       "defaultVariant": "native",

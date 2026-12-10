@@ -129,6 +129,23 @@
         }
       }
     },
+    "ltx-2.5-distilled": {
+      "defaultHeight": 512,
+      "defaultWidth": 768,
+      "family": "ltx25",
+      "precisions": {
+        "6": {
+          "convertedBytes": 38600000000,
+          "measured": true,
+          "peakMemoryGB": 53.5
+        },
+        "8": {
+          "convertedBytes": 44200000000,
+          "measured": true,
+          "peakMemoryGB": 59.1
+        }
+      }
+    },
     "moss-image": {
       "defaultHeight": 1024,
       "defaultWidth": 1024,

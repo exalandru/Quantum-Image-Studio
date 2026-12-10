@@ -173,6 +173,7 @@ enum Theme {
         case .fibo2: return Color(red: 0.90, green: 0.48, blue: 0.24)
         case .moss: return Color(red: 0.36, green: 0.78, blue: 0.56)
         case .realesrgan: return modelEsr
+        case .ltx25: return Color(red: 0.42, green: 0.55, blue: 0.95)
         case .sd35, .unknown: return muted
         }
     }
@@ -188,6 +189,7 @@ enum Theme {
         case .fibo2: return "B"
         case .moss: return "M"
         case .realesrgan: return "R"
+        case .ltx25: return "L"
         case .sd35, .unknown: return "M"
         }
     }

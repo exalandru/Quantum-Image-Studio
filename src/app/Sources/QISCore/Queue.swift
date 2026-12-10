@@ -94,7 +94,9 @@ public struct QueueProgress: Equatable, Sendable {
     public var tile: Int
     /// Total tiles during an upscale job.
     public var tiles: Int
-    /// Non-nil while an upscale job is downloading its weights on first use.
+    /// True when this progress update belongs to a video job: `imageIndex` / `imageCount` count its clips and `step` / `steps`
+    /// are overall (denoise 1...8, then refine 9...11).
+    public var isVideo: Bool
 
     /// 1-based image number (`1...imageCount`).
     public var imageNumber: Int {
@@ -115,7 +117,8 @@ public struct QueueProgress: Equatable, Sendable {
         isEnhancing: Bool = false,
         isUpscale: Bool = false,
         tile: Int = 0,
-        tiles: Int = 0
+        tiles: Int = 0,
+        isVideo: Bool = false
     ) {
         self.generationID = generationID
         self.imageIndex = imageIndex
@@ -131,6 +134,7 @@ public struct QueueProgress: Equatable, Sendable {
         self.isUpscale = isUpscale
         self.tile = tile
         self.tiles = tiles
+        self.isVideo = isVideo
     }
 }
 
@@ -282,6 +286,7 @@ public final class GenerationQueue: @unchecked Sendable {
                 seeds: concreteSeeds,
                 contextImage: generation.contextImage,
                 styles: generation.styles,
+                medium: generation.medium,
                 createdAt: generation.createdAt
             )
         }
@@ -443,6 +448,10 @@ public final class GenerationQueue: @unchecked Sendable {
 
         if runningJob.kind == "upscale" {
             await executeUpscale(runningJob)
+            return
+        }
+        if runningJob.medium == .video {
+            await executeVideo(runningJob)
             return
         }
 
@@ -1061,6 +1070,188 @@ public final class GenerationQueue: @unchecked Sendable {
         }
     }
 
+    // MARK: - Video
+
+    /// One `ltx25` request for the whole batch: `n` clips (one per seed), the prompt encoded once. Same lifecycle as the image path
+    /// (store lease, GPU slot, cancel keeps the finished clips); there is no rewrite phase and no steps parameter (distilled schedule).
+    private func executeVideo(_ runningJob: Generation) async {
+        // 1. The model: LTX-2.5 (the one video family with an engine).
+        guard let model = VideoCatalogue.model(id: runningJob.modelID), let spec = VideoCatalogue.spec(for: model) else {
+            finish(id: runningJob.id, status: .failed, error: "Unknown video model '\(runningJob.modelID)'")
+            return
+        }
+        guard model.status == .available else {
+            finish(id: runningJob.id, status: .failed, error: "Model '\(model.label)' is not runnable (status: \(model.status.rawValue))")
+            return
+        }
+
+        // 2. It must be installed in the store (a job never downloads). Not yet published = a plain "not available", never a crash.
+        guard let need = ModelNeed.generation(model, variant: nil) else {
+            finish(id: runningJob.id, status: .failed, error: "Model '\(model.label)' has no engine")
+            return
+        }
+        switch await models.availability(of: need) {
+        case .installed:
+            break
+        case .notInstalled:
+            finish(id: runningJob.id, status: .failed,
+                   error: "code: weights — \(need.title) is not installed. Install it from Models… in the toolbar.")
+            return
+        case .notPublished:
+            finish(id: runningJob.id, status: .failed,
+                   error: "code: weights — \(need.title) is not available yet: it is not in the model catalogue.")
+            return
+        }
+
+        // 3. Seeds, output targets (`clips/<uuid>.mp4`, `posters/<uuid>.jpg`), first / last frame files.
+        let count = max(1, runningJob.n)
+        let concreteSeeds = resolveSeeds(existing: runningJob.seeds, count: count)
+        if runningJob.seeds != concreteSeeds {
+            _ = try? store.updateGenerationSeeds(id: runningJob.id, seeds: concreteSeeds)
+        }
+        do {
+            try paths.ensureDirectories()
+        } catch {
+            finish(id: runningJob.id, status: .failed, error: "Cannot prepare output directory: \(error.localizedDescription)")
+            return
+        }
+        var targets: [EngineClipTarget] = []
+        for seed in concreteSeeds {
+            let base = UUID().uuidString.lowercased()
+            targets.append(EngineClipTarget(
+                seed: UInt64(bitPattern: seed), out: paths.clipURL("\(base).mp4").path, poster: paths.posterURL("\(base).jpg").path
+            ))
+        }
+        func framePath(_ name: String?, _ what: String) -> (path: String?, error: String?) {
+            guard let name, !name.isEmpty else { return (nil, nil) }
+            let url = paths.imageURL(name)
+            guard FileManager.default.fileExists(atPath: url.path) else { return (nil, "\(what) not found on disk: \(name)") }
+            return (url.path, nil)
+        }
+        let first = framePath(runningJob.params.firstFrame ?? runningJob.contextImage, "First frame")
+        let last = framePath(runningJob.params.lastFrame, "Last frame")
+        if let e = first.error ?? last.error {
+            finish(id: runningJob.id, status: .failed, error: e)
+            return
+        }
+
+        if lock.withLock({ cancelledActiveID == runningJob.id }) {
+            finish(id: runningJob.id, status: .cancelled, error: nil)
+            return
+        }
+
+        let fps = runningJob.params.fps ?? spec.fps
+        let frames = runningJob.params.frames ?? spec.frames(seconds: Double(spec.durations[0]))
+
+        // 4. Build the PROTOCOL `ltx25` request under a store lease (kept until the job ends, then handed to the warm engine).
+        await engine.acquireGPUSlot()
+        defer { engine.releaseGPUSlot() }
+        if lock.withLock({ cancelledActiveID == runningJob.id }) {
+            finish(id: runningJob.id, status: .cancelled, error: nil)
+            return
+        }
+        let genLease: JobLease
+        let request: EngineVideoRequest
+        do {
+            genLease = try await models.acquire(need)
+        } catch {
+            finish(id: runningJob.id, status: .failed, error: "code: weights — \(error.localizedDescription)")
+            return
+        }
+        do {
+            request = try VideoCatalogue.buildRequest(
+                id: runningJob.id,
+                prompt: runningJob.prompt,
+                width: runningJob.width,
+                height: runningJob.height,
+                frames: frames,
+                fps: fps,
+                audio: runningJob.params.audio ?? true,
+                firstFrame: first.path,
+                lastFrame: last.path,
+                clips: targets,
+                weights: try genLease.engineWeights(),
+                preview: true
+            )
+        } catch {
+            await genLease.release()
+            finish(id: runningJob.id, status: .failed, error: error.localizedDescription)
+            return
+        }
+
+        updateProgress(QueueProgress(
+            generationID: runningJob.id, imageIndex: 0, imageCount: count, step: 0, steps: spec.totalSteps,
+            stage: nil, loadingComponent: nil, etaSeconds: nil, isVideo: true
+        ))
+        let tracker = ProgressTracker(generationID: runningJob.id, imageCount: count, defaultSteps: spec.totalSteps, isVideo: true)
+        let recorder = ClipRecorder(job: runningJob, fps: fps, store: store, paths: paths, clock: clock) { [weak self] in
+            if let refreshed = try? self?.store.getGeneration(id: runningJob.id) { self?.notifyGeneration(refreshed) }
+        }
+
+        // 5. Run it.
+        let outcome: EngineGenerateOutcome
+        do {
+            outcome = try await engine.generate(request) { [weak self] event in
+                guard let self else { return }
+                self.handleVideoEvent(event, job: runningJob, tracker: tracker, recorder: recorder, spec: spec)
+            }
+        } catch {
+            await genLease.release()
+            await recorder.waitAll()
+            recorder.removeUnrecorded(targets)
+            finish(id: runningJob.id, status: .failed, error: error.localizedDescription)
+            return
+        }
+        if case .died = outcome { await genLease.release() } else { await keepWarm(genLease, in: .diffusion) }
+        await recorder.waitAll()
+        // Whatever the engine left for clips that were not recorded (a crash between the rename and the `clip` event).
+        recorder.removeUnrecorded(targets)
+
+        switch outcome {
+        case .done:
+            finish(id: runningJob.id, status: .completed, error: nil)
+        case .cancelled:
+            finish(id: runningJob.id, status: .cancelled, error: nil)
+        case .error(let code, let message, _):
+            finish(id: runningJob.id, status: .failed, error: "code: \(code.rawValue) — \(message)")
+        case .died(let message, _, _):
+            finish(id: runningJob.id, status: .failed, error: message)
+        }
+    }
+
+    private func handleVideoEvent(
+        _ event: EngineEvent, job: Generation, tracker: ProgressTracker, recorder: ClipRecorder, spec: VideoFamilySpec
+    ) {
+        switch event {
+        case .loading(_, let component):
+            updateProgress(tracker.setLoading(component))
+        case .loaded:
+            updateProgress(tracker.clearLoading())
+        case .clipStage(_, let clip, let stage):
+            updateProgress(tracker.setClipStage(clip: clip, stage: stage))
+        case .clipStep(_, let clip, let stage, let step, _, let seconds):
+            // Overall step: denoise 1...8, then refine 9...11.
+            let overall = (stage == .refine ? spec.denoiseSteps : 0) + step
+            updateProgress(tracker.recordStep(image: clip, step: overall, steps: spec.totalSteps, seconds: seconds, stage: stage))
+        case .clipPreview(_, let clip, let step, let steps, let path):
+            if let jpegData = try? Data(contentsOf: URL(fileURLWithPath: path)) {
+                updateProgress(tracker.recordPreview(image: clip, step: step, steps: steps, jpegData: jpegData))
+            }
+        case .clip(_, let clip, let seed, let out, let poster, _, let frames, let hasAudio):
+            updateProgress(tracker.clearPreview())
+            recorder.record(clip: clip, seed: seed, out: out, poster: poster, frames: frames, hasAudio: hasAudio)
+        case .videoDone(_, _, _, _, _, _, _, let clips):
+            // The terminal event lists every finished clip: any `clip` event that was lost is recorded here (same row, same files).
+            for c in clips {
+                recorder.record(clip: c.clip, seed: c.seed, out: c.out, poster: c.poster, frames: c.frames, hasAudio: c.hasAudio)
+            }
+        case .resident:
+            break
+        default:
+            break
+        }
+    }
+
     private func handleEngineEvent(_ event: EngineEvent, job: Generation, tracker: ProgressTracker) {
         switch event {
         case .loading(_, let component):
@@ -1107,7 +1298,8 @@ public final class GenerationQueue: @unchecked Sendable {
                 notifyGeneration(refreshed)
             }
 
-        case .ready, .progress, .done, .rewriteDone, .convertProgress, .converted, .cancelled, .error, .unloaded:
+        case .ready, .progress, .done, .rewriteDone, .convertProgress, .converted, .cancelled, .error, .unloaded,
+             .clipStage, .clipStep, .clipPreview, .clip, .videoDone, .resident:
             break
         }
     }
@@ -1188,7 +1380,7 @@ private final class ProgressTracker: @unchecked Sendable {
     private var state: QueueProgress
     private var stepSeconds: [Double] = []
 
-    init(generationID: String, imageCount: Int, defaultSteps: Int) {
+    init(generationID: String, imageCount: Int, defaultSteps: Int, isVideo: Bool = false) {
         self.state = QueueProgress(
             generationID: generationID,
             imageIndex: 0,
@@ -1197,8 +1389,22 @@ private final class ProgressTracker: @unchecked Sendable {
             steps: defaultSteps,
             stage: nil,
             loadingComponent: nil,
-            etaSeconds: nil
+            etaSeconds: nil,
+            isVideo: isVideo
         )
+    }
+
+    /// A video stage change; the first stage of another clip starts that clip's steps from 0.
+    func setClipStage(clip: Int, stage: EngineStage) -> QueueProgress {
+        lock.lock()
+        defer { lock.unlock() }
+        if clip != state.imageIndex {
+            state.imageIndex = clip
+            state.step = 0
+        }
+        state.stage = stage
+        state.loadingComponent = nil
+        return state
     }
 
     func setLoading(_ component: EngineComponent) -> QueueProgress {
@@ -1222,7 +1428,7 @@ private final class ProgressTracker: @unchecked Sendable {
         return state
     }
 
-    func recordStep(image: Int, step: Int, steps: Int, seconds: Double) -> QueueProgress {
+    func recordStep(image: Int, step: Int, steps: Int, seconds: Double, stage: EngineStage = .denoise) -> QueueProgress {
         lock.lock()
         defer { lock.unlock() }
         if seconds.isFinite && seconds >= 0 {
@@ -1231,7 +1437,7 @@ private final class ProgressTracker: @unchecked Sendable {
         state.imageIndex = image
         state.step = step
         state.steps = steps
-        state.stage = .denoise
+        state.stage = stage
         state.loadingComponent = nil
 
         if !stepSeconds.isEmpty {
@@ -1261,5 +1467,80 @@ private final class ProgressTracker: @unchecked Sendable {
         state.previewJPEGData = nil
         state.previewStep = 0
         return state
+    }
+}
+
+/// Writes the `clips` rows of one video job as the engine reports them (`clip` events, then `done.clips[]` as a safety net):
+/// one row per position, the poster the engine wrote or, when it is missing, one made from the MP4's first frame.
+private final class ClipRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded = Set<Int>()
+    private var pending: [Task<Void, Never>] = []
+    private let job: Generation
+    private let fps: Int
+    private let store: Store
+    private let paths: Paths
+    private let clock: @Sendable () -> Date
+    private let onChange: @Sendable () -> Void
+
+    init(
+        job: Generation, fps: Int, store: Store, paths: Paths, clock: @escaping @Sendable () -> Date, onChange: @escaping @Sendable () -> Void
+    ) {
+        self.job = job; self.fps = fps; self.store = store; self.paths = paths; self.clock = clock; self.onChange = onChange
+    }
+
+    func record(clip: Int, seed: UInt64, out: String, poster: String?, frames: Int, hasAudio: Bool) {
+        let isNew = lock.withLock { recorded.insert(clip).inserted }
+        guard isNew else { return }
+        let outURL = URL(fileURLWithPath: out)
+        let posterURL = poster.map { URL(fileURLWithPath: $0) }
+            ?? paths.posterURL(outURL.deletingPathExtension().lastPathComponent + ".jpg")
+        let insert: @Sendable () -> Void = { [self] in
+            let hasPoster = FileManager.default.fileExists(atPath: posterURL.path)
+            _ = try? store.addClip(
+                generationID: job.id,
+                position: clip,
+                filename: outURL.lastPathComponent,
+                posterFilename: hasPoster ? posterURL.lastPathComponent : nil,
+                seed: Int64(bitPattern: seed),
+                width: job.width,
+                height: job.height,
+                frames: frames,
+                fps: fps,
+                duration: Double(frames) / Double(max(1, fps)),
+                hasAudio: hasAudio,
+                now: clock().timeIntervalSince1970
+            )
+            onChange()
+        }
+        if FileManager.default.fileExists(atPath: posterURL.path) {
+            // The common case: the engine wrote the poster, the row goes in right now.
+            insert()
+        } else {
+            let task = Task {
+                try? await Posters.writeJPEG(from: outURL, to: posterURL)
+                insert()
+            }
+            lock.withLock { pending.append(task) }
+        }
+    }
+
+    func waitAll() async {
+        let tasks = lock.withLock { pending }
+        for t in tasks { await t.value }
+    }
+
+    /// Removes the outputs of clips that never got a row (and any `.part` left behind).
+    func removeUnrecorded(_ targets: [EngineClipTarget]) {
+        let done = lock.withLock { recorded }
+        let fm = FileManager.default
+        for (i, t) in targets.enumerated() {
+            try? fm.removeItem(atPath: t.out + ".part")
+            if let p = t.poster { try? fm.removeItem(atPath: p + ".part") }
+            if !done.contains(i) {
+                try? fm.removeItem(atPath: t.out)
+                if let p = t.poster { try? fm.removeItem(atPath: p) }
+            }
+        }
     }
 }

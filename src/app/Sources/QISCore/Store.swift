@@ -49,6 +49,13 @@ public struct GenerationParams: Codable, Equatable, Sendable {
     public var referenceImages: [String]?
     /// Whether the user enabled Enhance (local prompt rewriter) for this generation.
     public var enhance: Bool?
+    /// Video generations (`medium == .video`): frames per clip (`8k+1`), frames per second, sound on/off, and the first / last
+    /// frame as library filenames in `images/` (the one context-image store; `ContextInputs`).
+    public var frames: Int?
+    public var fps: Int?
+    public var audio: Bool?
+    public var firstFrame: String?
+    public var lastFrame: String?
 
     enum CodingKeys: String, CodingKey {
         case sampler
@@ -66,6 +73,11 @@ public struct GenerationParams: Codable, Equatable, Sendable {
         case sourceImageFilename = "source_image_filename"
         case referenceImages = "reference_images"
         case enhance
+        case frames
+        case fps
+        case audio
+        case firstFrame = "first_frame"
+        case lastFrame = "last_frame"
     }
 
     public init(
@@ -83,7 +95,12 @@ public struct GenerationParams: Codable, Equatable, Sendable {
         sourceGenerationID: String? = nil,
         sourceImageFilename: String? = nil,
         referenceImages: [String]? = nil,
-        enhance: Bool? = nil
+        enhance: Bool? = nil,
+        frames: Int? = nil,
+        fps: Int? = nil,
+        audio: Bool? = nil,
+        firstFrame: String? = nil,
+        lastFrame: String? = nil
     ) {
         self.sampler = sampler
         self.preset = preset
@@ -100,7 +117,18 @@ public struct GenerationParams: Codable, Equatable, Sendable {
         self.sourceImageFilename = sourceImageFilename
         self.referenceImages = referenceImages
         self.enhance = enhance
+        self.frames = frames
+        self.fps = fps
+        self.audio = audio
+        self.firstFrame = firstFrame
+        self.lastFrame = lastFrame
     }
+}
+
+/// What a generation produces: PNG images or MP4 clips (`generations.medium`; rows from before video are `image`).
+public enum GenerationMedium: String, Codable, Equatable, Sendable, CaseIterable {
+    case image
+    case video
 }
 
 public struct Project: Codable, Equatable, Sendable, Identifiable {
@@ -124,19 +152,23 @@ public struct ProjectSummary: Codable, Equatable, Sendable, Identifiable {
     public var generationCount: Int
     public var imageCount: Int
     public var isGenerating: Bool
+    /// Clips of the project (`clips` rows); the toolbar and rail count images and clips.
+    public var clipCount: Int
 
     public init(
         project: Project,
         coverImage: String?,
         generationCount: Int,
         imageCount: Int,
-        isGenerating: Bool
+        isGenerating: Bool,
+        clipCount: Int = 0
     ) {
         self.project = project
         self.coverImage = coverImage
         self.generationCount = generationCount
         self.imageCount = imageCount
         self.isGenerating = isGenerating
+        self.clipCount = clipCount
     }
 }
 
@@ -168,6 +200,73 @@ public struct StoredImage: Codable, Equatable, Sendable {
     }
 }
 
+/// One MP4 of a video generation (`clips` row): `clips/<filename>` plus its poster frame `posters/<posterFilename>`.
+public struct StoredClip: Codable, Equatable, Sendable {
+    public var generationID: String
+    public var position: Int
+    public var filename: String
+    public var posterFilename: String?
+    public var seed: Int64
+    public var width: Int?
+    public var height: Int?
+    public var frames: Int?
+    public var fps: Int?
+    /// Seconds (`frames / fps`).
+    public var duration: Double?
+    public var hasAudio: Bool
+
+    public init(
+        generationID: String,
+        position: Int,
+        filename: String,
+        posterFilename: String? = nil,
+        seed: Int64,
+        width: Int? = nil,
+        height: Int? = nil,
+        frames: Int? = nil,
+        fps: Int? = nil,
+        duration: Double? = nil,
+        hasAudio: Bool = false
+    ) {
+        self.generationID = generationID
+        self.position = position
+        self.filename = filename
+        self.posterFilename = posterFilename
+        self.seed = seed
+        self.width = width
+        self.height = height
+        self.frames = frames
+        self.fps = fps
+        self.duration = duration
+        self.hasAudio = hasAudio
+    }
+}
+
+/// One picture or clip of the library for a picker: `Store.libraryItems`.
+public struct LibraryItem: Equatable, Sendable, Identifiable {
+    public enum Kind: String, Sendable { case image, clip }
+
+    public var kind: Kind
+    public var generationID: String
+    public var projectID: String
+    public var position: Int
+    /// `images/<filename>` or `clips/<filename>`.
+    public var filename: String
+    /// Thumbnail (images) or poster frame (clips; nil when the clip has none).
+    public var previewURL: URL?
+    public var fileURL: URL
+    public var seed: Int64
+    public var width: Int?
+    public var height: Int?
+    /// Seconds; clips only.
+    public var duration: Double?
+    public var hasAudio: Bool
+    public var prompt: String
+    public var createdAt: Double
+
+    public var id: String { "\(kind.rawValue):\(generationID):\(position)" }
+}
+
 public struct Generation: Codable, Equatable, Sendable, Identifiable {
     public var id: String
     public var projectID: String
@@ -191,6 +290,10 @@ public struct Generation: Codable, Equatable, Sendable, Identifiable {
     public var startedAt: Double?
     public var finishedAt: Double?
     public var images: [StoredImage]
+    /// Image or video (`generations.medium`).
+    public var medium: GenerationMedium
+    /// The clips of a video generation (empty for images).
+    public var clips: [StoredClip]
     /// Krea 2 styles applied to this generation, in order (the `styles` JSON column); empty for every other generation.
     public var styles: [AppliedStyle]
 
@@ -219,7 +322,7 @@ public struct Generation: Codable, Equatable, Sendable, Identifiable {
 
     /// Reference image filenames for reference-image editing (native or imported QDS edits).
     public var referenceImageFilenames: [String] {
-        guard !isRefinement, kind != "upscale" else { return [] }
+        guard !isRefinement, kind != "upscale", medium == .image else { return [] }
         if let refs = params.referenceImages, !refs.isEmpty {
             return refs.filter { !$0.isEmpty }
         }
@@ -257,7 +360,9 @@ public struct Generation: Codable, Equatable, Sendable, Identifiable {
         startedAt: Double? = nil,
         finishedAt: Double? = nil,
         images: [StoredImage] = [],
-        styles: [AppliedStyle] = []
+        styles: [AppliedStyle] = [],
+        medium: GenerationMedium = .image,
+        clips: [StoredClip] = []
     ) {
         self.id = id
         self.projectID = projectID
@@ -282,6 +387,8 @@ public struct Generation: Codable, Equatable, Sendable, Identifiable {
         self.finishedAt = finishedAt
         self.images = images
         self.styles = styles
+        self.medium = medium
+        self.clips = clips
     }
 }
 
@@ -419,6 +526,32 @@ public final class Store: @unchecked Sendable {
             version: 3,
             sql: """
             ALTER TABLE generations ADD COLUMN styles TEXT;
+            """
+        ),
+        // Video: a generation is an image or a clip batch (`medium`, default `image`: every existing row stays an image). Video
+        // parameters (frames, fps, audio, first / last frame) live in the existing `params` JSON; the MP4s are `clips` rows.
+        Migration(
+            version: 4,
+            sql: """
+            ALTER TABLE generations ADD COLUMN medium TEXT NOT NULL DEFAULT 'image';
+
+            CREATE TABLE IF NOT EXISTS clips (
+                generation_id TEXT NOT NULL REFERENCES generations(id) ON DELETE CASCADE,
+                position INTEGER NOT NULL,
+                filename TEXT NOT NULL,
+                poster_filename TEXT,
+                seed INTEGER NOT NULL,
+                width INTEGER,
+                height INTEGER,
+                frames INTEGER,
+                fps INTEGER,
+                duration REAL,
+                has_audio INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (generation_id, position)
+            );
+
+            CREATE INDEX IF NOT EXISTS clips_by_filename
+                ON clips (filename);
             """
         ),
     ]
@@ -571,7 +704,13 @@ public final class Store: @unchecked Sendable {
                 EXISTS (
                     SELECT 1 FROM generations g
                     WHERE g.project_id = p.id AND g.status IN ('queued', 'running')
-                ) AS is_generating
+                ) AS is_generating,
+                (
+                    SELECT COUNT(*)
+                    FROM clips c
+                    JOIN generations g ON g.id = c.generation_id
+                    WHERE g.project_id = p.id
+                ) AS clip_count
             FROM projects p
             ORDER BY p.updated_at DESC, p.rowid DESC;
             """
@@ -595,7 +734,8 @@ public final class Store: @unchecked Sendable {
                         coverImage: columnOptionalText(stmt, 4),
                         generationCount: Int(sqlite3_column_int64(stmt, 5)),
                         imageCount: Int(sqlite3_column_int64(stmt, 6)),
-                        isGenerating: sqlite3_column_int64(stmt, 7) != 0
+                        isGenerating: sqlite3_column_int64(stmt, 7) != 0,
+                        clipCount: Int(sqlite3_column_int64(stmt, 8))
                     )
                 )
             }
@@ -607,20 +747,22 @@ public final class Store: @unchecked Sendable {
     /// Returns `true` iff a project row was deleted.
     @discardableResult
     public func deleteProject(id: String) throws -> Bool {
-        let (deleted, filesToUnlink): (Bool, [String]) = try withLock {
+        let (deleted, filesToUnlink, clipsToUnlink): (Bool, [String], [StoredClip]) = try withLock {
             try inTransaction {
-                guard try fetchProject(id: id) != nil else { return (false, []) }
+                guard try fetchProject(id: id) != nil else { return (false, [], []) }
                 let candidates = try filenamesForProject(id: id)
+                let clips = try clipsOfProject(id: id)
                 let stmt = try prepare("DELETE FROM projects WHERE id = ?;")
                 defer { sqlite3_finalize(stmt) }
                 bindText(stmt, 1, id)
                 try stepDone(stmt)
                 let unreferenced = try filterUnreferenced(candidates)
-                return (true, unreferenced)
+                return (true, unreferenced, clips)
             }
         }
         if deleted {
             unlinkFiles(filesToUnlink)
+            unlinkClips(clipsToUnlink)
         }
         return deleted
     }
@@ -646,6 +788,7 @@ public final class Store: @unchecked Sendable {
         seeds: [Int64],
         contextImage: String? = nil,
         styles: [AppliedStyle] = [],
+        medium: GenerationMedium = .image,
         createdAt: Double = Date().timeIntervalSince1970
     ) throws -> Generation {
         let genID = id ?? Self.makeID()
@@ -677,8 +820,8 @@ public final class Store: @unchecked Sendable {
                         id, project_id, group_id, prompt, negative_prompt,
                         rewritten_prompt, rewrite_error, model_id, kind, n,
                         width, height, steps, params, seeds, context_image,
-                        status, error, created_at, started_at, finished_at, styles
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', NULL, ?, NULL, NULL, ?);
+                        status, error, created_at, started_at, finished_at, styles, medium
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', NULL, ?, NULL, NULL, ?, ?);
                     """
                 )
                 defer { sqlite3_finalize(stmt) }
@@ -700,6 +843,7 @@ public final class Store: @unchecked Sendable {
                 bindOptionalText(stmt, 16, contextImage)
                 sqlite3_bind_double(stmt, 17, createdAt)
                 bindOptionalText(stmt, 18, stylesJSON)
+                bindText(stmt, 19, medium.rawValue)
                 try stepDone(stmt)
 
                 if project.title == nil {
@@ -741,7 +885,7 @@ public final class Store: @unchecked Sendable {
                     id, project_id, group_id, prompt, negative_prompt,
                     rewritten_prompt, rewrite_error, model_id, kind, n,
                     width, height, steps, params, seeds, context_image,
-                    status, error, created_at, started_at, finished_at, styles
+                    status, error, created_at, started_at, finished_at, styles, medium
                 FROM generations
                 WHERE status = 'queued'
                 ORDER BY created_at ASC, rowid ASC;
@@ -756,8 +900,10 @@ public final class Store: @unchecked Sendable {
                 results.append(try decodeGenerationRow(stmt))
             }
             let imagesByGen = try fetchImages(forGenerationIDs: results.map(\.id))
+            let clipsByGen = try fetchClips(forGenerationIDs: results.map(\.id))
             for i in results.indices {
                 results[i].images = imagesByGen[results[i].id] ?? []
+                results[i].clips = clipsByGen[results[i].id] ?? []
             }
             return results
         }
@@ -772,7 +918,7 @@ public final class Store: @unchecked Sendable {
                     id, project_id, group_id, prompt, negative_prompt,
                     rewritten_prompt, rewrite_error, model_id, kind, n,
                     width, height, steps, params, seeds, context_image,
-                    status, error, created_at, started_at, finished_at, styles
+                    status, error, created_at, started_at, finished_at, styles, medium
                 FROM generations
                 WHERE status = 'queued'
                 ORDER BY created_at ASC, rowid ASC
@@ -785,6 +931,7 @@ public final class Store: @unchecked Sendable {
             guard rc == SQLITE_ROW else { throw lastError(rc) }
             var gen = try decodeGenerationRow(stmt)
             gen.images = try fetchImages(forGenerationIDs: [gen.id])[gen.id] ?? []
+            gen.clips = try fetchClips(forGenerationIDs: [gen.id])[gen.id] ?? []
             return gen
         }
     }
@@ -798,7 +945,7 @@ public final class Store: @unchecked Sendable {
                     id, project_id, group_id, prompt, negative_prompt,
                     rewritten_prompt, rewrite_error, model_id, kind, n,
                     width, height, steps, params, seeds, context_image,
-                    status, error, created_at, started_at, finished_at, styles
+                    status, error, created_at, started_at, finished_at, styles, medium
                 FROM generations
                 WHERE status IN ('running', 'queued')
                 ORDER BY CASE WHEN status = 'running' THEN 0 ELSE 1 END, created_at ASC, rowid ASC;
@@ -813,8 +960,10 @@ public final class Store: @unchecked Sendable {
                 results.append(try decodeGenerationRow(stmt))
             }
             let imagesByGen = try fetchImages(forGenerationIDs: results.map(\.id))
+            let clipsByGen = try fetchClips(forGenerationIDs: results.map(\.id))
             for i in results.indices {
                 results[i].images = imagesByGen[results[i].id] ?? []
+                results[i].clips = clipsByGen[results[i].id] ?? []
             }
             return results
         }
@@ -1022,7 +1171,7 @@ public final class Store: @unchecked Sendable {
                     id, project_id, group_id, prompt, negative_prompt,
                     rewritten_prompt, rewrite_error, model_id, kind, n,
                     width, height, steps, params, seeds, context_image,
-                    status, error, created_at, started_at, finished_at, styles
+                    status, error, created_at, started_at, finished_at, styles, medium
                 FROM generations
                 WHERE project_id = ?
                 ORDER BY created_at ASC, rowid ASC;
@@ -1040,11 +1189,13 @@ public final class Store: @unchecked Sendable {
             }
 
             let imagesByGen = try fetchImages(forGenerationIDs: generations.map(\.id))
+            let clipsByGen = try fetchClips(forGenerationIDs: generations.map(\.id))
             var groupOrder: [String] = []
             var grouped: [String: [Generation]] = [:]
 
             for var gen in generations {
                 gen.images = imagesByGen[gen.id] ?? []
+                gen.clips = clipsByGen[gen.id] ?? []
                 if grouped[gen.groupID] == nil {
                     groupOrder.append(gen.groupID)
                     grouped[gen.groupID] = [gen]
@@ -1063,14 +1214,15 @@ public final class Store: @unchecked Sendable {
     /// and removes their files in `images/` and `thumbnails/`.
     @discardableResult
     public func deleteGeneration(id: String, now: Double = Date().timeIntervalSince1970) throws -> Bool {
-        let (deleted, filesToUnlink): (Bool, [String]) = try withLock {
+        let (deleted, filesToUnlink, clipsToUnlink): (Bool, [String], [StoredClip]) = try withLock {
             try inTransaction {
-                guard let gen = try fetchGeneration(id: id) else { return (false, []) }
+                guard let gen = try fetchGeneration(id: id) else { return (false, [], []) }
                 let rootFilenames = gen.images.map(\.filename)
                 let derived = try collectDerivedCascade(forFilenames: rootFilenames)
 
                 var candidates = rootFilenames + derived.filenames
                 if let ctx = gen.contextImage { candidates.append(ctx) }
+                candidates += [gen.params.firstFrame, gen.params.lastFrame].compactMap { $0 }
 
                 try deleteDerivedRows(derived)
 
@@ -1085,13 +1237,175 @@ public final class Store: @unchecked Sendable {
                 bindText(upd, 2, gen.projectID)
                 try stepDone(upd)
 
-                return (true, try filterUnreferenced(candidates))
+                return (true, try filterUnreferenced(candidates), gen.clips)
             }
         }
         if deleted {
             unlinkFiles(filesToUnlink)
+            unlinkClips(clipsToUnlink)
         }
         return deleted
+    }
+
+    // MARK: - Clips
+
+    /// Records one finished clip of a video generation (`clips` row; the MP4 and its poster are already on disk).
+    @discardableResult
+    public func addClip(
+        generationID: String,
+        position: Int,
+        filename: String,
+        posterFilename: String? = nil,
+        seed: Int64,
+        width: Int? = nil,
+        height: Int? = nil,
+        frames: Int? = nil,
+        fps: Int? = nil,
+        duration: Double? = nil,
+        hasAudio: Bool = false,
+        now: Double = Date().timeIntervalSince1970
+    ) throws -> StoredClip {
+        try withLock {
+            try inTransaction {
+                guard let gen = try fetchGeneration(id: generationID) else {
+                    throw StoreError.generationNotFound(generationID)
+                }
+                let stmt = try prepare(
+                    """
+                    INSERT OR REPLACE INTO clips (generation_id, position, filename, poster_filename, seed, width, height,
+                                                  frames, fps, duration, has_audio)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    """
+                )
+                defer { sqlite3_finalize(stmt) }
+                bindText(stmt, 1, generationID)
+                sqlite3_bind_int64(stmt, 2, Int64(position))
+                bindText(stmt, 3, filename)
+                bindOptionalText(stmt, 4, posterFilename)
+                sqlite3_bind_int64(stmt, 5, seed)
+                bindOptionalInt(stmt, 6, width)
+                bindOptionalInt(stmt, 7, height)
+                bindOptionalInt(stmt, 8, frames)
+                bindOptionalInt(stmt, 9, fps)
+                bindOptionalDouble(stmt, 10, duration)
+                sqlite3_bind_int64(stmt, 11, hasAudio ? 1 : 0)
+                try stepDone(stmt)
+
+                let upd = try prepare("UPDATE projects SET updated_at = ? WHERE id = ?;")
+                defer { sqlite3_finalize(upd) }
+                sqlite3_bind_double(upd, 1, now)
+                bindText(upd, 2, gen.projectID)
+                try stepDone(upd)
+
+                return StoredClip(
+                    generationID: generationID, position: position, filename: filename, posterFilename: posterFilename,
+                    seed: seed, width: width, height: height, frames: frames, fps: fps, duration: duration, hasAudio: hasAudio
+                )
+            }
+        }
+    }
+
+    /// Deletes one clip by `(generationID, position)` and its MP4 and poster files; an emptied video generation goes with it.
+    @discardableResult
+    public func deleteClip(generationID: String, position: Int, now: Double = Date().timeIntervalSince1970) throws -> Bool {
+        let removed: StoredClip? = try withLock {
+            try inTransaction {
+                guard let gen = try fetchGeneration(id: generationID),
+                      let clip = gen.clips.first(where: { $0.position == position })
+                else { return nil }
+                let del = try prepare("DELETE FROM clips WHERE generation_id = ? AND position = ?;")
+                defer { sqlite3_finalize(del) }
+                bindText(del, 1, generationID)
+                sqlite3_bind_int64(del, 2, Int64(position))
+                try stepDone(del)
+                if gen.clips.count == 1 && gen.status.isTerminal {
+                    let delGen = try prepare("DELETE FROM generations WHERE id = ?;")
+                    defer { sqlite3_finalize(delGen) }
+                    bindText(delGen, 1, generationID)
+                    try stepDone(delGen)
+                }
+                let upd = try prepare("UPDATE projects SET updated_at = ? WHERE id = ?;")
+                defer { sqlite3_finalize(upd) }
+                sqlite3_bind_double(upd, 1, now)
+                bindText(upd, 2, gen.projectID)
+                try stepDone(upd)
+                return clip
+            }
+        }
+        if let removed { unlinkClips([removed]) }
+        return removed != nil
+    }
+
+    /// Images and clips of one project (`projectID`) or of every project (`nil`), newest first: the reference picker's Library
+    /// tab and a gallery filtered to one medium. `kinds` limits the result; `search` is a case-insensitive prompt substring.
+    public func libraryItems(
+        projectID: String? = nil,
+        kinds: Set<LibraryItem.Kind> = [.image, .clip],
+        search: String? = nil
+    ) throws -> [LibraryItem] {
+        try withLock {
+            var clauses = ["1 = 1"]
+            var binds: [String] = []
+            if let projectID { clauses.append("g.project_id = ?"); binds.append(projectID) }
+            if let q = search?.trimmingCharacters(in: .whitespacesAndNewlines), !q.isEmpty {
+                let escaped = q.replacingOccurrences(of: "\\", with: "\\\\")
+                    .replacingOccurrences(of: "%", with: "\\%").replacingOccurrences(of: "_", with: "\\_")
+                clauses.append("lower(g.prompt) LIKE lower(?) ESCAPE '\\'")
+                binds.append("%\(escaped)%")
+            }
+            let whereSQL = clauses.joined(separator: " AND ")
+            var parts: [String] = []
+            if kinds.contains(.image) {
+                parts.append("""
+                SELECT 'image' AS kind, g.id, g.project_id, i.position, i.filename, NULL AS poster, i.seed, i.width, i.height,
+                       NULL AS duration, 0 AS has_audio, g.prompt, g.created_at, g.rowid AS grow
+                FROM images i JOIN generations g ON g.id = i.generation_id
+                WHERE \(whereSQL)
+                """)
+            }
+            if kinds.contains(.clip) {
+                parts.append("""
+                SELECT 'clip' AS kind, g.id, g.project_id, c.position, c.filename, c.poster_filename, c.seed, c.width, c.height,
+                       c.duration, c.has_audio, g.prompt, g.created_at, g.rowid AS grow
+                FROM clips c JOIN generations g ON g.id = c.generation_id
+                WHERE \(whereSQL)
+                """)
+            }
+            guard !parts.isEmpty else { return [] }
+            let sql = parts.joined(separator: "\nUNION ALL\n") + "\nORDER BY created_at DESC, grow DESC, position DESC;"
+            let stmt = try prepare(sql)
+            defer { sqlite3_finalize(stmt) }
+            var idx: Int32 = 1
+            for _ in parts { for b in binds { bindText(stmt, idx, b); idx += 1 } }
+            var items: [LibraryItem] = []
+            while true {
+                let rc = sqlite3_step(stmt)
+                if rc == SQLITE_DONE { break }
+                guard rc == SQLITE_ROW else { throw lastError(rc) }
+                let kind: LibraryItem.Kind = columnText(stmt, 0) == "clip" ? .clip : .image
+                let filename = columnText(stmt, 4)
+                let poster = columnOptionalText(stmt, 5)
+                items.append(LibraryItem(
+                    kind: kind,
+                    generationID: columnText(stmt, 1),
+                    projectID: columnText(stmt, 2),
+                    position: Int(sqlite3_column_int64(stmt, 3)),
+                    filename: filename,
+                    previewURL: kind == .clip
+                        ? poster.map { paths.posterURL($0) }
+                        : paths.thumbnailURL(filename),
+                    fileURL: kind == .clip ? paths.clipURL(filename) : paths.imageURL(filename),
+                    seed: sqlite3_column_int64(stmt, 6),
+                    width: columnOptionalInt(stmt, 7),
+                    height: columnOptionalInt(stmt, 8),
+                    duration: columnOptionalDouble(stmt, 9),
+                    hasAudio: sqlite3_column_int64(stmt, 10) != 0,
+                    prompt: columnText(stmt, 11),
+                    createdAt: sqlite3_column_double(stmt, 12)
+                ))
+            }
+            return items
+        }
     }
 
     // MARK: - Images
@@ -1481,7 +1795,7 @@ public final class Store: @unchecked Sendable {
                 id, project_id, group_id, prompt, negative_prompt,
                 rewritten_prompt, rewrite_error, model_id, kind, n,
                 width, height, steps, params, seeds, context_image,
-                status, error, created_at, started_at, finished_at, styles
+                status, error, created_at, started_at, finished_at, styles, medium
             FROM generations
             WHERE id = ?;
             """
@@ -1493,6 +1807,7 @@ public final class Store: @unchecked Sendable {
         guard rc == SQLITE_ROW else { throw lastError(rc) }
         var gen = try decodeGenerationRow(stmt)
         gen.images = try fetchImages(forGenerationIDs: [gen.id])[gen.id] ?? []
+        gen.clips = try fetchClips(forGenerationIDs: [gen.id])[gen.id] ?? []
         return gen
     }
 
@@ -1552,8 +1867,66 @@ public final class Store: @unchecked Sendable {
             startedAt: columnOptionalDouble(stmt, 19),
             finishedAt: columnOptionalDouble(stmt, 20),
             images: [],
-            styles: styles
+            styles: styles,
+            medium: GenerationMedium(rawValue: columnText(stmt, 22)) ?? .image
         )
+    }
+
+    private func fetchClips(forGenerationIDs ids: [String]) throws -> [String: [StoredClip]] {
+        guard !ids.isEmpty else { return [:] }
+        let placeholders = Array(repeating: "?", count: ids.count).joined(separator: ",")
+        let stmt = try prepare(
+            """
+            SELECT generation_id, position, filename, poster_filename, seed, width, height, frames, fps, duration, has_audio
+            FROM clips
+            WHERE generation_id IN (\(placeholders))
+            ORDER BY generation_id ASC, position ASC;
+            """
+        )
+        defer { sqlite3_finalize(stmt) }
+        for (idx, id) in ids.enumerated() {
+            bindText(stmt, Int32(idx + 1), id)
+        }
+        var grouped: [String: [StoredClip]] = [:]
+        while true {
+            let rc = sqlite3_step(stmt)
+            if rc == SQLITE_DONE { break }
+            guard rc == SQLITE_ROW else { throw lastError(rc) }
+            let clip = StoredClip(
+                generationID: columnText(stmt, 0),
+                position: Int(sqlite3_column_int64(stmt, 1)),
+                filename: columnText(stmt, 2),
+                posterFilename: columnOptionalText(stmt, 3),
+                seed: sqlite3_column_int64(stmt, 4),
+                width: columnOptionalInt(stmt, 5),
+                height: columnOptionalInt(stmt, 6),
+                frames: columnOptionalInt(stmt, 7),
+                fps: columnOptionalInt(stmt, 8),
+                duration: columnOptionalDouble(stmt, 9),
+                hasAudio: sqlite3_column_int64(stmt, 10) != 0
+            )
+            grouped[clip.generationID, default: []].append(clip)
+        }
+        return grouped
+    }
+
+    private func clipsOfProject(id: String) throws -> [StoredClip] {
+        let stmt = try prepare(
+            "SELECT id FROM generations WHERE project_id = ?;"
+        )
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, id)
+        var ids: [String] = []
+        while sqlite3_step(stmt) == SQLITE_ROW { ids.append(columnText(stmt, 0)) }
+        return try fetchClips(forGenerationIDs: ids).values.flatMap { $0 }
+    }
+
+    private func unlinkClips(_ clips: [StoredClip]) {
+        let fm = FileManager.default
+        for clip in clips {
+            try? fm.removeItem(at: paths.clipURL(clip.filename))
+            if let poster = clip.posterFilename { try? fm.removeItem(at: paths.posterURL(poster)) }
+        }
     }
 
     private func fetchImages(forGenerationIDs ids: [String]) throws -> [String: [StoredImage]] {
@@ -1734,6 +2107,10 @@ public final class Store: @unchecked Sendable {
                let refs = p.referenceImages {
                 names.append(contentsOf: refs.filter { !$0.isEmpty })
             }
+            if let paramsJSON = columnOptionalText(ctxStmt, 1),
+               let p = try? JSONDecoder().decode(GenerationParams.self, from: Data(paramsJSON.utf8)) {
+                names.append(contentsOf: [p.firstFrame, p.lastFrame].compactMap { $0 }.filter { !$0.isEmpty })
+            }
         }
         return names
     }
@@ -1743,13 +2120,19 @@ public final class Store: @unchecked Sendable {
         var unreferenced: [String] = []
         // Collect all reference_images filenames still referenced by surviving generations.
         var survivingRefs = Set<String>()
-        let refStmt = try prepare("SELECT params FROM generations WHERE params LIKE '%reference_images%';")
+        let refStmt = try prepare(
+            "SELECT params FROM generations WHERE params LIKE '%reference_images%' OR params LIKE '%first_frame%' OR params LIKE '%last_frame%';"
+        )
         defer { sqlite3_finalize(refStmt) }
         while sqlite3_step(refStmt) == SQLITE_ROW {
             if let json = columnOptionalText(refStmt, 0),
                let p = try? JSONDecoder().decode(GenerationParams.self, from: Data(json.utf8)),
                let refs = p.referenceImages {
                 survivingRefs.formUnion(refs)
+            }
+            if let json = columnOptionalText(refStmt, 0),
+               let p = try? JSONDecoder().decode(GenerationParams.self, from: Data(json.utf8)) {
+                survivingRefs.formUnion([p.firstFrame, p.lastFrame].compactMap { $0 })
             }
         }
 

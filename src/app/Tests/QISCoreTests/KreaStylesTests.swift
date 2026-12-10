@@ -329,9 +329,9 @@ final class KreaStylesTests: XCTestCase {
             """, nil, nil, nil), SQLITE_OK)
         sqlite3_close(db)
 
-        XCTAssertEqual(Store.latestSchemaVersion, 3)
+        XCTAssertEqual(Store.latestSchemaVersion, 4, "v4 added video (`medium`, `clips`); this file only checks the v3 styles column survives")
         let store = try Store(paths: paths)
-        XCTAssertEqual(try store.schemaVersion(), 3)
+        XCTAssertEqual(try store.schemaVersion(), 4)
         let old = try XCTUnwrap(store.getGeneration(id: "g1"))
         XCTAssertEqual(old.prompt, "old prompt")
         XCTAssertEqual(old.styles, [], "a generation from before the migration has no styles")
@@ -344,7 +344,7 @@ final class KreaStylesTests: XCTestCase {
         XCTAssertEqual(try store.listGenerationGroups(projectID: "p1").flatMap(\.generations).map(\.styles), [[], styles])
         store.close()
         let reopened = try Store(paths: paths)
-        XCTAssertEqual(try reopened.schemaVersion(), 3)
+        XCTAssertEqual(try reopened.schemaVersion(), 4)
         XCTAssertEqual(try reopened.getGeneration(id: g.id)?.styles, styles)
     }
 

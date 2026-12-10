@@ -8,12 +8,34 @@ public enum EngineComponent: String, Codable, Equatable, Sendable {
     case transformer = "transformer"
     case vae = "vae"
     case rewriter = "rewriter"
+    /// `ltx25` only.
+    case audioVAE = "audio_vae"
+    case upscaler = "upscaler"
 }
 
 public enum EngineStage: String, Codable, Equatable, Sendable {
     case encode = "encode"
     case denoise = "denoise"
     case decode = "decode"
+    /// `ltx25` only (its stages: encode, denoise, upscale, refine, audio, decode, write).
+    case upscale = "upscale"
+    case refine = "refine"
+    case audio = "audio"
+    case write = "write"
+}
+
+/// One finished clip of `done.clips[]` (`PROTOCOL.md` `ltx25`).
+public struct EngineClipResult: Equatable, Sendable {
+    public var clip: Int
+    public var seed: UInt64
+    public var out: String
+    public var poster: String?
+    public var frames: Int
+    public var hasAudio: Bool
+
+    public init(clip: Int, seed: UInt64, out: String, poster: String? = nil, frames: Int, hasAudio: Bool) {
+        self.clip = clip; self.seed = seed; self.out = out; self.poster = poster; self.frames = frames; self.hasAudio = hasAudio
+    }
 }
 
 public enum EngineErrorCode: String, Codable, Equatable, Sendable {
@@ -49,6 +71,18 @@ public enum EngineEvent: Equatable, Sendable {
     case cancelled(id: String, completed: [Int])
     case error(id: String?, code: EngineErrorCode, message: String, completed: [Int])
     case unloaded
+    // `ltx25` (video) events: they carry a `clip` index where the image families carry `image`.
+    case clipStage(id: String, clip: Int, stage: EngineStage)
+    /// `step` is 1-based inside `stage` (`denoise` 1...8, `refine` 1...3), `steps` is that stage's count.
+    case clipStep(id: String, clip: Int, stage: EngineStage, step: Int, steps: Int, seconds: Double)
+    /// `step` / `steps` are overall (1...11).
+    case clipPreview(id: String, clip: Int, step: Int, steps: Int, path: String)
+    case clip(id: String, clip: Int, seed: UInt64, out: String, poster: String?, seconds: Double, frames: Int, hasAudio: Bool)
+    case videoDone(
+        id: String, width: Int, height: Int, frames: Int, fps: Int, seconds: Double, peakMemoryGB: Double, clips: [EngineClipResult]
+    )
+    /// The resident generation family changed (`model` = `"<family>-q<bits>"` or nil, `reason`: load | unload | model_change | memory_pressure).
+    case resident(model: String?, activeGB: Double, reason: String)
 }
 
 public enum EngineEventParser {
@@ -89,9 +123,15 @@ public enum EngineEventParser {
                   let stageRaw = obj["stage"] as? String,
                   let stage = EngineStage(rawValue: stageRaw)
             else { return nil }
+            if let clip = intValue(obj["clip"]) { return .clipStage(id: id, clip: clip, stage: stage) }
             return .stage(id: id, stage: stage)
 
         case "step":
+            if let id = obj["id"] as? String, let clip = intValue(obj["clip"]),
+               let stageRaw = obj["stage"] as? String, let stage = EngineStage(rawValue: stageRaw),
+               let step = intValue(obj["step"]), let steps = intValue(obj["steps"]) {
+                return .clipStep(id: id, clip: clip, stage: stage, step: step, steps: steps, seconds: doubleValue(obj["seconds"]) ?? 0)
+            }
             guard let id = obj["id"] as? String,
                   let image = intValue(obj["image"]),
                   let step = intValue(obj["step"]),
@@ -101,6 +141,10 @@ public enum EngineEventParser {
             return .step(id: id, image: image, step: step, steps: steps, seconds: seconds)
 
         case "preview":
+            if let id = obj["id"] as? String, let clip = intValue(obj["clip"]),
+               let step = intValue(obj["step"]), let steps = intValue(obj["steps"]), let path = obj["path"] as? String {
+                return .clipPreview(id: id, clip: clip, step: step, steps: steps, path: path)
+            }
             guard let id = obj["id"] as? String,
                   let image = intValue(obj["image"]),
                   let step = intValue(obj["step"]),
@@ -117,6 +161,23 @@ public enum EngineEventParser {
                   let seconds = doubleValue(obj["seconds"])
             else { return nil }
             return .image(id: id, image: image, seed: seed, out: out, seconds: seconds)
+
+        case "clip":
+            guard let id = obj["id"] as? String,
+                  let clip = intValue(obj["clip"]),
+                  let seed = uint64Value(obj["seed"]),
+                  let out = obj["out"] as? String,
+                  let frames = intValue(obj["frames"])
+            else { return nil }
+            return .clip(
+                id: id, clip: clip, seed: seed, out: out, poster: obj["poster"] as? String,
+                seconds: doubleValue(obj["seconds"]) ?? 0, frames: frames, hasAudio: (obj["hasAudio"] as? Bool) ?? false
+            )
+
+        case "resident":
+            return .resident(
+                model: obj["model"] as? String, activeGB: doubleValue(obj["activeGB"]) ?? 0, reason: (obj["reason"] as? String) ?? ""
+            )
 
         case "progress":
             guard let id = obj["id"] as? String,
@@ -150,6 +211,20 @@ public enum EngineEventParser {
             guard let width = intValue(obj["width"]),
                   let height = intValue(obj["height"])
             else { return nil }
+            if let frames = intValue(obj["frames"]), let fps = intValue(obj["fps"]) {
+                let clips: [EngineClipResult] = ((obj["clips"] as? [[String: Any]]) ?? []).compactMap { c in
+                    guard let clip = intValue(c["clip"]), let seed = uint64Value(c["seed"]), let out = c["out"] as? String,
+                          let f = intValue(c["frames"])
+                    else { return nil }
+                    return EngineClipResult(
+                        clip: clip, seed: seed, out: out, poster: c["poster"] as? String, frames: f, hasAudio: (c["hasAudio"] as? Bool) ?? false
+                    )
+                }
+                return .videoDone(
+                    id: id, width: width, height: height, frames: frames, fps: fps,
+                    seconds: seconds, peakMemoryGB: peakMemoryGB, clips: clips
+                )
+            }
             return .done(id: id, width: width, height: height, seconds: seconds, peakMemoryGB: peakMemoryGB)
 
         case "convert_progress":
@@ -561,6 +636,7 @@ public final class EngineHost: @unchecked Sendable {
     private var idleTimer: DispatchSourceTimer?
     private var spawnCount = 0
     private var residentFamily: String?
+    private var residentModelName: String?
 
     public init(config: Config) {
         self.config = config
@@ -643,6 +719,13 @@ public final class EngineHost: @unchecked Sendable {
         return session?.families ?? []
     }
 
+    /// The last `resident` event's model (`"ltx25-q8"`, `"krea2-q8"`), nil when the engine reported nothing resident or is not running.
+    public var residentModel: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return session != nil ? residentModelName : nil
+    }
+
     public var loadedFamily: String? {
         lock.lock()
         defer { lock.unlock() }
@@ -723,8 +806,25 @@ public final class EngineHost: @unchecked Sendable {
         _ request: EngineGenerateRequest,
         onEvent: (@Sendable (EngineEvent) -> Void)? = nil
     ) async throws -> EngineGenerateOutcome {
+        try await send(wire: try request.toJSONData(), id: request.id, family: request.family, onEvent: onEvent)
+    }
+
+    /// Sends one `ltx25` `generate` request (video: `clips`, not `images`); same lifecycle and outcomes as the image `generate`.
+    /// `clip` / `stage` / `step` / `preview` events and `done.clips[]` arrive through `onEvent`.
+    public func generate(
+        _ request: EngineVideoRequest,
+        onEvent: (@Sendable (EngineEvent) -> Void)? = nil
+    ) async throws -> EngineGenerateOutcome {
+        try await send(wire: try request.toJSONData(), id: request.id, family: request.family, onEvent: onEvent)
+    }
+
+    private func send(
+        wire wireData: Data,
+        id requestID: String,
+        family requestFamily: String,
+        onEvent: (@Sendable (EngineEvent) -> Void)?
+    ) async throws -> EngineGenerateOutcome {
         try await startIfNeeded()
-        let wireData = try request.toJSONData()
 
         return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<EngineGenerateOutcome, Error>) in
             let fdResult: Result<Int32, Error> = lock.withLock {
@@ -735,7 +835,7 @@ public final class EngineHost: @unchecked Sendable {
                     return .failure(EngineHostError.busy)
                 }
                 lastUse = clock()
-                activeGenerate = ActiveGenerate(id: request.id, family: request.family, onEvent: onEvent) { outcome in
+                activeGenerate = ActiveGenerate(id: requestID, family: requestFamily, onEvent: onEvent) { outcome in
                     cont.resume(returning: outcome)
                 }
                 return .success(activeSession.stdinFD)
@@ -1018,6 +1118,7 @@ public final class EngineHost: @unchecked Sendable {
         activeSession.stdinFD = -1
         session = nil
         residentFamily = nil
+        residentModelName = nil
         idleTimer?.cancel()
         idleTimer = nil
 
@@ -1211,6 +1312,7 @@ public final class EngineHost: @unchecked Sendable {
             lock.lock()
             guard session === sourceSession else { lock.unlock(); return }
             residentFamily = nil
+            residentModelName = nil
             let pending = activeUnload
             activeUnload = nil
             lastUse = clock()
@@ -1238,7 +1340,11 @@ public final class EngineHost: @unchecked Sendable {
         case .stage(let id, _),
              .step(let id, _, _, _, _),
              .preview(let id, _, _, _, _),
-             .image(let id, _, _, _, _):
+             .image(let id, _, _, _, _),
+             .clipStage(let id, _, _),
+             .clipStep(let id, _, _, _, _, _),
+             .clipPreview(let id, _, _, _, _),
+             .clip(let id, _, _, _, _, _, _, _):
             lock.lock()
             guard session === sourceSession, let pending = activeGenerate, pending.id == id else {
                 lock.unlock()
@@ -1246,6 +1352,25 @@ public final class EngineHost: @unchecked Sendable {
             }
             lock.unlock()
             pending.onEvent?(event)
+
+        case .resident(let model, _, _):
+            lock.lock()
+            guard session === sourceSession else { lock.unlock(); return }
+            residentModelName = model
+            residentFamily = model.flatMap { $0.split(separator: "-", maxSplits: 1).first.map(String.init) }
+            let pending = activeGenerate
+            lock.unlock()
+            pending?.onEvent?(event)
+
+        case .videoDone(let id, let width, let height, _, _, let seconds, let peakMemoryGB, _):
+            lock.lock()
+            guard session === sourceSession, let pending = activeGenerate, pending.id == id else { lock.unlock(); return }
+            if residentModelName == nil { residentFamily = pending.family }
+            activeGenerate = nil
+            lastUse = clock()
+            lock.unlock()
+            pending.onEvent?(event)
+            pending.finish(.done(width: width, height: height, seconds: seconds, peakMemoryGB: peakMemoryGB))
 
         case .progress(let id, _, _):
             lock.lock()
@@ -1403,6 +1528,7 @@ public final class EngineHost: @unchecked Sendable {
         if wasCurrent {
             session = nil
             residentFamily = nil
+            residentModelName = nil
             idleTimer?.cancel()
             idleTimer = nil
             fdToClose = exitedSession.stdinFD

@@ -789,6 +789,8 @@ struct RunningSlotView: View {
         case .transformer: return "transformer"
         case .vae: return "VAE"
         case .rewriter: return "rewriter"
+        case .audioVAE: return "audio decoder"
+        case .upscaler: return "upscaler"
         }
     }
 }
