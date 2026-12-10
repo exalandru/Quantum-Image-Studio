@@ -169,6 +169,15 @@ public final class AppModel {
     // Popovers & overlays
     public var showModelMenu: Bool = false
     public var showStylePopover: Bool = false
+    /// The styles download waits for the running download of another model.
+    var stylesQueued: Bool = false
+    /// One-line reason the styles download could not start (offline); the header shows it with Retry.
+    var stylesNotice: String?
+    @ObservationIgnored var stylesDrainTask: Task<Void, Never>?
+    /// Screenshots only (`qis-verify --styles-shots`): shows the styles download state and a ready base model without a real
+    /// download. Always nil in the app.
+    public var previewStylesState: StylesInstallState?
+    public var previewBaseModelReady: Bool = false
     public var showSettingsPopover: Bool = false
     public var showQueuePopover: Bool = false
     public var upscaleTarget: ProjectGroupImage? = nil
@@ -631,6 +640,7 @@ public final class AppModel {
         if loadedModelID == model.id && engine.isRunning {
             return .loaded
         }
+        if previewBaseModelReady && model.id == selectedModel.id { return .onDisk }
         if let need = modelNeed(for: model), modelSource.isInstalled(need) {
             return .onDisk
         }
@@ -761,33 +771,128 @@ public final class AppModel {
     public func removeStyle(_ id: String) { composerStyles.removeAll { $0.modelId == id } }
     public func clearStyles() { composerStyles = [] }
 
-    /// The Models row that holds the styles (they install together as one group).
-    var styleNeed: ModelNeed? { ModelNeed.styles(styleCatalogue.styles.map { AppliedStyle(modelId: $0.modelId, weight: 1) }) }
+    // MARK: Installing the styles (one store model, `krea-2-styles`, through the Models sheet's controller)
 
-    /// True when the styles are on disk for this app (the group row is installed as a whole).
-    public var stylesInstalled: Bool { styleNeed.map { modelSource.isInstalled($0) } ?? false }
+    /// Where the `krea-2-styles` model stands in the shared store.
+    public enum StylesInstallState: Equatable, Sendable {
+        case installed
+        /// Download in progress, 0…1.
+        case downloading(Double)
+        /// Waiting for the running download of another model to finish (the store installs one row at a time).
+        case waiting
+        /// One-line reason; the header offers Retry.
+        case failed(String)
+        case notInstalled
 
-    /// True when the Krea model is ready but a style that counts is not: Generate becomes "Download style".
-    public var needsStyleDownload: Bool {
-        !effectiveComposerStyles.isEmpty && !stylesInstalled && installState(for: selectedModel) != .notDownloaded
+        /// True while the files are on their way (Generate waits).
+        public var isBusy: Bool {
+            switch self { case .downloading, .waiting: return true; default: return false }
+        }
     }
 
-    /// `235 MB` size tag of a style from the catalogue (nil when the catalogue is not known yet).
-    public func styleSizeLabel(_ id: String) -> String? {
-        guard let bytes = modelSource.models.catalogue?.models.first(where: { $0.modelId == id })?
-            .variants["native"].flatMap({ $0.totalBytes ?? $0.estimatedBytes }), bytes > 0 else { return nil }
+    /// The Models row of the styles model.
+    var stylesRow: ModelRow? { models.rows.first { $0.modelIds.contains(KreaStyleCatalogue.storeModelId) } }
+
+    public var stylesState: StylesInstallState {
+        if let preview = previewStylesState { return preview }
+        guard let row = stylesRow else { return .notInstalled }
+        if row.installedVariant != nil { return .installed }
+        switch models.activities[row.id] {
+        case .downloading(let p)?: return .downloading(p.fraction)
+        case .issue(let issue)?: return .failed(Self.stylesIssueText(issue))
+        case nil: break
+        }
+        if stylesQueued { return .waiting }
+        if let note = stylesNotice { return .failed(note) }
+        return .notInstalled
+    }
+
+    static func stylesIssueText(_ issue: RowIssue) -> String {
+        switch issue {
+        case .notEnoughSpace(_, _, let volume): return "Not enough space on \(volume)"
+        case .notInCatalogue: return "Not in the model catalogue yet"
+        case .noCommonVariant: return "No installable variant"
+        case .failed(let message): return message.split(separator: "\n").first.map(String.init) ?? message
+        }
+    }
+
+    public var stylesInstalled: Bool { stylesState == .installed }
+
+    /// Starts the download of the styles model through the same controller the Models sheet row uses (`AppModels.get`): space
+    /// check, licence step, install. No-op when installed or already on its way. While another row downloads, it waits its turn.
+    public func installStyles() {
+        guard let row = stylesRow, row.installedVariant == nil else { return }
+        if case .downloading? = models.activities[row.id] { return }
+        stylesNotice = nil
+        if models.isInstalling {
+            stylesQueued = true
+            drainStylesInstall()
+            return
+        }
+        startStylesInstall(row: row)
+    }
+
+    private func startStylesInstall(row: ModelRow) {
+        guard models.canDownload else {
+            stylesNotice = "No connection to the model catalogue"
+            return
+        }
+        models.dismissIssue(row.id)
+        models.get(row.id)
+        // A click-through licence this Mac has not accepted yet: the request shows in the Models sheet (the app's one
+        // acceptance flow); `showLicenseIfNeeded()` opens it from the composer.
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            self?.showLicenseIfNeeded()
+        }
+    }
+
+    /// After the running download, starts the styles download.
+    private func drainStylesInstall() {
+        guard stylesDrainTask == nil else { return }
+        stylesDrainTask = Task { [weak self] in
+            if let self {
+                await self.models.waitForInstall()
+                self.stylesQueued = false
+                if let row = self.stylesRow, row.installedVariant == nil { self.startStylesInstall(row: row) }
+            }
+            self?.stylesDrainTask = nil
+        }
+    }
+
+    /// The Models controller asked for a licence acceptance while the sheet is closed (the styles' first download): the sheet
+    /// opens on that row, where the existing acceptance step is shown.
+    public func showLicenseIfNeeded() {
+        guard let req = models.licenseRequest, !showModels else { return }
+        showStylePopover = false
+        openModels(focus: ModelsFocus(target: req.modelId, reason: "The styles need their licence accepted before they download."))
+    }
+
+    /// The styles model is needed (a style counts for the job) and its files are not on disk.
+    var missingStyles: Bool { !effectiveComposerStyles.isEmpty && stylesState != .installed }
+
+    /// Krea is ready but the styles are still downloading: Generate reads "Waiting for styles…" and is disabled (no queued job
+    /// without its files).
+    public var isWaitingForStyle: Bool {
+        installState(for: selectedModel) != .notDownloaded && missingStyles && stylesState.isBusy
+    }
+
+    /// Krea is ready but the styles are not installed and not on their way (never started, failed, declined): Generate becomes
+    /// "Download styles" and starts the download.
+    public var needsStyleDownload: Bool {
+        installState(for: selectedModel) != .notDownloaded && missingStyles && !stylesState.isBusy
+    }
+
+    /// `2.1 GB` of the styles model from the catalogue (the published size until the catalogue is known).
+    public var stylesSizeLabel: String {
+        guard let bytes = modelSource.models.catalogue?.models.first(where: { $0.modelId == KreaStyleCatalogue.storeModelId })?
+            .variants["native"].flatMap({ $0.totalBytes ?? $0.estimatedBytes }), bytes > 0 else { return "2.1 GB" }
         return Self.formatStyleBytes(bytes)
     }
 
     static func formatStyleBytes(_ bytes: Int64) -> String {
         let mb = Double(bytes) / 1_000_000
         return mb >= 1000 ? String(format: "%.1f GB", mb / 1000) : "\(Int(mb.rounded())) MB"
-    }
-
-    /// Opens the Models sheet on the styles row (a style that is not installed is installed there).
-    public func openModelsForStyles() {
-        guard let need = styleNeed else { openModels(); return }
-        openModels(focus: focus(for: need, requestedBy: "Styles"))
     }
 
     public var isEnhanceLockedForSelectedModel: Bool {
@@ -802,7 +907,7 @@ public final class AppModel {
         if isEnhanceLockedForSelectedModel {
             return "Ideogram 4 needs a structured caption — Enhance writes it"
         }
-        return "Enhance the prompt with the local rewriter before generating"
+        return "Enhance: rewrite the prompt with the local rewriter before generating"
     }
 
     public func toggleEnhance() {
@@ -1142,8 +1247,11 @@ public final class AppModel {
         if state == .notDownloaded {
             return "Get \(selectedModel.label)…"
         }
+        if isWaitingForStyle {
+            return "Waiting for styles…"
+        }
         if needsStyleDownload {
-            return "Download style"
+            return "Download styles"
         }
         if !composerReferenceFilenames.isEmpty {
             switch Catalogue.referenceImageBehavior(for: selectedModel) {
@@ -1169,9 +1277,9 @@ public final class AppModel {
             openModels(forMissing: model)
             return
         }
+        if isWaitingForStyle { return }
         if needsStyleDownload {
-            showStylePopover = false
-            openModelsForStyles()
+            installStyles()
             return
         }
 

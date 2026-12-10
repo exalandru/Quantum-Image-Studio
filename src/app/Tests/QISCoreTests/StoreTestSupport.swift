@@ -128,14 +128,13 @@ final class TestStoreEnv {
         _ = try cat.add(modelId: id, displayName: "Qwen3-VL-32B Text Encoder", license: License(id: "apache-2.0", name: "Apache License 2.0", acceptance: .none, contentFilter: .none), release: 2, variants: variants)
     }
 
-    /// The nine Krea 2 style LoRAs (native, one `lora/model.safetensors` each), as QuantumPublish's `krea-lora` publishes them.
+    /// The one `krea-2-styles` model (native): `lora/<style>.safetensors` ×9, as QuantumPublish's `krea-lora` publishes it.
     static func addKreaStyles(to cat: MemoryCatalogue) throws {
-        for style in KreaStyleCatalogue.bundled.styles {
-            let id = style.modelId
-            try cat.add(modelId: id, displayName: "Krea 2 LoRA · \(style.displayName)", license: License(id: "krea-2-community", name: "Krea 2 Community License", acceptance: .none, contentFilter: .none), release: 1, variants: [.init(variant: .native, files: [
-                .init(remote: "\(id)/lora/model.safetensors", logical: "lora/model.safetensors", component: "lora", data: data("\(id):lora/model.safetensors", 4096)),
-            ])])
+        let id = KreaStyleCatalogue.storeModelId
+        let files = KreaStyleCatalogue.bundled.styles.map { style in
+            MemoryCatalogue.File(remote: "\(id)/\(style.file)", logical: style.file, component: "lora", data: data("\(id):\(style.file)", 4096))
         }
+        try cat.add(modelId: id, displayName: "Krea 2 Styles", license: License(id: "krea-2-community", name: "Krea 2 Community License", acceptance: .none, contentFilter: .none), release: 1, variants: [.init(variant: .native, files: files)])
     }
 
     static func make(freeBytes: Int64 = 1 << 40) async throws -> TestStoreEnv {

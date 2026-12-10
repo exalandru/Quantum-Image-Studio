@@ -245,6 +245,7 @@ public struct MainView: View {
         .foregroundStyle(Theme.text)
         .preferredColorScheme(.dark)
         .ignoresSafeArea(.container, edges: .top)
+        .onChange(of: app.models.licenseRequest) { _, _ in app.showLicenseIfNeeded() }
         .onReceive(statusTimer) { _ in
             app.syncEngineState()
         }

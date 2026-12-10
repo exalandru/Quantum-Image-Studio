@@ -119,10 +119,12 @@ struct ComposerView: View {
                         .disabled(app.imageCount <= 1)
                         .accessibilityIdentifier("composer.stepperMinus")
 
-                        Text("\(app.imageCount) image\(app.imageCount == 1 ? "" : "s")")
+                        Text("\(app.imageCount)")
                             .font(Theme.fontSM())
                             .foregroundStyle(Theme.text)
-                            .frame(minWidth: 64)
+                            .monospacedDigit()
+                            .frame(minWidth: 22)
+                            .help("\(app.imageCount) image\(app.imageCount == 1 ? "" : "s") per prompt")
 
                         Button {
                             app.adjustImageCount(1)
@@ -142,29 +144,28 @@ struct ComposerView: View {
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("composer.stepper")
                     .trackControlFrame("composer.stepper")
-                    .help("Images per prompt (1–16)")
+                    .help("\(app.imageCount) image\(app.imageCount == 1 ? "" : "s") per prompt")
 
                     // Enhance toggle (per mockup, right before Generate; locked on for Ideogram 4)
                     Button {
                         app.toggleEnhance()
                     } label: {
-                        HStack(spacing: Theme.s1) {
-                            Image(systemName: "sparkles")
-                                .font(.system(size: Theme.icon, weight: .regular))
-                            Text("Enhance")
-                                .lineLimit(1)
-                            if app.isEnhanceLockedForSelectedModel {
-                                Image(systemName: "lock.fill")
-                                    .font(.system(size: 11, weight: .regular))
-                                    .opacity(0.85)
+                        Image(systemName: "sparkles")
+                            .font(.system(size: Theme.icon, weight: .regular))
+                            .overlay(alignment: .bottomTrailing) {
+                                if app.isEnhanceLockedForSelectedModel {
+                                    Image(systemName: "lock.fill")
+                                        .font(.system(size: 8, weight: .regular))
+                                        .offset(x: 5, y: 4)
+                                }
                             }
-                        }
                     }
-                    .buttonStyle(QISButtonStyle(kind: app.isEnhanceEffectiveOn ? .on : .normal, size: .l))
+                    .buttonStyle(QISButtonStyle(kind: app.isEnhanceEffectiveOn ? .on : .normal, size: .l, iconOnly: true))
                     .fixedSize(horizontal: true, vertical: false)
                     .accessibilityIdentifier("composer.enhance")
                     .trackControlFrame("composer.enhance")
                     .help(app.enhanceToggleTooltip)
+                    .accessibilityLabel("Enhance")
 
                     // Generate button (never disabled; states what is missing)
                     Button {
@@ -176,14 +177,16 @@ struct ComposerView: View {
                             if app.generateErrorLabel == nil
                                 && app.installState(for: model) != .notDownloaded
                                 && !app.needsStyleDownload
+                                && !app.isWaitingForStyle
                                 && !(Catalogue.referenceImageBehavior(for: model) == .unsupported && !app.composerReferenceFilenames.isEmpty) {
                                 KbdBadge(text: "⌘↩", dark: true)
                             }
                         }
-                        .frame(minWidth: 120)
+                        .padding(.horizontal, 2)
                     }
                     .buttonStyle(QISButtonStyle(kind: .primary, size: .l))
                     .fixedSize(horizontal: true, vertical: false)
+                    .disabled(app.isWaitingForStyle)
                     .accessibilityIdentifier("composer.generate")
                     .trackControlFrame("composer.generate")
                 }
@@ -663,7 +666,7 @@ private struct GenerationSettingsPopover: View {
                         .textFieldStyle(.plain)
                         .font(Theme.fontSM())
                         .foregroundStyle(Theme.text)
-                        .padding(.horizontal, Theme.s2)
+                        .padding(.horizontal, 2)
                         .frame(height: Theme.controlH)
                         .background(RoundedRectangle(cornerRadius: Theme.radius).fill(Theme.sunken))
                         .overlay(RoundedRectangle(cornerRadius: Theme.radius).stroke(Theme.line, lineWidth: 1))
@@ -682,7 +685,7 @@ private struct GenerationSettingsPopover: View {
                         .font(Theme.mono)
                         .foregroundStyle(Theme.text)
                         .disabled(app.seedRandom)
-                        .padding(.horizontal, Theme.s2)
+                        .padding(.horizontal, 2)
                         .frame(height: Theme.controlH)
                         .background(RoundedRectangle(cornerRadius: Theme.radius).fill(Theme.sunken))
                         .overlay(RoundedRectangle(cornerRadius: Theme.radius).stroke(Theme.line, lineWidth: 1))

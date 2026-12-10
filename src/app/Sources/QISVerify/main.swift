@@ -179,7 +179,7 @@ final class VerifyDelegate: NSObject, NSApplicationDelegate {
            let gen = try? app.store.appendGeneration(
                projectID: project.id, prompt: "a lighthouse at dusk", modelID: "krea-2-turbo", n: 1, width: 1024, height: 1024, steps: 8,
                params: GenerationParams(aspect: "1:1", orientation: "landscape", enhance: false), seeds: [7],
-               styles: [AppliedStyle(modelId: "krea-2-lora-retroanime", weight: 1.0), AppliedStyle(modelId: "krea-2-lora-sunsetblur", weight: 0.6)]) {
+               styles: [AppliedStyle(modelId: "retroanime", weight: 1.0), AppliedStyle(modelId: "sunsetblur", weight: 0.6)]) {
             _ = try? app.store.transitionGeneration(id: gen.id, to: .running)
             let name = "\(UUID().uuidString.lowercased()).png"
             if let src = app.styleCatalogue.styles.first.flatMap({ app.styleCatalogue.previewURL($0) }),
@@ -196,15 +196,26 @@ final class VerifyDelegate: NSObject, NSApplicationDelegate {
         try? await Task.sleep(nanoseconds: 1_200_000_000)
         app.toast = nil
         captureWindowRegion(win: win, to: outputDir.appendingPathComponent("styles-1-composer.png"))
-        app.toggleStyle("krea-2-lora-retroanime")
-        app.toggleStyle("krea-2-lora-sunsetblur")
-        app.setStyleWeight("krea-2-lora-sunsetblur", 0.6)
-        app.showStylePopover = true
-        try? await Task.sleep(nanoseconds: 900_000_000)
-        captureWindowRegion(win: win, to: outputDir.appendingPathComponent("styles-2-popover.png"))
-        app.showStylePopover = false
-        try? await Task.sleep(nanoseconds: 600_000_000)
-        captureWindowRegion(win: win, to: outputDir.appendingPathComponent("styles-3-applied.png"))
+        app.toggleStyle("retroanime")
+        app.toggleStyle("sunsetblur")
+        app.setStyleWeight("sunsetblur", 0.6)
+        // The three states of the one `krea-2-styles` model, shown through the preview seam (no download runs here).
+        app.previewBaseModelReady = true
+        let states: [(String, AppModel.StylesInstallState)] = [
+            ("2-popover-not-installed", .notInstalled), ("3-popover-downloading", .downloading(0.42)), ("4-popover-installed", .installed),
+        ]
+        for (name, state) in states {
+            app.previewStylesState = state
+            app.showStylePopover = true
+            try? await Task.sleep(nanoseconds: 900_000_000)
+            captureWindowRegion(win: win, to: outputDir.appendingPathComponent("styles-\(name).png"))
+            fputs("[qis-verify] \(name): generate button = \(app.generateButtonTitle)\n", stderr)
+            app.showStylePopover = false
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            captureWindowRegion(win: win, to: outputDir.appendingPathComponent("styles-\(name)-composer.png"))
+        }
+        app.previewStylesState = nil
+        app.previewBaseModelReady = false
         fputs("[qis-verify] captured styles shots (styles: \(app.composerStyles.map(\.modelId)), button: \(app.generateButtonTitle))\n", stderr)
         app.clearStyles()
         app.shutdownOnQuit()

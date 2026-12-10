@@ -1,68 +1,78 @@
 {
-  "schema": "krea-styles/1",
+  "schema": "krea-styles/2",
+  "modelId": "krea-2-styles",
   "base": "krea-2-turbo",
   "previewCredit": "Style previews: Krea (Krea 2 LoRA collection)",
   "styles": [
     {
-      "modelId": "krea-2-lora-retroanime",
+      "id": "retroanime",
       "displayName": "Retro anime",
       "trigger": "Purple retro anime style",
+      "file": "lora/retroanime.safetensors",
       "preview": "krea-style-krea-2-lora-retroanime.jpg",
       "defaultWeight": 1.0
     },
     {
-      "modelId": "krea-2-lora-neondrip",
+      "id": "neondrip",
       "displayName": "Neon drip",
       "trigger": "Textured abstract style",
+      "file": "lora/neondrip.safetensors",
       "preview": "krea-style-krea-2-lora-neondrip.jpg",
       "defaultWeight": 1.0
     },
     {
-      "modelId": "krea-2-lora-sunsetblur",
+      "id": "sunsetblur",
       "displayName": "Sunset blur",
       "trigger": "ethereal motion blur style",
+      "file": "lora/sunsetblur.safetensors",
       "preview": "krea-style-krea-2-lora-sunsetblur.jpg",
       "defaultWeight": 1.0
     },
     {
-      "modelId": "krea-2-lora-vintagetarot",
+      "id": "vintagetarot",
       "displayName": "Vintage tarot",
       "trigger": "vintage tarot style",
+      "file": "lora/vintagetarot.safetensors",
       "preview": "krea-style-krea-2-lora-vintagetarot.jpg",
       "defaultWeight": 1.0
     },
     {
-      "modelId": "krea-2-lora-rainywindow",
+      "id": "rainywindow",
       "displayName": "Rainy window",
       "trigger": "rainy window style",
+      "file": "lora/rainywindow.safetensors",
       "preview": "krea-style-krea-2-lora-rainywindow.jpg",
       "defaultWeight": 1.0
     },
     {
-      "modelId": "krea-2-lora-darkbrush",
+      "id": "darkbrush",
       "displayName": "Dark brush",
       "trigger": "monochrome ink wash style",
+      "file": "lora/darkbrush.safetensors",
       "preview": "krea-style-krea-2-lora-darkbrush.jpg",
       "defaultWeight": 1.0
     },
     {
-      "modelId": "krea-2-lora-dotmatrix",
+      "id": "dotmatrix",
       "displayName": "Dot matrix",
       "trigger": "Monochrome stippling style",
+      "file": "lora/dotmatrix.safetensors",
       "preview": "krea-style-krea-2-lora-dotmatrix.jpg",
       "defaultWeight": 1.0
     },
     {
-      "modelId": "krea-2-lora-kidsdrawing",
+      "id": "kidsdrawing",
       "displayName": "Kid’s drawing",
       "trigger": "naive expressive sketch style",
+      "file": "lora/kidsdrawing.safetensors",
       "preview": "krea-style-krea-2-lora-kidsdrawing.jpg",
       "defaultWeight": 1.0
     },
     {
-      "modelId": "krea-2-lora-softwatercolor",
+      "id": "softwatercolor",
       "displayName": "Soft watercolor",
       "trigger": "Art Deco watercolor style",
+      "file": "lora/softwatercolor.safetensors",
       "preview": "krea-style-krea-2-lora-softwatercolor.jpg",
       "defaultWeight": 1.0
     }

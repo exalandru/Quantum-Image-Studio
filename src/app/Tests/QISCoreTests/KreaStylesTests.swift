@@ -22,54 +22,83 @@ final class KreaStylesTests: XCTestCase {
         try? FileManager.default.removeItem(at: tmp)
     }
 
-    private let retro = "krea-2-lora-retroanime"
-    private let sunset = "krea-2-lora-sunsetblur"
-    private let neon = "krea-2-lora-neondrip"
+    private let retro = "retroanime"
+    private let sunset = "sunsetblur"
+    private let neon = "neondrip"
 
     // MARK: - Presets and requirements
 
     func testPresetsDecodeNineStylesWithNamesTriggersAndThumbnails() throws {
         let c = KreaStyleCatalogue.bundled
-        XCTAssertEqual(c.schema, "krea-styles/1")
+        XCTAssertEqual(c.schema, "krea-styles/2")
+        XCTAssertEqual(c.modelId, "krea-2-styles")
         XCTAssertEqual(c.base, "krea-2-turbo")
         XCTAssertEqual(c.styles.map(\.displayName), [
             "Retro anime", "Neon drip", "Sunset blur", "Vintage tarot", "Rainy window", "Dark brush", "Dot matrix", "Kid’s drawing", "Soft watercolor",
         ])
         XCTAssertEqual(c.style(retro)?.trigger, "Purple retro anime style")
         XCTAssertEqual(c.style(sunset)?.trigger, "ethereal motion blur style")
-        XCTAssertEqual(c.style("krea-2-lora-darkbrush")?.trigger, "monochrome ink wash style")
+        XCTAssertEqual(c.style("darkbrush")?.trigger, "monochrome ink wash style")
         XCTAssertTrue(c.styles.allSatisfy { $0.defaultWeight == 1.0 })
         XCTAssertTrue(c.previewCredit.contains("Krea"))
         for s in c.styles {
-            let url = try XCTUnwrap(c.previewURL(s), "thumbnail of \(s.modelId) is not in the bundle")
+            let url = try XCTUnwrap(c.previewURL(s), "thumbnail of \(s.id) is not in the bundle")
             let src = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
-            XCTAssertEqual(CGImageSourceGetType(src) as String?, "public.jpeg", s.modelId)
+            XCTAssertEqual(CGImageSourceGetType(src) as String?, "public.jpeg", s.id)
             let props = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any])
-            XCTAssertEqual(props[kCGImagePropertyPixelWidth] as? Int, 320, "\(s.modelId): thumbnails are 320 px wide")
+            XCTAssertEqual(props[kCGImagePropertyPixelWidth] as? Int, 320, "\(s.id): thumbnails are 320 px wide")
         }
     }
 
-    func testRequirementsDecodeNineOptionalNativeStylesInOneGroup() throws {
-        let r = ModelSource.bundledRequirements()
-        let group = r.models.filter { $0.group == "Krea 2 styles" }
-        XCTAssertEqual(group.map(\.modelId), KreaStyleCatalogue.bundled.styles.map(\.modelId))
-        XCTAssertEqual(group.count, 9)
-        for (req, style) in zip(group, KreaStyleCatalogue.bundled.styles) {
-            XCTAssertTrue(req.optional, req.modelId)
-            XCTAssertEqual(req.defaultVariant, .native, req.modelId)
-            XCTAssertEqual(req.section, "Image models", req.modelId)
-            XCTAssertEqual(req.minRelease, 1, req.modelId)
-            XCTAssertEqual(req.role, "Style for Krea 2 Turbo · \(style.trigger)", req.modelId)
+    func testPresetsV2DecodeFilesAndAdapterIdsAndRejectOtherSchemas() throws {
+        let c = KreaStyleCatalogue.bundled
+        XCTAssertEqual(c.styles.map(\.file), c.styles.map { "lora/\($0.id).safetensors" })
+        XCTAssertEqual(c.style(retro)?.adapterId, "krea-2-styles/retroanime")
+        let json = """
+        {"schema":"krea-styles/2","modelId":"krea-2-styles","base":"krea-2-turbo","previewCredit":"c",
+         "styles":[{"id":"a","displayName":"A","trigger":"t","file":"lora/a.safetensors","preview":"p.jpg","defaultWeight":1.0}]}
+        """
+        let one = try KreaStyleCatalogue.decode(from: Data(json.utf8))
+        XCTAssertEqual(one.styles.map(\.id), ["a"])
+        XCTAssertThrowsError(try KreaStyleCatalogue.decode(from: Data(json.replacingOccurrences(of: "krea-styles/2", with: "krea-styles/1").utf8)))
+        XCTAssertThrowsError(try KreaStyleCatalogue.decode(from: Data(json.replacingOccurrences(of: "\"modelId\":\"krea-2-styles\"", with: "\"modelId\":\"other\"").utf8)))
+        // QuantumPublish's presets.json (when this checkout has it) is what the bundled file was built from
+        let presets = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../../../QuantumPublish/models/krea-lora/presets.json").standardized
+        if let data = try? Data(contentsOf: presets) {
+            struct P: Decodable { struct S: Decodable { var id, displayName, trigger, file: String; var defaultWeight: Double }
+                var schema, modelId, base: String; var styles: [S] }
+            let p = try JSONDecoder().decode(P.self, from: data)
+            XCTAssertEqual(p.schema, c.schema); XCTAssertEqual(p.modelId, c.modelId); XCTAssertEqual(p.base, c.base)
+            XCTAssertEqual(p.styles.map(\.id), c.styles.map(\.id))
+            XCTAssertEqual(p.styles.map(\.file), c.styles.map(\.file))
+            XCTAssertEqual(p.styles.map(\.trigger), c.styles.map(\.trigger))
+            XCTAssertEqual(p.styles.map(\.displayName), c.styles.map(\.displayName))
         }
+    }
+
+    func testRequirementsHaveOneOptionalNativeStylesRowInImageModels() throws {
+        let r = ModelSource.bundledRequirements()
+        XCTAssertTrue(r.models.filter { $0.modelId.hasPrefix("krea-2-lora") }.isEmpty, "the nine per-style entries are gone")
+        let rows = r.models.filter { $0.modelId == "krea-2-styles" }
+        XCTAssertEqual(rows.count, 1)
+        let req = try XCTUnwrap(rows.first)
+        XCTAssertTrue(req.optional)
+        XCTAssertEqual(req.defaultVariant, .native)
+        XCTAssertEqual(req.section, "Image models")
+        XCTAssertNil(req.group)
+        XCTAssertEqual(req.minRelease, 1)
+        XCTAssertEqual(req.role, "Nine styles for Krea 2 Turbo (LoRAs)")
         XCTAssertEqual(KreaStyleCatalogue.groupTitle, "Krea 2 styles")
     }
 
-    func testTheModelsWindowShowsTheStylesAsOneGroupedRow() async throws {
+    func testTheModelsWindowShowsOneStylesRow() async throws {
         let env = try await TestStoreEnv.make(); defer { env.cleanUp() }
-        let row = try XCTUnwrap(env.source.models.row("Krea 2 styles"))
-        XCTAssertEqual(row.modelIds.count, 9)
+        let row = try XCTUnwrap(env.source.models.rows.first { $0.modelIds.contains("krea-2-styles") })
+        XCTAssertEqual(row.modelIds, ["krea-2-styles"])
         XCTAssertEqual(row.variants, [.native])
         XCTAssertNil(row.installedVariant)
+        XCTAssertEqual(env.source.models.sections.first { $0.title == "Image models" }?.rows.filter { $0.id == row.id }.count, 1)
     }
 
     // MARK: - Pure job rules
@@ -87,9 +116,9 @@ final class KreaStylesTests: XCTestCase {
 
     func testBuildGenerateRequestCarriesLoRAsInOrderAndOmitsWeightZero() throws {
         let krea = try XCTUnwrap(Catalogue.model(id: "krea-2-turbo"))
-        let l1 = EngineLoRA(modelId: retro, weight: 1.0, files: ["lora/model.safetensors": "/store/blobs/aa"])
-        let l0 = EngineLoRA(modelId: neon, weight: 0, files: ["lora/model.safetensors": "/store/blobs/bb"])
-        let l2 = EngineLoRA(modelId: sunset, weight: 0.6, files: ["lora/model.safetensors": "/store/blobs/cc"])
+        let l1 = EngineLoRA(modelId: "krea-2-styles/retroanime", weight: 1.0, files: ["lora/model.safetensors": "/store/blobs/aa"])
+        let l0 = EngineLoRA(modelId: "krea-2-styles/neondrip", weight: 0, files: ["lora/model.safetensors": "/store/blobs/bb"])
+        let l2 = EngineLoRA(modelId: "krea-2-styles/sunsetblur", weight: 0.6, files: ["lora/model.safetensors": "/store/blobs/cc"])
         let target = [EngineGenerateImageTarget(seed: 1, out: "/tmp/a.png")]
         let req = try Catalogue.buildGenerateRequest(
             model: krea,
@@ -98,7 +127,7 @@ final class KreaStylesTests: XCTestCase {
         XCTAssertEqual(req.loras, [l1, l2], "order kept, weight 0 omitted")
         let json = try req.toJSONDictionary()
         let wire = try XCTUnwrap(json["loras"] as? [[String: Any]])
-        XCTAssertEqual(wire.map { $0["modelId"] as? String }, [retro, sunset])
+        XCTAssertEqual(wire.map { $0["modelId"] as? String }, ["krea-2-styles/retroanime", "krea-2-styles/sunsetblur"])
         XCTAssertEqual(wire.map { $0["weight"] as? Double }, [1.0, 0.6])
         XCTAssertEqual((wire[1]["files"] as? [String: String]), ["lora/model.safetensors": "/store/blobs/cc"])
         XCTAssertEqual(Set(wire[0].keys), ["modelId", "weight", "files"])
@@ -112,8 +141,8 @@ final class KreaStylesTests: XCTestCase {
         let qwen = try XCTUnwrap(Catalogue.model(id: "qwen-image-2.1"))
         XCTAssertThrowsError(try Catalogue.buildGenerateRequest(model: qwen, parameters: GenerationParameters(requestID: "r", prompt: "p", width: 1024, height: 1024),
                                                                 weights: TestWeights.sample("qwen-image-2.1"), images: target, loras: [l1]))
-        for bad in [EngineLoRA(modelId: retro, weight: 2.5, files: l1.files), EngineLoRA(modelId: retro, weight: -1, files: l1.files),
-                    EngineLoRA(modelId: retro, weight: 1, files: ["lora/model.safetensors": "rel/path"]), EngineLoRA(modelId: retro, weight: 1, files: [:])] {
+        for bad in [EngineLoRA(modelId: "krea-2-styles/retroanime", weight: 2.5, files: l1.files), EngineLoRA(modelId: "krea-2-styles/retroanime", weight: -1, files: l1.files),
+                    EngineLoRA(modelId: "krea-2-styles/retroanime", weight: 1, files: ["lora/model.safetensors": "rel/path"]), EngineLoRA(modelId: "krea-2-styles/retroanime", weight: 1, files: [:])] {
             XCTAssertThrowsError(try Catalogue.buildGenerateRequest(model: krea, parameters: GenerationParameters(requestID: "r", prompt: "p", width: 1024, height: 1024),
                                                                     weights: TestWeights.sample(), images: target, loras: [bad]))
         }
@@ -170,7 +199,7 @@ final class KreaStylesTests: XCTestCase {
     func testQueueSendsLoRAsInOrderWithStoreFilesAndThePromptSuffix() async throws {
         let env = try await TestStoreEnv.make(); defer { env.cleanUp() }
         try await env.install("krea-2-turbo")
-        try await env.install(retro)   // the group row: all nine styles
+        try await env.install("krea-2-styles")   // one model, all nine files
         let rig = try makeRig(env)
         let applied = [AppliedStyle(modelId: retro, weight: 1.0), AppliedStyle(modelId: neon, weight: 0), AppliedStyle(modelId: sunset, weight: 0.6)]
         let gen = try await run(rig, styles: applied)
@@ -182,16 +211,16 @@ final class KreaStylesTests: XCTestCase {
         XCTAssertEqual(reqs.count, 1)
         XCTAssertEqual(reqs[0]["prompt"] as? String, "a red mug, Purple retro anime style, ethereal motion blur style")
         let loras = try XCTUnwrap(reqs[0]["loras"] as? [[String: Any]])
-        XCTAssertEqual(loras.map { $0["modelId"] as? String }, [retro, sunset], "job order, weight 0 omitted")
+        XCTAssertEqual(loras.map { $0["modelId"] as? String }, ["krea-2-styles/retroanime", "krea-2-styles/sunsetblur"], "adapter identity, job order, weight 0 omitted")
         XCTAssertEqual(loras.map { $0["weight"] as? Double }, [1.0, 0.6])
-        for l in loras {
-            let id = try XCTUnwrap(l["modelId"] as? String)
+        for (l, style) in zip(loras, [retro, sunset]) {
             let files = try XCTUnwrap(l["files"] as? [String: String])
-            XCTAssertEqual(Set(files.keys), ["lora/model.safetensors"])
+            XCTAssertEqual(Set(files.keys), ["lora/model.safetensors"], "remapped to the logical key")
             let path = try XCTUnwrap(files["lora/model.safetensors"])
             XCTAssertTrue(path.hasPrefix(env.root.path), "a store blob: \(path)")
-            XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: path)), TestStoreEnv.data("\(id):lora/model.safetensors", 4096))
+            XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: path)), TestStoreEnv.data("krea-2-styles:lora/\(style).safetensors", 4096), "the blob of lora/\(style).safetensors")
         }
+        XCTAssertNotEqual(loras[0]["files"] as? [String: String], loras[1]["files"] as? [String: String])
         // the base model still travels in `weights`, the styles do not
         let models = try XCTUnwrap((reqs[0]["weights"] as? [String: Any])?["models"] as? [[String: Any]])
         XCTAssertEqual(models.map { $0["modelId"] as? String }, ["krea-2-turbo"])
@@ -264,19 +293,19 @@ final class KreaStylesTests: XCTestCase {
              "images": [["seed": 1, "out": out]], "loras": loras]
         }
         let loras: [[String: Any]] = [
-            ["modelId": retro, "weight": 1.0, "files": ["lora/model.safetensors": "/store/blobs/aa"]],
-            ["modelId": sunset, "weight": 0.6, "files": ["lora/model.safetensors": "/store/blobs/cc"]],
+            ["modelId": "krea-2-styles/retroanime", "weight": 1.0, "files": ["lora/model.safetensors": "/store/blobs/aa"]],
+            ["modelId": "krea-2-styles/sunsetblur", "weight": 0.6, "files": ["lora/model.safetensors": "/store/blobs/cc"]],
         ]
         let ok = try fakeEngineEvents(for: job(family: "krea2", loras: loras))
         let done = try XCTUnwrap(ok.first { $0["event"] as? String == "done" })
         let echoed = try XCTUnwrap(done["loras"] as? [[String: Any]])
-        XCTAssertEqual(echoed.map { $0["modelId"] as? String }, [retro, sunset])
+        XCTAssertEqual(echoed.map { $0["modelId"] as? String }, ["krea-2-styles/retroanime", "krea-2-styles/sunsetblur"])
         XCTAssertEqual(echoed.map { $0["weight"] as? Double }, [1.0, 0.6])
 
         let other = try fakeEngineEvents(for: job(family: "qwen21", loras: loras))
         let err = try XCTUnwrap(other.first { $0["event"] as? String == "error" })
         XCTAssertEqual(err["code"] as? String, "invalid")
-        let badWeight = try fakeEngineEvents(for: job(family: "krea2", loras: [["modelId": retro, "weight": 3.0, "files": ["lora/model.safetensors": "/x"]]]))
+        let badWeight = try fakeEngineEvents(for: job(family: "krea2", loras: [["modelId": "krea-2-styles/retroanime", "weight": 3.0, "files": ["lora/model.safetensors": "/x"]]]))
         XCTAssertEqual(badWeight.first { $0["event"] as? String == "error" }?["code"] as? String, "invalid")
     }
 
@@ -364,7 +393,7 @@ final class KreaStylesTests: XCTestCase {
         again.shutdownOnQuit()
     }
 
-    func testGenerateAsksForTheStyleDownloadWhenAStyleIsNotInstalled() async throws {
+    func testGatingStatesForTheOneStylesModel() async throws {
         let env = try await TestStoreEnv.make(); defer { env.cleanUp() }
         try await env.install("krea-2-turbo")
         let paths = Paths(root: tmp.appendingPathComponent("app2", isDirectory: true))
@@ -372,24 +401,55 @@ final class KreaStylesTests: XCTestCase {
         let app = AppModel(paths: paths, modelSource: env.source)
         app.prompt = "a red mug"
         XCTAssertEqual(app.generateButtonTitle, "Generate")
+        XCTAssertEqual(app.stylesState, .notInstalled)
+
+        // Cards are pickable without the download; applying one does not start it.
         app.toggleStyle(retro)
-        XCTAssertFalse(app.stylesInstalled)
+        XCTAssertEqual(app.composerStyles.map(\.modelId), [retro])
+        XCTAssertEqual(app.stylesState, .notInstalled)
         XCTAssertTrue(app.needsStyleDownload)
-        XCTAssertEqual(app.generateButtonTitle, "Download style")
+        XCTAssertFalse(app.isWaitingForStyle)
+        XCTAssertEqual(app.generateButtonTitle, "Download styles")
+        XCTAssertEqual(app.stylesSizeLabel.isEmpty, false)
+
+        // Waiting for the running download of another model: disabled "Waiting for styles…"
+        app.stylesQueued = true
+        XCTAssertEqual(app.stylesState, .waiting)
+        XCTAssertTrue(app.isWaitingForStyle); XCTAssertFalse(app.needsStyleDownload)
+        XCTAssertEqual(app.generateButtonTitle, "Waiting for styles…")
         app.submitGenerate()
-        XCTAssertTrue(app.showModels, "Download style opens the Models sheet on the styles row")
-        XCTAssertEqual(app.models.focusedRowId, "Krea 2 styles", "the styles row is the one in focus")
-        XCTAssertTrue(app.activeGenerations.isEmpty, "nothing was queued")
-        // weight 0 only: nothing to download
+        XCTAssertTrue(app.activeGenerations.isEmpty, "nothing is queued while the styles download")
+        app.stylesQueued = false
+
+        // A start that failed: back to "Download styles", the header shows the reason
+        app.stylesNotice = "No connection to the model catalogue"
+        XCTAssertEqual(app.stylesState, .failed("No connection to the model catalogue"))
+        XCTAssertTrue(app.needsStyleDownload)
+        app.stylesNotice = nil
+
+        // an applied style at weight 0 needs nothing
         app.setStyleWeight(retro, 0)
+        XCTAssertFalse(app.needsStyleDownload)
         XCTAssertEqual(app.generateButtonTitle, "Generate")
+        app.setStyleWeight(retro, 1)
+        XCTAssertEqual(app.generateButtonTitle, "Download styles")
+
+        // Download styles: the same install the Models sheet row runs, all nine files at once
+        app.submitGenerate()
+        await app.models.waitForInstall()
+        await env.source.reload()
+        XCTAssertEqual(app.stylesState, .installed)
+        XCTAssertTrue(env.source.models.rows.first { $0.modelIds.contains("krea-2-styles") }?.installedVariant == .native)
+        XCTAssertFalse(app.needsStyleDownload)
+        XCTAssertEqual(app.generateButtonTitle, "Generate")
+
         app.shutdownOnQuit()
     }
 
     func testSubmitGenerateStoresTheUsersPromptAndTheEffectiveStyles() async throws {
         let env = try await TestStoreEnv.make(); defer { env.cleanUp() }
         try await env.install("krea-2-turbo")
-        try await env.install(retro)
+        try await env.install("krea-2-styles")
         let paths = Paths(root: tmp.appendingPathComponent("app3", isDirectory: true))
         try paths.ensureDirectories()
         let app = AppModel(paths: paths, modelSource: env.source)

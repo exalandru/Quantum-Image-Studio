@@ -192,6 +192,9 @@ Rules:
 ### `loras`: Krea 2 LoRAs
 
 `generate` for `krea2` accepts `loras`, a list of store LoRA models. Each entry is `{ "modelId": string, "weight": float, "files": { "<logical path>": "<abs path>" } }`.
+`modelId` is the adapter's identity (residency key, error messages), not necessarily a store model id: the nine Krea styles are ONE
+store model `krea-2-styles` holding `lora/<style>.safetensors`, and the app sends one entry per applied style as
+`{"modelId": "krea-2-styles/<style>", "files": {"lora/model.safetensors": <blob of lora/<style>.safetensors>}}`.
 
 - **Runtime low-rank path, no merge.** Every Linear of the Krea 2 transformer (264 modules: `first`, `last.linear`, `tmlp.0/2`, `tproj.1`, `txtmlp.1/3`,
   `txtfusion.projector`, and the 8 Linears of each of the 28 blocks and 4 text-fusion blocks) gets `y = base(x) + Σᵢ weightᵢ · (x·Aᵢᵀ)·Bᵢᵀ`, computed
@@ -220,8 +223,8 @@ Rules:
 {"cmd":"generate","id":"g9","family":"krea2","prompt":"a lighthouse at dusk","width":1024,"height":1024,"steps":8,
  "images":[{"seed":7,"out":"/abs/1.png"}],
  "weights":{"models":[{"modelId":"krea-2-turbo","variant":"q8","bits":8,"groupSize":64,"files":{"text_encoder/model.safetensors":"/store/blobs/9f86…","…":"…"}}]},
- "loras":[{"modelId":"krea-2-lora-retroanime","weight":1.0,"files":{"lora/model.safetensors":"/store/blobs/8693…"}},
-          {"modelId":"krea-2-lora-sunsetblur","weight":0.6,"files":{"lora/model.safetensors":"/store/blobs/c0de…"}}]}
+ "loras":[{"modelId":"krea-2-styles/retroanime","weight":1.0,"files":{"lora/model.safetensors":"/store/blobs/8693…"}},
+          {"modelId":"krea-2-styles/sunsetblur","weight":0.6,"files":{"lora/model.safetensors":"/store/blobs/c0de…"}}]}
 ```
 
 Logical paths each family reads (a model may hold more files, e.g. `config.json`, `LICENSE`, which the engine ignores):

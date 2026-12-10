@@ -88,6 +88,8 @@ struct StylePopover: View {
                     .lineLimit(1)
             }
 
+            StylesDownloadHeader(app: app)
+
             LazyVGrid(columns: columns, spacing: Theme.s2) {
                 ForEach(catalogue.styles) { style in
                     StyleCard(app: app, style: style)
@@ -116,9 +118,7 @@ struct StylePopover: View {
             }
 
             HStack(spacing: Theme.s2) {
-                Text(app.stylesInstalled
-                     ? "Styles are on disk"
-                     : "Styles you have not downloaded install together from Models…")
+                Text("The nine styles download together (\(app.stylesSizeLabel)) into the shared model store")
                     .font(Theme.fontXS())
                     .foregroundStyle(Theme.faint)
                     .lineLimit(1)
@@ -142,12 +142,77 @@ struct StylePopover: View {
     }
 }
 
+/// Under the title: "Styles not downloaded · 2.1 GB" + Download, the progress while it downloads, the error + Retry when
+/// it failed. Nothing once the styles are installed.
+private struct StylesDownloadHeader: View {
+    @Bindable var app: AppModel
+
+    var body: some View {
+        switch app.stylesState {
+        case .installed:
+            EmptyView()
+        case .notInstalled:
+            row {
+                Text("Styles not downloaded · \(app.stylesSizeLabel)")
+                    .font(Theme.fontXS())
+                    .foregroundStyle(Theme.muted)
+                Spacer(minLength: Theme.s1)
+                Button("Download") { app.installStyles() }
+                    .buttonStyle(QISButtonStyle(kind: .primary, size: .s))
+                    .accessibilityIdentifier("style.download")
+            }
+        case .downloading(let fraction):
+            row {
+                Text("Downloading styles · \(Int((fraction * 100).rounded())) %")
+                    .font(Theme.fontXS())
+                    .foregroundStyle(Theme.muted)
+                    .accessibilityIdentifier("style.download.status")
+                ProgressView(value: fraction)
+                    .progressViewStyle(.linear)
+                    .tint(Theme.accent)
+                    .controlSize(.mini)
+                    .accessibilityIdentifier("style.progress")
+            }
+        case .waiting:
+            row {
+                Text("Styles are waiting for the running download")
+                    .font(Theme.fontXS())
+                    .foregroundStyle(Theme.faint)
+                    .accessibilityIdentifier("style.download.status")
+                Spacer(minLength: 0)
+            }
+        case .failed(let message):
+            row {
+                Text(message)
+                    .font(Theme.fontXS())
+                    .foregroundStyle(Theme.warn)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .accessibilityIdentifier("style.error")
+                Spacer(minLength: Theme.s1)
+                Button("Retry") { app.installStyles() }
+                    .buttonStyle(QISButtonStyle(kind: .normal, size: .s))
+                    .accessibilityIdentifier("style.retry")
+            }
+        }
+    }
+
+    private func row<C: View>(@ViewBuilder _ content: () -> C) -> some View {
+        HStack(spacing: Theme.s2) { content() }
+            .padding(.horizontal, Theme.s2)
+            .padding(.vertical, 6)
+            .background(RoundedRectangle(cornerRadius: Theme.radius).fill(Theme.sunken))
+            .overlay(RoundedRectangle(cornerRadius: Theme.radius).stroke(Theme.line, lineWidth: 1))
+            .accessibilityIdentifier("style.header")
+    }
+}
+
 private struct StyleCard: View {
     @Bindable var app: AppModel
     let style: KreaStyle
     @State private var hover = false
 
-    private var isOn: Bool { app.appliedStyle(style.modelId) != nil }
+    private var isOn: Bool { app.appliedStyle(style.id) != nil }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -160,12 +225,6 @@ private struct StyleCard: View {
                         Image(systemName: "checkmark.circle.fill")
                             .font(.system(size: 18))
                             .foregroundStyle(Theme.accent, Color.black.opacity(0.55))
-                            .padding(5)
-                    }
-                }
-                .overlay(alignment: .bottomTrailing) {
-                    if !app.stylesInstalled {
-                        Tag(text: app.styleSizeLabel(style.modelId) ?? "≈235 MB", mono: true)
                             .padding(5)
                     }
                 }
@@ -190,12 +249,12 @@ private struct StyleCard: View {
         .contentShape(RoundedRectangle(cornerRadius: Theme.radius))
         .onHover { hover = $0 }
         .pointerCursor()
-        .onTapGesture { app.toggleStyle(style.modelId) }
+        .onTapGesture { app.toggleStyle(style.id) }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
         .accessibilityLabel(style.displayName)
         .accessibilityValue(isOn ? "applied" : "not applied")
-        .accessibilityIdentifier("style.card.\(style.modelId)")
+        .accessibilityIdentifier("style.card.\(style.id)")
     }
 }
 
@@ -214,25 +273,22 @@ private struct AppliedStyleRow: View {
                 .foregroundStyle(Theme.text)
                 .frame(width: 120, alignment: .leading)
                 .lineLimit(1)
-            if !app.stylesInstalled {
-                Tag(text: "downloads first", style: .warn)
-            }
             Slider(
                 value: Binding(
                     get: { applied.weight },
-                    set: { app.setStyleWeight(style.modelId, $0) }
+                    set: { app.setStyleWeight(style.id, $0) }
                 ),
                 in: KreaStyleCatalogue.weightRange,
                 step: 0.05
             )
             .tint(Theme.accent)
-            .accessibilityIdentifier("style.weight.\(style.modelId)")
+            .accessibilityIdentifier("style.weight.\(style.id)")
             Text(String(format: "%.2f", applied.weight))
                 .font(Theme.mono)
                 .foregroundStyle(Theme.muted)
                 .frame(width: 36, alignment: .trailing)
             Button {
-                app.removeStyle(style.modelId)
+                app.removeStyle(style.id)
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: Theme.iconSm, weight: .regular))
@@ -241,7 +297,7 @@ private struct AppliedStyleRow: View {
             }
             .buttonStyle(.qisPlain)
             .help("Remove")
-            .accessibilityIdentifier("style.remove.\(style.modelId)")
+            .accessibilityIdentifier("style.remove.\(style.id)")
         }
     }
 }
