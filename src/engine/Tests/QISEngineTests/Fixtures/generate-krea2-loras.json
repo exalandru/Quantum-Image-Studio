@@ -1,0 +1,59 @@
+{
+  "cmd": "generate",
+  "family": "krea2",
+  "height": 1024,
+  "id": "golden-krea2-loras",
+  "images": [
+    {
+      "out": "/tmp/qis-golden.png",
+      "seed": 42
+    }
+  ],
+  "loras": [
+    {
+      "files": {
+        "lora/LICENSE": "$STORE/blobs/1111111111111111111111111111111111111111111111111111111111111111",
+        "lora/model.safetensors": "$STORE/blobs/8693fc2f0d4a327193130ca7ad1e70caa14e5b57f3b82a8246d1a392e64d5911"
+      },
+      "modelId": "krea-2-lora-retroanime",
+      "weight": 1.0
+    },
+    {
+      "files": {
+        "lora/model.safetensors": "$STORE/blobs/2222222222222222222222222222222222222222222222222222222222222222"
+      },
+      "modelId": "krea-2-lora-sunsetblur",
+      "weight": 0.6
+    }
+  ],
+  "prompt": "a red ceramic mug",
+  "sampler": "er_sde",
+  "steps": 8,
+  "weights": {
+    "models": [
+      {
+        "bits": 8,
+        "files": {
+          "LICENSE_APACHE": "$STORE/blobs/b6857f2802a75ef74b32866e5155462f79d0050f229d0a73ae3433aa79a43106",
+          "NOTICE": "$STORE/blobs/dfb14fbb9e7d095209ec4cfd621069437bf9c442ff9de9d4ce889781bd0fefcf",
+          "text_encoder/config.json": "$STORE/blobs/bcfd37e83e34ac4b7c0da174dac95abd84f48654b38589e4ad3d97390c61bb3f",
+          "text_encoder/model.safetensors": "$STORE/blobs/c8edafe2dbd0c4daed15b0644222497d224e906ebb3dc6d1f410228c00be2865",
+          "tokenizer/chat_template.jinja": "$STORE/blobs/875b211b57b90234aa52627712bade933cc3a2a677c79ea5fe73484161cf40e9",
+          "tokenizer/tokenizer.json": "$STORE/blobs/b87c178459f0ae819d647691287f9c812817e2156df5a74f7a547a23021570f1",
+          "tokenizer/tokenizer_config.json": "$STORE/blobs/47a6faaf45c44a835738a0ee380db277b2a4db36d56b190b20a369c3f5ad72b0",
+          "transformer/config.json": "$STORE/blobs/98e965502aeaafd50942222d4c37103d163234f494dc42503cbd48f463e6c191",
+          "transformer/diffusion_pytorch_model-00001-of-00003.safetensors": "$STORE/blobs/ffc12c1ca426e608337aabdc06f94b1ed07c1cc61432f3bcf63bd9945825e853",
+          "transformer/diffusion_pytorch_model-00002-of-00003.safetensors": "$STORE/blobs/67c18d483abca64af7f53090b66cc08208b17245b9b946f22e87d9efd95a30d7",
+          "transformer/diffusion_pytorch_model-00003-of-00003.safetensors": "$STORE/blobs/2533dedf9d771a2d031e87d565fae8e5bce85963a603992fc8090392345b81cc",
+          "transformer/diffusion_pytorch_model.safetensors.index.json": "$STORE/blobs/322b43acad5498529338512ab3ec150650684750bb0113a06a78da1324e9f828",
+          "vae/config.json": "$STORE/blobs/101abd63dac65ebdccadd0501ee16e4c89212fa1980747c06f7749c8ebbd946b",
+          "vae/diffusion_pytorch_model.safetensors": "$STORE/blobs/86e9ee3b4fe6bbf73c0ed3704eccf609ccb87259c38eac389bc0b87296d2586c"
+        },
+        "groupSize": 64,
+        "modelId": "krea-2-turbo",
+        "variant": "q8"
+      }
+    ]
+  },
+  "width": 1024
+}

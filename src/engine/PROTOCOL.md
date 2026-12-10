@@ -45,6 +45,7 @@ line goes to stderr (the host redirects it to `logs/engine.log`).
 | `init` | `{"image": string, "strength": float}` | no | Image-to-image initialization, supported for `krea2` and `anima` only (refused with `code: "invalid"` for `qwen21`, `flux3`, `ideogram4`, `ideogram46`, `h3image`, `fibo2`, and refused if combined with `references`). `image` is an absolute path to an existing PNG (resized with Lanczos-3 to `width × height` if dimensions differ and VAE-encoded once across batched seeds). `strength` is in `[0, 1]` and follows mflux `--image-strength` retention semantics: `0` starts from pure noise (all `steps` run); `strength > 0` starts at schedule index `start = max(1, floor(steps * strength))` with `(1 - sigma[start]) * clean + sigma[start] * noise`, running `actualSteps = steps - start` denoising steps (higher strength retains more of the input image; e.g. Krea 2 `steps: 8, strength: 0.4` → `start = 3`, 5 steps; Anima Turbo `steps: 10, strength: 0.4` → `start = 4`, 6 steps). `step` and `preview` events report `1..actualSteps` out of `actualSteps`. |
 | `references` | array of string | no | Reference-image editing, supported for `qwen21` (1..10 PNGs), `flux3` (1..10 PNGs), `fibo2` (1..5 PNGs), and `ideogram46` (no count limit: a **token budget**, see below) only (refused with `code: "invalid"` for `krea2`, `anima`, `ideogram4`, `h3image`, if empty or exceeding the per-family limit, if any path is missing/non-absolute, or if combined with `init`). Combinable with batched `images` (seeds) and `preview: true`. Reference images are preprocessed and encoded once across all seeds in the batch. |
 | `preview` | bool | no | Optional (default `false`). When `true`, after each denoising step the engine projects the predicted clean latent to latent-resolution RGB via a per-family linear map (no VAE decode), writes a small JPEG to a request-scoped temporary directory, and emits a `preview` event. The temporary directory is removed before the terminal event (`done` \| `cancelled` \| `error`). |
+| `loras` | array of `{"modelId": string, "weight": float, "files": {logical: abs}}` | no | `krea2` only (`invalid` for any other family). Style LoRAs applied at run time; see **`loras`: Krea 2 LoRAs** below. Empty array = none. |
 
 `ideogram46` (Ideogram 4.6 dev, edit model; family code `Ideogram46*` in the engine, reference ideogram-oss/ideogram4.6 @ `8d4685de`):
 
@@ -151,6 +152,41 @@ Rules:
 - Weights are read with one loader on `mlx_load_safetensors`, whatever the file is called. The only folder-shaped API is
   mlx-swift-lm's `loadContainer(from:)` for the rewriter, served by a view directory `<engine temp dir>/views/<key>/`
   of symlinks; tokenizers are built from the file contents, with no folder.
+
+### `loras`: Krea 2 LoRAs
+
+`generate` for `krea2` accepts `loras`, a list of store LoRA models. Each entry is `{ "modelId": string, "weight": float, "files": { "<logical path>": "<abs path>" } }`.
+
+- **Runtime low-rank path, no merge.** Every Linear of the Krea 2 transformer (264 modules: `first`, `last.linear`, `tmlp.0/2`, `tproj.1`, `txtmlp.1/3`,
+  `txtfusion.projector`, and the 8 Linears of each of the 28 blocks and 4 text-fusion blocks) gets `y = base(x) + Σᵢ weightᵢ · (x·Aᵢᵀ)·Bᵢᵀ`, computed
+  in bf16 beside the base (which stays q8/q6/q4). Several LoRAs stack in job order. The file carries no alpha, so the scale is exactly `weight`.
+  No `loras` (or an empty array, or only `weight: 0` entries) leaves the code path and the output identical to a job without it.
+- **Store form of a LoRA** (one model, one component `lora/`): `lora/model.safetensors`, bf16, keys in ENGINE module names,
+  `<module>.lora_A.weight` `[r, in]` and `<module>.lora_B.weight` `[out, r]` (e.g. `blocks.3.attn.wq.lora_A.weight`). The engine never maps
+  diffusers/PEFT names while generating and reads no sidecar: `modelId`, `weight` and `files` all come in the job. The file map follows the
+  `weights` rules (logical keys, absolute values, extension-less blobs); the engine asks for exactly `lora/model.safetensors`.
+- **Producing it**: `qis-bench convert krea2-lora --in <peft.safetensors> --out <dir> [--model-id ID]` maps the PEFT keys
+  `transformer.<diffusers module>.lora_{A,B}.weight` to engine names (`transformer_blocks.N.attn.to_q` → `blocks.N.attn.wq`, `to_k/to_v/to_gate` →
+  `wk/wv/gate`, `to_out.0` → `wo`, `ff.{gate,up,down}` → `mlp.*`, `text_fusion.{layerwise,refiner}_blocks.N.*` → `txtfusion.*`, `img_in` → `first`,
+  `final_layer.linear` → `last.linear`, `time_embed.linear_{1,2}` → `tmlp.{0,2}`, `time_mod_proj` → `tproj.1`, `txt_in.linear_{1,2}` → `txtmlp.{1,3}`,
+  `text_fusion.projector` → `txtfusion.projector`), casts F32 → bf16 (round to nearest even) and writes `<dir>/lora/model.safetensors` plus the converter record
+  `<dir>/qis-model.json` (component `lora`: path, bytes, sha256; `bits` / `groupSize` 0). A key with no engine counterpart fails the conversion, listing every such key.
+- **Validation** (`code: "invalid"`, before anything loads): `loras` not an array of objects; `modelId` empty, listed twice or equal to a `weights.models` id;
+  `weight` not a finite number in `0…2`; `files` empty or not a logical-path → absolute-path object; unknown keys; `loras` on a family other than `krea2`.
+- **Errors** (`code: "weights"`): `lora/model.safetensors` missing from `files` or not on disk (the message names the logical path); a key that is not a Linear of the
+  transformer, a `lora_A` without its `lora_B`, a shape that does not fit the module (`A` must be `[r, in]`, `B` `[out, r]`, same `r`), or an unreadable file. The
+  message names the LoRA's `modelId` and the key. The files are checked (header only) before any base weight loads.
+- **Residency**: loaded adapters are kept by `modelId` with the base pipeline (same `weights` → same pipeline) and are released with it (`unload`, another family).
+  A job with another LoRA set drops the adapters it no longer names and loads only the new ones; a changed `weight` reloads nothing. Memory: the bf16 file
+  (rank 32 ≈ 235 MB per LoRA).
+
+```json
+{"cmd":"generate","id":"g9","family":"krea2","prompt":"a lighthouse at dusk","width":1024,"height":1024,"steps":8,
+ "images":[{"seed":7,"out":"/abs/1.png"}],
+ "weights":{"models":[{"modelId":"krea-2-turbo","variant":"q8","bits":8,"groupSize":64,"files":{"text_encoder/model.safetensors":"/store/blobs/9f86…","…":"…"}}]},
+ "loras":[{"modelId":"krea-2-lora-retroanime","weight":1.0,"files":{"lora/model.safetensors":"/store/blobs/8693…"}},
+          {"modelId":"krea-2-lora-sunsetblur","weight":0.6,"files":{"lora/model.safetensors":"/store/blobs/c0de…"}}]}
+```
 
 Logical paths each family reads (a model may hold more files, e.g. `config.json`, `LICENSE`, which the engine ignores):
 

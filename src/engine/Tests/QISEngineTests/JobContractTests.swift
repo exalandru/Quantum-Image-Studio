@@ -255,6 +255,60 @@ final class JobContractTests: XCTestCase {
         XCTAssertNotNil(refusal(["models": [boolBits]]))
     }
 
+    // MARK: - Krea 2 `loras`
+
+    func testGoldenKrea2LoRAJobDecodes() throws {
+        let request = try loadFixture("generate-krea2-loras")
+        XCTAssertEqual(request["family"] as? String, "krea2")
+        let weights = try JobWeights.parse(try XCTUnwrap(request["weights"] as? [String: Any]))
+        let loras = try JobLoRA.parse(try XCTUnwrap(request["loras"]), reservedModelIds: Set(weights.models.map(\.modelId)))
+        XCTAssertEqual(loras.map(\.modelId), ["krea-2-lora-retroanime", "krea-2-lora-sunsetblur"])
+        XCTAssertEqual(loras.map(\.weight), [1.0, 0.6])
+        for lora in loras {
+            // The engine asks for exactly this logical path; the blob behind it has no extension.
+            let url = try lora.files.url(Krea2LoRASpec.weightsLogicalPath)
+            XCTAssertEqual(url.pathExtension, "")
+        }
+        XCTAssertEqual(loras[0].files.logicalPaths, ["lora/LICENSE", "lora/model.safetensors"])
+        // The base job itself is still a plain store job.
+        XCTAssertNoThrow(try QISStoreModel(family: .krea2, weights: weights).validate())
+    }
+
+    func testLoRAJobValidation() throws {
+        func refusal(_ raw: Any, reserved: Set<String> = []) -> String? {
+            do { _ = try JobLoRA.parse(raw, reservedModelIds: reserved); return nil } catch let e as JobWeightsError { return e.message } catch { return "\(error)" }
+        }
+        let good: [String: Any] = ["modelId": "l1", "weight": 1.0, "files": ["lora/model.safetensors": "/x"]]
+        XCTAssertNil(refusal([good]))
+        XCTAssertEqual(try JobLoRA.parse([[String: Any]]()), [], "an empty list is no LoRA")
+        // Boundaries of 0...2 are fine, outside is not.
+        for w in [0, 0.0, 2, 2.0, 0.5] as [Double] { var e = good; e["weight"] = w; XCTAssertNil(refusal([e]), "\(w)") }
+        for w in [-0.01, 2.01, 100, -1] as [Double] {
+            var e = good; e["weight"] = w
+            let m = refusal([e])
+            XCTAssertNotNil(m, "\(w)")
+            XCTAssertTrue(m?.contains("0...2") == true, m ?? "")
+        }
+        func with(_ key: String, _ value: Any?) -> [String: Any] { var e = good; e[key] = value; if value == nil { e.removeValue(forKey: key) }; return e }
+        XCTAssertNotNil(refusal([with("weight", "1.0")]), "weight is a number, not a string")
+        XCTAssertNotNil(refusal([with("weight", true)]), "weight is not a boolean")
+        XCTAssertNotNil(refusal([with("weight", nil)]), "weight is required")
+        XCTAssertNotNil(refusal([with("modelId", nil)]))
+        XCTAssertNotNil(refusal([with("modelId", "")]))
+        XCTAssertNotNil(refusal([with("files", nil)]))
+        XCTAssertNotNil(refusal([with("files", [String: String]())]))
+        XCTAssertNotNil(refusal([with("files", ["lora/model.safetensors": "relative/path"])]))
+        XCTAssertNotNil(refusal([with("files", ["/lora/model.safetensors": "/x"])]))
+        XCTAssertNotNil(refusal([with("files", ["../lora/model.safetensors": "/x"])]))
+        XCTAssertNotNil(refusal([with("extra", 1)]), "unknown keys are refused")
+        XCTAssertNotNil(refusal([good, good]), "the same modelId twice")
+        XCTAssertNotNil(refusal([good], reserved: ["l1"]), "a LoRA cannot reuse a weights model id")
+        XCTAssertNil(refusal([good], reserved: ["krea-2-turbo"]))
+        XCTAssertNotNil(refusal("x"))
+        XCTAssertNotNil(refusal(["l1"]))
+        XCTAssertNotNil(refusal(["modelId": "l1"]), "an object is not a list")
+    }
+
     // MARK: - Local-conversion input
 
     func testLocalConversionFamiliesAndFileMapRequirements() throws {

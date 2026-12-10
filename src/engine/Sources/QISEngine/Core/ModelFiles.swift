@@ -172,6 +172,55 @@ public struct JobWeights: Equatable, Sendable {
     }
 }
 
+// MARK: - The job's `loras`
+
+/// One entry of a `generate` job's `loras`: `{modelId, weight, files}`. `files` is a logical-path -> absolute-path map like the one of a
+/// store model (the LoRA store model's `lora/model.safetensors`); the engine reads no sidecar.
+public struct JobLoRA: Equatable, Sendable {
+    public let modelId: String
+    public let weight: Float
+    public let files: ModelFiles
+
+    public init(modelId: String, weight: Float, files: ModelFiles) {
+        self.modelId = modelId
+        self.weight = weight
+        self.files = files
+    }
+
+    public static let weightRange: ClosedRange<Double> = 0 ... 2
+
+    /// Parses the `loras` value of a job. Every problem is an `invalid` message (the string of the thrown `JobWeightsError`).
+    /// An empty array means no LoRA. `reservedModelIds` are the ids of `weights.models` (a LoRA cannot reuse one).
+    public static func parse(_ raw: Any, reservedModelIds: Set<String> = []) throws -> [JobLoRA] {
+        func bad(_ m: String) -> JobWeightsError { JobWeightsError(m) }
+        guard let list = raw as? [[String: Any]] else { throw bad("loras must be an array of objects {modelId, weight, files}") }
+        var out: [JobLoRA] = []
+        for (i, e) in list.enumerated() {
+            let at = "loras[\(i)]"
+            let unknown = Set(e.keys).subtracting(["modelId", "weight", "files"])
+            guard unknown.isEmpty else { throw bad("\(at) has unknown keys: \(unknown.sorted().joined(separator: ", "))") }
+            guard let id = e["modelId"] as? String, !id.isEmpty else { throw bad("\(at).modelId must be a non-empty string") }
+            guard !out.contains(where: { $0.modelId == id }) else { throw bad("\(at): modelId \(id) is listed twice") }
+            guard !reservedModelIds.contains(id) else { throw bad("\(at): modelId \(id) is also a weights model") }
+            guard let n = e["weight"] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite else {
+                throw bad("\(at).weight must be a number")
+            }
+            guard weightRange.contains(n.doubleValue) else { throw bad("\(at).weight must be in 0...2, got \(n.doubleValue)") }
+            guard let files = e["files"] as? [String: Any], !files.isEmpty else { throw bad("\(at).files must be a non-empty object") }
+            var map: [String: URL] = [:]
+            for (k, v) in files {
+                guard !k.isEmpty, !k.hasPrefix("/"), !k.split(separator: "/").contains(where: { $0 == ".." || $0 == "." }) else {
+                    throw bad("\(at).files key \(k) is not a logical path")
+                }
+                guard let p = v as? String, p.hasPrefix("/") else { throw bad("\(at).files[\(k)] must be an absolute path") }
+                map[k] = URL(fileURLWithPath: p)
+            }
+            out.append(JobLoRA(modelId: id, weight: Float(n.doubleValue), files: ModelFiles(map)))
+        }
+        return out
+    }
+}
+
 /// A `weights` object of a job that is not the store shape (reported as error code `invalid`).
 public struct JobWeightsError: Error, CustomStringConvertible, Equatable, Sendable {
     public let message: String

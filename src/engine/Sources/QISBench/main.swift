@@ -35,6 +35,7 @@ private func printUsage() {
     print(
         """
         Usage:
+          qis-bench convert krea2-lora --in /path/peft.safetensors --out /path/dir [--model-id ID] [--source-repo R] [--source-revision V]
           qis-bench convert <krea2|ideogram4|ideogram46|h3image|qwen21|flux3|anima|fibo2|moss> --bits 8|6|4 --out /path/dir [--snapshot /path] [--text-encoder /path] [--companion /path]
           qis-bench krea2 --prompt "..." --width 1024 --height 1024 --steps 8 --seed 42 --scheduler er_sde --out /path/x.png [--init-image /path/in.png [--strength 0.4]] [--converted /path | --original --snapshot /path] [--save-latent /path.safetensors]
           qis-bench ideogram4 --prompt-file caption.json --width 1024 --height 1024 --preset V4_DEFAULT_20 --seed 42 --out /path/x.png [--converted /path | --original --snapshot /path] [--save-latent /path.safetensors]
@@ -70,7 +71,61 @@ private func benchStoreModel(_ path: String, _ family: QISModelFamily) throws ->
     return QISStoreModel(family: family, files: try ModelFiles(directory: dir), bits: record.bits, groupSize: record.groupSize)
 }
 
+/// `qis-bench convert krea2-lora --in <peft.safetensors> --out <dir> [--model-id ID] [--source-repo R] [--source-revision V]`
+/// (plain byte work, no GPU): writes `<dir>/lora/model.safetensors` (bf16, engine module names) and `<dir>/qis-model.json`.
+private func runConvertKrea2LoRA(_ args: [String]) throws {
+    var inPath: String?
+    var outPath: String?
+    var modelId: String?
+    var sourceRepo = ""
+    var sourceRevision = ""
+    var i = 2
+    while i < args.count {
+        let flag = args[i]
+        guard i + 1 < args.count else {
+            fputs("Missing value for \(flag)\n", stderr)
+            exit(2)
+        }
+        let val = args[i + 1]
+        switch flag {
+        case "--in": inPath = val
+        case "--out": outPath = val
+        case "--model-id": modelId = val
+        case "--source-repo": sourceRepo = val
+        case "--source-revision": sourceRevision = val
+        default:
+            fputs("Unknown option: \(flag)\n", stderr)
+            exit(2)
+        }
+        i += 2
+    }
+    guard let inPath, let outPath else {
+        fputs("Usage: qis-bench convert krea2-lora --in /path/peft.safetensors --out /path/dir [--model-id ID] [--source-repo R] [--source-revision V]\n", stderr)
+        exit(2)
+    }
+    let inURL = URL(fileURLWithPath: inPath)
+    let id = modelId ?? "krea2-lora-" + inURL.deletingPathExtension().lastPathComponent
+    let start = CFAbsoluteTimeGetCurrent()
+    let result = try Krea2LoRAConverter.convert(
+        input: inURL,
+        out: URL(fileURLWithPath: outPath, isDirectory: true),
+        modelId: id,
+        sourceRepo: sourceRepo,
+        sourceRevision: sourceRevision
+    )
+    print("qis-bench convert krea2-lora (\(id))")
+    print("  modules:    \(result.modules) (rank \(result.rank), \(result.tensors) tensors)")
+    print("  bytes:      \(result.bytes)")
+    print("  sha256:     \(result.sha256)")
+    print(String(format: "  seconds:    %.2f s", CFAbsoluteTimeGetCurrent() - start))
+    print("  out:        \(result.modelURL.path)")
+}
+
 private func runConvert(_ args: [String]) throws {
+    if args.count >= 2, args[1] == "krea2-lora" {
+        try runConvertKrea2LoRA(args)
+        return
+    }
     guard args.count >= 2, let family = QISModelFamily(rawValue: args[1]) else {
         fputs("Usage: qis-bench convert <krea2|ideogram4|ideogram46|h3image|qwen21|flux3|anima|fibo2|moss> --bits 8|6|4 --out /path/dir [--snapshot DIR] [--text-encoder DIR] [--companion DIR]\n", stderr)
         exit(2)

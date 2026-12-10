@@ -378,6 +378,7 @@ final class EngineRunner {
                     seeds: seeds,
                     scheduler: req.sampler,
                     initImage: req.initImage,
+                    loras: req.loras.map { Krea2LoRASpec(modelId: $0.modelId, weight: $0.weight, files: $0.files) },
                     onPreview: onPreview,
                     shouldCancel: shouldCancel,
                     onEvent: onEvent

@@ -182,6 +182,60 @@ public final class Krea2Transformer {
         try store.finish()
     }
 
+    // MARK: LoRA
+
+    /// Every Linear a LoRA can target, by engine module name (the names of `Krea2LoRAModules.table`).
+    func loraModules() -> [String: Krea2Linear] {
+        var m: [String: Krea2Linear] = [
+            "first": first,
+            "last.linear": last.linear,
+            "tmlp.0": tmlp.linearIn,
+            "tmlp.2": tmlp.linearOut,
+            "tproj.1": tproj.linear,
+            "txtmlp.1": txtmlp.linearIn,
+            "txtmlp.3": txtmlp.linearOut,
+            "txtfusion.projector": txtfusion.projector,
+        ]
+        func block(_ prefix: String, _ attn: Krea2Attention, _ mlp: Krea2SwiGLU) {
+            m["\(prefix).attn.wq"] = attn.wq
+            m["\(prefix).attn.wk"] = attn.wk
+            m["\(prefix).attn.wv"] = attn.wv
+            m["\(prefix).attn.gate"] = attn.gate
+            m["\(prefix).attn.wo"] = attn.wo
+            m["\(prefix).mlp.gate"] = mlp.gate
+            m["\(prefix).mlp.up"] = mlp.up
+            m["\(prefix).mlp.down"] = mlp.down
+        }
+        for (i, b) in blocks.enumerated() { block("blocks.\(i)", b.attn, b.mlp) }
+        for (i, b) in txtfusion.layerwiseBlocks.enumerated() { block("txtfusion.layerwise_blocks.\(i)", b.attn, b.mlp) }
+        for (i, b) in txtfusion.refinerBlocks.enumerated() { block("txtfusion.refiner_blocks.\(i)", b.attn, b.mlp) }
+        return m
+    }
+
+    /// Replaces the LoRA set of the transformer (previous adapters are dropped; the base weights are untouched). A LoRA with
+    /// weight 0 is not attached at all, so its output is bit-identical to running without it. An adapter module this transformer
+    /// does not have, or whose factors do not fit the module, is a `QISWeightsError` naming it.
+    public func setLoRAs(_ loras: [(adapter: Krea2LoRAAdapter, weight: Float)]) throws {
+        let targets = loraModules()
+        var bindings: [String: [Krea2LoRABinding]] = [:]
+        for (adapter, weight) in loras {
+            for (module, factors) in adapter.modules.sorted(by: { $0.key < $1.key }) {
+                guard let linear = targets[module] else {
+                    throw QISWeightsError("lora \(adapter.modelId): unknown module \(module) (not a Linear of this transformer)")
+                }
+                if let dims = linear.dims {
+                    guard factors.a.dim(1) == dims.in, factors.b.dim(0) == dims.out, factors.a.dim(0) == factors.b.dim(1) else {
+                        throw QISWeightsError(
+                            "lora \(adapter.modelId): shape mismatch for \(module): expected A [r, \(dims.in)] and B [\(dims.out), r], got \(factors.a.shape) and \(factors.b.shape)"
+                        )
+                    }
+                }
+                if weight != 0 { bindings[module, default: []].append(Krea2LoRABinding(factors: factors, scale: weight)) }
+            }
+        }
+        for (name, linear) in targets { linear.setAdapters(bindings[name] ?? []) }
+    }
+
     public func callAsFunction(
         hiddenStates: MLXArray,
         timestep: MLXArray,

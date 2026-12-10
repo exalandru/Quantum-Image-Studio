@@ -56,6 +56,8 @@ struct GenerateRequest {
     let initImage: QISInitImage?
     let references: [URL]
     let preview: Bool
+    /// Krea 2 only: LoRAs applied at run time (`loras` of the job).
+    let loras: [JobLoRA]
 }
 
 /// Validated `convert` request parameters.
@@ -890,6 +892,31 @@ enum RequestValidator {
             preview = num.boolValue
         }
 
+        var loras: [JobLoRA] = []
+        if let rawLoras = obj["loras"] {
+            guard family == .krea2 else {
+                throw RequestValidationError(
+                    id: id,
+                    code: .invalid,
+                    message: "'loras' is only supported for family 'krea2', not '\(family.rawValue)'"
+                )
+            }
+            var reserved = Set<String>()
+            if case .models(let jobWeights) = weightsSpec { reserved = Set(jobWeights.models.map(\.modelId)) }
+            do {
+                loras = try JobLoRA.parse(rawLoras, reservedModelIds: reserved)
+            } catch let error as JobWeightsError {
+                throw RequestValidationError(id: id, code: .invalid, message: error.message)
+            }
+            for lora in loras {
+                do {
+                    _ = try lora.files.url(Krea2LoRASpec.weightsLogicalPath)
+                } catch {
+                    throw RequestValidationError(id: id, code: .weights, message: "lora \(lora.modelId): \(error)")
+                }
+            }
+        }
+
         // Validate weights directory and required files before loading anything.
         switch weightsSpec {
         case .models(let jobWeights):
@@ -916,7 +943,8 @@ enum RequestValidator {
             guidance: guidance,
             initImage: initImage,
             references: references,
-            preview: preview
+            preview: preview,
+            loras: loras
         )
     }
 

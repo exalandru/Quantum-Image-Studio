@@ -13,12 +13,20 @@ final class Krea2Linear {
 
     private let storage: Storage
 
+    /// `(out, in)` of the weight, when known (dense: from the tensor; quantized store: from the load arguments).
+    let dims: (out: Int, in: Int)?
+
+    /// Runtime LoRA adapters (`y = base(x) + Σ scale · (x·Aᵀ)·Bᵀ`). Empty = the code path is exactly the plain base call.
+    private(set) var adapters: [Krea2LoRABinding] = []
+
     init(weight: MLXArray, bias: MLXArray? = nil) {
         self.storage = .dense(weight: weight, bias: bias)
+        self.dims = weight.ndim == 2 ? (weight.dim(0), weight.dim(1)) : nil
     }
 
     init(quantized: QuantizedLinear) {
         self.storage = .quantized(quantized)
+        self.dims = nil
     }
 
     init(
@@ -36,9 +44,25 @@ final class Krea2Linear {
                 hasBias: hasBias
             )
         )
+        self.dims = (outFeatures, inFeatures)
+    }
+
+    /// Replaces the adapters of this Linear. Factors are never merged into the base weight (it may be q8/q6/q4).
+    func setAdapters(_ bindings: [Krea2LoRABinding]) {
+        adapters = bindings
     }
 
     func callAsFunction(_ x: MLXArray) -> MLXArray {
+        let base = baseForward(x)
+        if adapters.isEmpty { return base }
+        var y = base
+        for adapter in adapters {
+            y = y + adapter.delta(x, like: base.dtype)
+        }
+        return y
+    }
+
+    private func baseForward(_ x: MLXArray) -> MLXArray {
         switch storage {
         case .dense(let weight, let bias):
             if let bias {

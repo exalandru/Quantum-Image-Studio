@@ -121,6 +121,8 @@ public final class Krea2Pipeline {
     private var conditioner: Krea2TextConditioner?
     private var transformer: Krea2Transformer?
     private var vae: QwenImageVAE?
+    /// Loaded LoRA adapters by modelId. They live and die with the base (this pipeline); a job with another LoRA set swaps only these.
+    private var loraCache: [String: Krea2LoRAAdapter] = [:]
 
     public init(
         paths: Krea2ModelPaths,
@@ -158,6 +160,7 @@ public final class Krea2Pipeline {
         seeds: [UInt64],
         scheduler: Krea2SchedulerKind = .erSDE,
         initImage: QISInitImage? = nil,
+        loras: [Krea2LoRASpec] = [],
         progress: ((Int, Int, MLXArray) -> Void)? = nil,
         onPreview: ((_ imageIndex: Int, _ step: Int, _ steps: Int, _ unpackedX0: MLXArray) -> Void)? = nil,
         shouldCancel: (() -> Bool)? = nil,
@@ -179,6 +182,9 @@ public final class Krea2Pipeline {
                 peakMemoryBytes: Memory.peakMemory
             )
         }
+
+        // 0. LoRAs: read and check the files before any base weight is loaded (a bad LoRA fails the job early, as `weights`).
+        let activeLoRAs = try resolveLoRAs(loras)
 
         // 1. Load bf16 text conditioner, encode prompt once, then release and clear cache before denoising.
         if shouldCancel?() == true { throw QISCancelled() }
@@ -250,6 +256,8 @@ public final class Krea2Pipeline {
             activeTransformer = loaded
             onEvent?(.loaded(component: .transformer, seconds: dt))
         }
+
+        try activeTransformer.setLoRAs(activeLoRAs)
 
         func ensureVAE() throws -> QwenImageVAE {
             if let existing = vae {
@@ -355,5 +363,31 @@ public final class Krea2Pipeline {
             totalSeconds: totalSeconds,
             peakMemoryBytes: Memory.peakMemory
         )
+    }
+
+    /// Modelids of the resident adapters (sorted).
+    var loadedLoRAIds: [String] { loraCache.keys.sorted() }
+
+    /// Loads the adapters `specs` name (reusing the ones already resident for the same files), drops the others, and returns them
+    /// with their weights, in job order.
+    func resolveLoRAs(_ specs: [Krea2LoRASpec]) throws -> [(adapter: Krea2LoRAAdapter, weight: Float)] {
+        var seen = Set<String>()
+        for spec in specs where !seen.insert(spec.modelId).inserted {
+            throw QISWeightsError("lora \(spec.modelId) is listed twice")
+        }
+        var next: [String: Krea2LoRAAdapter] = [:]
+        var out: [(adapter: Krea2LoRAAdapter, weight: Float)] = []
+        for spec in specs {
+            let adapter: Krea2LoRAAdapter
+            if let cached = loraCache[spec.modelId], cached.signature == spec.files.signature {
+                adapter = cached
+            } else {
+                adapter = try Krea2LoRAAdapter.load(modelId: spec.modelId, files: spec.files)
+            }
+            next[spec.modelId] = adapter
+            out.append((adapter, spec.weight))
+        }
+        loraCache = next
+        return out
     }
 }
