@@ -106,7 +106,7 @@
     },
     {
       "modelId": "wan-2.2-ti2v-5b",
-      "minRelease": 2,
+      "minRelease": 1,
       "defaultVariant": "q8",
       "optional": true,
       "section": "Video models",
@@ -115,7 +115,7 @@
     },
     {
       "modelId": "wan-2.2-i2v-a14b",
-      "minRelease": 2,
+      "minRelease": 1,
       "defaultVariant": "q8",
       "optional": true,
       "section": "Video models",
