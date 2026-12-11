@@ -13,6 +13,8 @@ public enum QISModelFamily: String, Codable, CaseIterable, Sendable {
     case moss = "moss"
     /// LTX-2.5 distilled text/image-to-video with joint audio (`LTX25/`). Produces clips (MP4), not images.
     case ltx25 = "ltx25"
+    /// Wan 2.2 text/image-to-video (`Wan22/`: TI2V-5B, T2V-A14B, I2V-A14B). Produces clips (MP4), not images.
+    case wan22 = "wan22"
 
     public static let allNames: [String] = allCases.map(\.rawValue)
 }
@@ -33,6 +35,11 @@ public enum QISComponentName: String, Codable, CaseIterable, Sendable {
     case videoVae = "video_vae"
     case audioVae = "audio_vae"
     case upscaler = "upscaler"
+    // Wan 2.2 A14B: two denoiser experts (`transformer_high_noise/`, `transformer_low_noise/`; TI2V-5B has one `transformer/`) and their Lightning LoRAs.
+    case transformerHighNoise = "transformer_high_noise"
+    case transformerLowNoise = "transformer_low_noise"
+    case loraHighNoise = "lora_high_noise"
+    case loraLowNoise = "lora_low_noise"
 }
 
 /// Single source of truth for per-family quantization predicates, target dtypes, and the shared
@@ -51,6 +58,8 @@ public enum QISQuantizationPredicate {
             return AnimaConstants.allowedQuantizationBits
         case .krea2, .ideogram46, .h3image, .qwen21, .flux3, .fibo2, .moss, .ltx25:
             return supportedBits
+        case .wan22:
+            return [8]   // `WanConverter`: q8 only (predicate version 1)
         }
     }
 
@@ -106,7 +115,7 @@ public enum QISQuantizationPredicate {
         }
 
         switch component {
-        case .vae, .tokenizer, .t5Tokenizer, .textConditioner, .videoVae, .audioVae, .upscaler:
+        case .vae, .tokenizer, .t5Tokenizer, .textConditioner, .videoVae, .audioVae, .upscaler, .transformerHighNoise, .transformerLowNoise, .loraHighNoise, .loraLowNoise:
             return false
 
         case .textEncoder:
@@ -153,6 +162,10 @@ public enum QISQuantizationPredicate {
 
             case .ltx25:
                 // LTX-2.5 is quantized by `LTXConverter` (per Linear kind, `LTXQuantPredicate`), never by this predicate.
+                return false
+
+            case .wan22:
+                // Wan 2.2 is quantized by `WanConverter` (`WanQuantPredicate`), never by this predicate.
                 return false
 
             case .h3image:

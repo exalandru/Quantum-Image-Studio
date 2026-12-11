@@ -12,7 +12,7 @@ Silicon through MLX, inside a small engine process that ships in the app.
   (one app, one engine); QFM is retired.
 - **Gallery**: every picture of a project in justified rows that keep each image's own shape.
 - **Light Table**: one image on a stage, the project as a filmstrip, prompt, settings and actions alongside.
-- Reference images for editing and image-to-image on the models that support them, a local **Enhance** prompt rewriter (Gemma 4 E4B by default; Settings can point it at another local rewriter folder, such as the Stylus weights),
+- Reference images for editing and image-to-image on the models that support them, a local **Enhance** prompt rewriter (Stylus 4B by default; Settings can point it at another local rewriter folder; it does not rewrite a request that asks for nude or sexual depictions of minors, and says so),
   projects, a pausable generation queue. **Upscale in Quantum Upscaler** hands an image or a clip to Quantum Upscaler,
   the suite's upscaling app (QIS no longer upscales by itself).
 
@@ -56,7 +56,7 @@ Each model keeps its own licence; QIS shows it in the Models sheet and asks you 
 | [Anima](https://huggingface.co/circlestone-labs/Anima) | Circlestone Labs | Anima |
 | [Fibo 2.0](https://huggingface.co/briaai/Fibo-2.0-dev) | Bria | CC BY-NC 4.0 (non-commercial) |
 | [MOSS-Image](https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT) | OpenMOSS | Apache-2.0 |
-| Enhance rewriter: [Gemma 4 E4B](https://huggingface.co/mlx-community/gemma-4-e4b-it-4bit) | Google / MLX Community | Apache-2.0 |
+| Enhance rewriter: Stylus 4B (`stylus-4b` in the model store; not published yet) | Exalandru (fine-tuned from Google's Gemma 4 E4B) | Apache-2.0 |
 | Krea 2 styles (nine LoRAs, Style button next to the Krea 2 Turbo picker) | Krea | Krea 2 Community (a Derivative of Krea 2 Turbo: its content filter applies) |
 
 The style thumbnails in the composer are preview images by Krea, from the Krea 2 LoRA collection; they are shown only to pick a style.

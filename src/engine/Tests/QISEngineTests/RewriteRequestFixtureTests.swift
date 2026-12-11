@@ -4,12 +4,12 @@ import QuantumRewriting
 import XCTest
 @testable import QISEngine
 
-/// Pins the exact request text the QIS rewriter builds (Gemma system prompts, Stylus messages, sampling budgets, retry
-/// messages, output verification, accepted ids, format detection) against `Fixtures/rewrite-requests-before.json`.
+/// Pins the exact request text the QIS rewriter builds (generic system prompts, Stylus messages, sampling budgets, retry
+/// messages, output verification, accepted ids, format detection) against `Fixtures/rewrite-requests.json`.
 /// `REWRITE_FIXTURE_WRITE=1` rewrites the fixture instead of comparing.
 final class RewriteRequestFixtureTests: XCTestCase {
     static let fixtureURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-        .appendingPathComponent("Fixtures/rewrite-requests-before.json")
+        .appendingPathComponent("Fixtures/rewrite-requests.json")
 
     static let ideas = [
         "a red fox in the snow",
@@ -40,8 +40,8 @@ final class RewriteRequestFixtureTests: XCTestCase {
         for target in RewriteTarget.allCases {
             var t: [String: Any] = [:]
             t["stylusName"] = target.stylusName
-            t["gemmaMaxTokens"] = target.maxTokens
-            t["gemmaTemperature"] = Double(target.temperature)
+            t["genericMaxTokens"] = target.maxTokens
+            t["genericTemperature"] = Double(target.temperature)
             t["retryTemperature"] = Double(target.retryTemperature)
             t["topP"] = Double(target.topP)
             t["seed"] = Int(target.seed)
@@ -52,8 +52,8 @@ final class RewriteRequestFixtureTests: XCTestCase {
             var perIdea: [String: Any] = [:]
             for (i, idea) in Self.ideas.enumerated() {
                 var e: [String: Any] = [:]
-                e["gemmaSystem"] = try RewritePrompts.buildSystemPrompt(target: target, userPrompt: idea)
-                e["gemmaUser"] = target == .ltx25 ? "user prompt: \(idea)" : idea
+                e["genericSystem"] = try RewritePrompts.buildSystemPrompt(target: target, userPrompt: idea)
+                e["genericUser"] = target == .ltx25 ? "user prompt: \(idea)" : idea
                 var stylus: [String: Any] = [:]
                 for d in [Optional<Double>.none, 5, 4.6, 0.2, .infinity] {
                     let key = d.map { "\($0)" } ?? "nil"

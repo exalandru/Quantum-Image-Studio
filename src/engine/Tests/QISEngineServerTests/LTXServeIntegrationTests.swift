@@ -39,7 +39,9 @@ final class LTXServeIntegrationTests: XCTestCase {
             stderrURL = URL(fileURLWithPath: (ProcessInfo.processInfo.environment["TMPDIR"] ?? "/tmp")).appendingPathComponent("qis-ltx25-serve-test-\(name).log")
             FileManager.default.createFile(atPath: stderrURL.path, contents: nil)
             process.standardError = try FileHandle(forWritingTo: stderrURL)
-            stdout.fileHandleForReading.readabilityHandler = { [unowned self] h in
+            stdout.fileHandleForReading.readabilityHandler = { [weak self] h in
+                // The Engine can be gone (a test threw/skipped and released it) while the pipe still delivers data or EOF: never touch it then.
+                guard let self else { h.readabilityHandler = nil; return }
                 let d = h.availableData
                 lock.lock(); defer { lock.unlock() }
                 guard !d.isEmpty else { h.readabilityHandler = nil; lock.broadcast(); return }
@@ -54,6 +56,11 @@ final class LTXServeIntegrationTests: XCTestCase {
             }
             try process.run()
             pid = process.processIdentifier
+        }
+
+        deinit {
+            stdout.fileHandleForReading.readabilityHandler = nil
+            if process.isRunning { Foundation.kill(-pid, SIGKILL); Foundation.kill(pid, SIGKILL) }
         }
 
         func send(_ obj: [String: Any]) {
@@ -86,6 +93,20 @@ final class LTXServeIntegrationTests: XCTestCase {
         }
 
         func kill() { if process.isRunning { Foundation.kill(-pid, SIGKILL); Foundation.kill(pid, SIGKILL) } }
+    }
+
+    /// An Engine released while its process is alive (a test that skips or throws after `start`) must neither crash on the pipe's late data/EOF nor leak the process.
+    func testEngineReleasedWhileRunningDoesNotCrash() throws {
+        let bin = try Self.engineURL()
+        var pid: Int32 = 0
+        do {
+            let e = try Engine(binary: bin, name: "released")
+            pid = e.pid
+            _ = e.wait(timeout: 20, { $0["event"] as? String == "ready" })
+        }
+        let end = Date().addingTimeInterval(10)   // the handler fires for the closing pipe after the release
+        while Foundation.kill(pid, 0) == 0 && Date() < end { Thread.sleep(forTimeInterval: 0.1) }
+        XCTAssertNotEqual(Foundation.kill(pid, 0), 0, "deinit kills the engine process")
     }
 
     func start(_ name: String, args: [String] = []) throws -> Engine {

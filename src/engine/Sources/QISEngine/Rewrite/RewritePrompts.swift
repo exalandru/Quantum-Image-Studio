@@ -81,7 +81,7 @@ public enum RewriteTarget: String, CaseIterable, Codable, Equatable, Sendable {
         case .fibo2:
             return 900
         case .ltx25:
-            return 600 // GEMMA4_ENHANCE_GENERATION_KWARGS max_new_tokens in Lightricks/LTX-2
+            return 600 // max_new_tokens of the official LTX enhance helper (GEMMA4_ENHANCE_GENERATION_KWARGS in Lightricks/LTX-2)
         }
     }
 

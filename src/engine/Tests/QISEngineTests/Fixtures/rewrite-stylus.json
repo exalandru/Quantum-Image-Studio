@@ -1,0 +1,27 @@
+{
+  "cmd": "rewrite",
+  "id": "golden-rw",
+  "prompt": "a red ceramic mug",
+  "target": "krea2",
+  "weights": {
+    "models": [
+      {
+        "bits": 8,
+        "files": {
+          "model/config.json": "$STORE/blobs/05035bf466bb971f514bfe2657e3c2a921d6011e0406b0d15d67d4f409e1e320",
+          "model/model-00001-of-00002.safetensors": "$STORE/blobs/95aa3bad157685cda504cadfe5890b0dd336087af7b8a8ba672d9a3505f5156f",
+          "model/model-00002-of-00002.safetensors": "$STORE/blobs/9fcd2f2cfcfb7cd025351071a80af947c9249c1a112b7ffc32163bfab9507f99",
+          "model/model.safetensors.index.json": "$STORE/blobs/cf13eb3d847765d75347d8d03d07e8646d10adfc6db3eb13073a5e312d4fd118",
+          "model/stylus.json": "$STORE/blobs/2ff9f35aa0b8ffb0ce2124909a31e0a33fd2c66af5d8fe29cae5ce1e6da5baba",
+          "tokenizer/chat_template.jinja": "$STORE/blobs/0a2c8073c878ab1da004bee933a998606537bbb62016310352c7285c3f01c5b5",
+          "tokenizer/generation_config.json": "$STORE/blobs/d4226bbe3117d2d253ba4609720ba82c6c4ce4627a9a6ae05387c78983ac03de",
+          "tokenizer/tokenizer.json": "$STORE/blobs/91d9cf86906f78e197021fda88214d448e5c120665d0243a8e776e046986c6bc",
+          "tokenizer/tokenizer_config.json": "$STORE/blobs/8227f6f1d959e2ded8be6351bf863a77b781bfd93b82b01e6f65d5d91d5cecb8"
+        },
+        "groupSize": 64,
+        "modelId": "stylus-4b",
+        "variant": "q8"
+      }
+    ]
+  }
+}

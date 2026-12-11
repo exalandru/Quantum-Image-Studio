@@ -54,6 +54,18 @@ public struct VideoComposerState: Equatable, Sendable {
 
     public var model: ModelEntry { VideoCatalogue.model(id: modelID) ?? VideoCatalogue.defaultModel }
     public var spec: VideoFamilySpec { VideoCatalogue.spec(for: model) ?? VideoCatalogue.ltx25Spec }
+
+    /// Switches to another video model and brings everything its family does not accept back inside it: the size and duration choices of the new
+    /// spec, no sound where the model makes none, no last frame where it takes none.
+    public mutating func select(model id: String) {
+        guard let m = VideoCatalogue.model(id: id), let sp = VideoCatalogue.spec(for: m) else { return }
+        modelID = m.id
+        sizeIndex = min(max(0, sizeIndex), sp.sizes.count - 1)
+        if !sp.durations.contains(durationSeconds) { durationSeconds = sp.durations[0] }
+        if !sp.supportsSound { sound = false }
+        if !sp.supportsLastFrame { lastFrame = nil }
+        clipCount = min(clipCount, sp.maxClips)
+    }
     public var sizePreset: VideoSizePreset { spec.sizes[min(max(0, sizeIndex), spec.sizes.count - 1)] }
     public var canvas: (width: Int, height: Int) { spec.canvas(aspect: aspect, size: sizePreset) }
     public var frames: Int { spec.frames(seconds: Double(durationSeconds)) }
@@ -85,6 +97,7 @@ public struct VideoComposerState: Equatable, Sendable {
 
     /// Estimate for one clip, to be shown with `~`.
     public var estimateSeconds: Double? {
+        guard spec.engineFamily == .ltx25 else { return nil }     // no measured Wan estimate yet: nothing is promised
         let c = canvas
         return LTXEstimate.seconds(width: c.width, height: c.height, frames: frames, audio: sound)
     }
@@ -92,10 +105,14 @@ public struct VideoComposerState: Equatable, Sendable {
     /// Everything wrong or missing; empty = ready to queue.
     public var problems: [VideoProblem] {
         let c = canvas
-        return spec.validate(
+        var p = spec.validate(
             prompt: prompt, width: c.width, height: c.height, frames: frames, fps: fps,
             firstFrame: firstFrame, lastFrame: lastFrame, clips: clipCount
         )
+        if enhance && !spec.supportsEnhance {
+            p.append(VideoProblem(code: .enhanceUnsupported, message: "Enhance has no prompts for \(spec.label) yet: switch it off"))
+        }
+        return p
     }
 
     // MARK: From the library
@@ -113,7 +130,7 @@ public struct VideoComposerState: Equatable, Sendable {
     /// "Reuse settings" of a video generation: prompt, canvas, duration, sound, decoder, frames and the first seed. `nil` for an image.
     public static func reusing(settingsOf generation: Generation) -> VideoComposerState? {
         guard generation.medium == .video else { return nil }
-        let spec = VideoCatalogue.ltx25Spec
+        let spec = VideoCatalogue.model(id: generation.modelID).flatMap { VideoCatalogue.spec(for: $0) } ?? VideoCatalogue.ltx25Spec
         let aspect = generation.params.aspect.flatMap(VideoAspect.init(rawValue:))
             ?? VideoAspect.nearest(width: generation.width, height: generation.height)
         let short = min(generation.width, generation.height)
@@ -174,7 +191,7 @@ public struct VideoComposerState: Equatable, Sendable {
             steps: spec.totalSteps,
             params: GenerationParams(
                 aspect: aspect.rawValue, enhance: enhance ? true : nil, frames: frames, fps: fps, audio: sound, firstFrame: firstFrame,
-                lastFrame: lastFrame, videoDecoder: decoder
+                lastFrame: lastFrame, videoDecoder: spec.engineFamily == .ltx25 ? decoder : nil
             ),
             seeds: seeds,
             contextImage: firstFrame,

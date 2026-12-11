@@ -155,7 +155,7 @@ final class JobContractTests: XCTestCase {
             ("generate-krea2", .krea2, nil), ("generate-ideogram46", .ideogram46, nil), ("generate-qwen21", .qwen21, nil),
             ("generate-flux3", .flux3, nil), ("generate-fibo2-dev", .fibo2, nil), ("generate-fibo2-edit-turbo", .fibo2, nil),
             ("generate-moss", .moss, nil), ("generate-h3image", .h3image, nil), ("generate-anima-turbo", .anima, .turbo),
-            ("generate-ltx25", .ltx25, nil),
+            ("generate-ltx25", .ltx25, nil), ("generate-wan22", .wan22, nil),
         ]
         var familiesSeen = Set<QISModelFamily>()
         for c in cases {
@@ -210,13 +210,13 @@ final class JobContractTests: XCTestCase {
     }
 
     func testRewriterFixture() throws {
-        let rw = try loadFixture("rewrite-gemma")
+        let rw = try loadFixture("rewrite-stylus")
         let rwWeights = try JobWeights.parse(try XCTUnwrap(rw["weights"] as? [String: Any]))
         XCTAssertNoThrow(try PromptRewriterSession.validate(rwWeights.models[0].files))
         let links = try PromptRewriterSession.viewLinks(rwWeights.models[0].files)
         XCTAssertEqual(links.keys.sorted(), [
-            "chat_template.jinja", "config.json", "model-00001-of-00002.safetensors", "model-00002-of-00002.safetensors",
-            "model.safetensors.index.json", "tokenizer.json", "tokenizer_config.json",
+            "chat_template.jinja", "config.json", "generation_config.json", "model-00001-of-00002.safetensors", "model-00002-of-00002.safetensors",
+            "model.safetensors.index.json", "stylus.json", "tokenizer.json", "tokenizer_config.json",
         ])
     }
 
@@ -504,7 +504,7 @@ final class JobContractTests: XCTestCase {
     }
 
     func testRewriterChecksQuantizationFactsFromTheHeadersOnly() throws {
-        let shard = tempDir.appendingPathComponent("blobs/gemma-shard")
+        let shard = tempDir.appendingPathComponent("blobs/rewriter-shard")
         let w = MLXRandom.normal([64, 128]).asType(.bfloat16)
         let q = QISQuantizationPredicate.quantizeWeight(w, bits: 8, groupSize: 64)
         try writeSyntheticSafetensors(to: shard, entries: [

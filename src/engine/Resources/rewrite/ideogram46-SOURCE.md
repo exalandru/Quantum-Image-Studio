@@ -15,7 +15,7 @@ reference strips (`strip_aspect_ratio_and_bboxes`) before the caption reaches th
 (`extract_instruction_caption`).
 
 These two reference prompts are not wired into `qis-engine rewrite`: the text-to-image prompt needs an aspect-ratio input the `rewrite`
-request does not have, and the edit prompt needs the reference images in a vision-language model (the Gemma rewriter is text-only).
-The `ideogram46` rewrite target instead writes the text-to-image caption schema from `ideogram46-caption.txt` (the Gemma system prompt
+request does not have, and the edit prompt needs the reference images in a vision-language model (the rewriter is text-only).
+The `ideogram46` rewrite target instead writes the text-to-image caption schema from `ideogram46-caption.txt` (the generic rewriter's system prompt
 that wrote Ideogram 4 captions, the same schema; output checked by `Ideogram46CaptionVerifier`) or by Stylus (`Target: ideogram-4.6`).
 An edit (reference images) is never rewritten: the app sends it as the user wrote it.

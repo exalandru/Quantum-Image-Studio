@@ -117,7 +117,7 @@ final class VideoUITests: XCTestCase {
         XCTAssertEqual(app.composerMedium, .video)
         XCTAssertFalse(app.showModelMenu, "switching closes the menus")
         XCTAssertEqual(app.prompt, "a lighthouse", "the prompt stays")
-        XCTAssertEqual(app.composerPickerModels.map(\.id), ["ltx-2.5-distilled"], "Video models = LTX-2.5")
+        XCTAssertEqual(app.composerPickerModels.map(\.id), ["ltx-2.5-distilled", "wan-2.2-ti2v-5b", "wan-2.2-i2v-a14b"], "Video models = LTX-2.5 and the two Wan 2.2 rows of the mockup")
         XCTAssertEqual(app.composerModel.label, "LTX-2.5")
         XCTAssertEqual(app.composerMenuTitle, "Video models")
         XCTAssertEqual(app.composerPlaceholder, "Describe the scene…")

@@ -21,6 +21,8 @@ enum EngineFamily: String, CaseIterable {
     case moss = "moss"
     /// Video family (LTX-2.5): `generate` writes `clips` (MP4), not `images`.
     case ltx25 = "ltx25"
+    /// Video family (Wan 2.2: TI2V-5B, T2V-A14B, I2V-A14B; the variant is read from the model's files): `generate` writes `clips` (MP4).
+    case wan22 = "wan22"
 
     static let allNames: [String] = allCases.map(\.rawValue)
 }
@@ -49,6 +51,8 @@ struct VideoJob {
     let clips: [ClipTarget]
     /// Job field `videoDecoder`; nil = the model's default (`LTXSource.resolveVideoDecoder`).
     var videoDecoder: LTXVideoDecoderKind? = nil
+    /// `wan22` only: the 4-step Lightning schedule of the A14B models.
+    var lightning: Bool = false
 }
 
 /// Weights specification for `generate`: the store job (`weights.models[]`, production) or an original snapshot (parity tests).
@@ -101,7 +105,7 @@ struct ConvertRequest {
 /// Validated `rewrite` request parameters.
 struct RewriteRequest {
     let id: String
-    /// The single store model of the job: `gemma-4-e4b-it` (the store) or `custom-rewriter` / `stylus-4b`
+    /// The single store model of the job: `stylus-4b` (the store) or `custom-rewriter`
     /// (a developer folder). The prompt format comes from the job's `model/stylus.json` marker, not from the id.
     let model: JobModel
     let target: RewriteTarget
@@ -462,6 +466,9 @@ enum RequestValidator {
         if family == .ltx25 {
             return try parseAndValidateLTX25(obj, id: id, weights: weightsSpec, prompt: prompt)
         }
+        if family == .wan22 {
+            return try parseAndValidateWan22(obj, id: id, weights: weightsSpec, prompt: prompt)
+        }
 
         guard let width = parseStrictInt(obj["width"]),
               let height = parseStrictInt(obj["height"])
@@ -557,6 +564,9 @@ enum RequestValidator {
         case .ltx25:
             // Handled before this point (`parseAndValidateLTX25`).
             throw RequestValidationError(id: id, code: .internal, message: "ltx25 is validated as a video job")
+
+        case .wan22:
+            throw RequestValidationError(id: id, code: .internal, message: "wan22 is validated as a video job")
 
         case .krea2:
             if width < 8 || height < 8 || width % 8 != 0 || height % 8 != 0 {
@@ -829,7 +839,7 @@ enum RequestValidator {
                 // No count limit: the model's limit is a token budget (20 480, checked below). The array bound is the number of
                 // smallest references (256 x 256 = 8 x 8 tokens) that fit in it.
                 maxRefs = Ideogram46Limits.default.maxReferenceTokens / 64
-            case .krea2, .h3image, .anima, .moss, .ltx25:
+            case .krea2, .h3image, .anima, .moss, .ltx25, .wan22:
                 throw RequestValidationError(
                     id: id,
                     code: .invalid,
@@ -1367,6 +1377,9 @@ enum RequestValidator {
                 throw RequestValidationError(id: id, code: .weights, message: "missing ltx25 \(label) weights: \(url.path)")
             }
 
+        case .wan22:
+            throw RequestValidationError(id: id, code: .invalid, message: "wan22 has no 'root' form: pass the converted model as weights.models")
+
         case .moss:
             let paths = MossModelPaths(root: rootURL)
             guard isDirectory(paths.transformerDirectory.path) else {
@@ -1492,6 +1505,94 @@ extension RequestValidator {
             steps: 0, sampler: .erSDE, preset: "", variant: nil, fibo2Variant: nil, minArea: H3ImageConstants.defaultMinGenerationArea,
             guidance: 0, initImage: nil, references: [], preview: preview, loras: [],
             video: VideoJob(frames: frames, fps: fps, audio: audio, firstFrame: first, lastFrame: last, clips: clips, videoDecoder: videoDecoder))
+    }
+}
+
+// MARK: - wan22 (video)
+
+extension RequestValidator {
+    private static let wan22RejectedKeys = ["references", "init", "loras", "sampler", "preset", "variant", "minArea", "images", "audio", "lastFrame", "videoDecoder"]
+
+    /// `generate` for family `wan22`: `{width, height, frames, fps, negativePrompt?, steps?, guidance?, lightning?, firstFrame?, clips: [{seed, out, poster?}], preview?}`.
+    /// The variant comes from the model files (`WanSource`): TI2V-5B (first frame optional), T2V-A14B (no first frame), I2V-A14B (first frame required).
+    static func parseAndValidateWan22(_ obj: [String: Any], id: String, weights: WeightsSpec, prompt: String) throws -> GenerateRequest {
+        func bad(_ m: String) -> RequestValidationError { RequestValidationError(id: id, code: .invalid, message: m) }
+        for k in wan22RejectedKeys where obj[k] != nil {
+            throw bad("'\(k)' is not supported by family wan22 (no sound, no last frame, no reference slots; results are 'clips')")
+        }
+        guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw bad("missing or empty string field 'prompt'") }
+        guard let width = parseStrictInt(obj["width"]), let height = parseStrictInt(obj["height"]),
+              let frames = parseStrictInt(obj["frames"]), let fps = parseStrictInt(obj["fps"])
+        else { throw bad("missing or invalid integer fields 'width'/'height'/'frames'/'fps'") }
+        guard (1 ... 120).contains(fps) else { throw bad("fps must be 1...120") }
+        var negative: String?
+        if let raw = obj["negativePrompt"] {
+            guard let n = raw as? String else { throw bad("negativePrompt must be a string") }
+            negative = n
+        }
+        var steps = 0
+        if let raw = obj["steps"] {
+            guard let n = parseStrictInt(raw), (1 ... 100).contains(n) else { throw bad("steps must be an integer in 1...100") }
+            steps = n
+        }
+        var guidance: Float = 0
+        if let raw = obj["guidance"] {
+            guard let n = raw as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.floatValue >= 1, n.floatValue <= 20 else { throw bad("guidance must be a number in 1...20") }
+            guidance = n.floatValue
+        }
+        func strictBool(_ key: String, default d: Bool) throws -> Bool {
+            guard let raw = obj[key] else { return d }
+            guard let n = raw as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else { throw bad("\(key) must be a boolean") }
+            return n.boolValue
+        }
+        let lightning = try strictBool("lightning", default: false)
+        if lightning && (steps != 0 || guidance != 0) { throw bad("Lightning has a fixed 4-step schedule without guidance: 'steps' and 'guidance' are not allowed with lightning") }
+        let preview = try strictBool("preview", default: false)
+        var first: URL?
+        if let raw = obj["firstFrame"] {
+            guard let p = raw as? String, p.hasPrefix("/"), p.count > 1 else { throw bad("firstFrame must be an absolute path string") }
+            guard FileManager.default.fileExists(atPath: p) else { throw bad("firstFrame file not found: \(p)") }
+            first = URL(fileURLWithPath: p)
+        }
+
+        guard let raw = obj["clips"] as? [Any], (1 ... 8).contains(raw.count) else { throw bad("clips must be an array of 1...8 entries") }
+        var clips: [ClipTarget] = []
+        var seen = Set<String>()
+        for (i, e) in raw.enumerated() {
+            guard let d = e as? [String: Any], let seed = parseStrictUInt64(d["seed"]) else { throw bad("clips[\(i)].seed must be a uint64") }
+            guard let out = d["out"] as? String, out.hasPrefix("/"), out.hasSuffix(".mp4"), !out.hasSuffix("/.mp4") else {
+                throw bad("clips[\(i)].out must be an absolute '.mp4' path")
+            }
+            var poster: String?
+            if let rawPoster = d["poster"] {
+                guard let p = rawPoster as? String, p.hasPrefix("/"), p.hasSuffix(".jpg"), !p.hasSuffix("/.jpg") else {
+                    throw bad("clips[\(i)].poster must be an absolute '.jpg' path")
+                }
+                poster = p
+            }
+            for path in [out] + (poster.map { [$0] } ?? []) {
+                guard seen.insert(URL(fileURLWithPath: path).standardizedFileURL.path).inserted else { throw bad("duplicate output path in clips: \(path)") }
+            }
+            clips.append(ClipTarget(seed: seed, outPath: out, posterPath: poster))
+        }
+
+        guard case .models(let jobWeights) = weights else { throw bad("wan22 takes weights.models only") }
+        try validateModelWeights(id: id, family: .wan22, weights: jobWeights, animaVariant: nil)
+        let variant: WanVariant
+        do {
+            let source = try WanSource(job: jobWeights)
+            variant = source.variant
+            if lightning && (source.loraHighNoise == nil || source.loraLowNoise == nil) { throw bad("lightning: the model has no lora_high_noise/ + lora_low_noise/ files") }
+        } catch let e as RequestValidationError { throw e } catch { throw RequestValidationError(id: id, code: .weights, message: "\(error)") }
+        do {
+            try WanPipeline.validate(width: width, height: height, frames: frames, hasImage: first != nil, lightning: lightning, variant: variant)
+        } catch { throw bad("\(error)") }
+
+        return GenerateRequest(
+            id: id, family: .wan22, weights: weights, prompt: prompt, negativePrompt: negative, width: width, height: height, images: [],
+            steps: steps, sampler: .erSDE, preset: "", variant: nil, fibo2Variant: nil, minArea: H3ImageConstants.defaultMinGenerationArea,
+            guidance: guidance, initImage: nil, references: [], preview: preview, loras: [],
+            video: VideoJob(frames: frames, fps: fps, audio: false, firstFrame: first, lastFrame: nil, clips: clips, videoDecoder: nil, lightning: lightning))
     }
 }
 

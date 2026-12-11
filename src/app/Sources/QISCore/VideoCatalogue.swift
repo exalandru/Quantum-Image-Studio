@@ -69,7 +69,7 @@ public struct VideoSizePreset: Equatable, Sendable {
 
 public struct VideoProblem: Equatable, Sendable {
     public enum Code: String, Sendable {
-        case missingPrompt, lastWithoutFirst, badSize, badFrames, badFPS, badClipCount, notAvailable
+        case missingPrompt, lastWithoutFirst, badSize, badFrames, badFPS, badClipCount, notAvailable, missingFirstFrame, lastFrameUnsupported, enhanceUnsupported
     }
     public var code: Code
     public var message: String
@@ -93,10 +93,29 @@ public struct VideoFamilySpec: Sendable {
     public var denoiseSteps: Int
     public var refineSteps: Int
     public var maxClips: Int
+    /// The engine family the request goes to (`generate.family`).
+    public var engineFamily: ModelFamily = .ltx25
+    /// LTX makes sound in the same pass; Wan 2.2 does not.
+    public var supportsSound = true
+    public var supportsLastFrame = true
+    /// I2V-A14B starts from an image: a request without a first frame is refused before it is queued.
+    public var requiresFirstFrame = false
+    /// The 4-step Lightning schedule of the A14B models (`lightning: true` on the wire, no steps, no guidance).
+    public var lightning = false
+    /// Wan 2.2 TI2V-5B: the denoise step count is the model's default, sent on the wire (LTX and Lightning schedules are fixed by the engine).
+    public var sendsSteps = false
+    /// The local rewriter has prompts for LTX; Wan 2.2 has none yet (the engine's rewrite targets stop at `ltx25`).
+    public var supportsEnhance = true
+    /// Context-row hints of the accepted mockup for models that take a first frame only (empty = the LTX first-and-last wording).
+    public var hintWithoutFrame = ""
+    public var hintWithFrame = ""
 
     public var totalSteps: Int { denoiseSteps + refineSteps }
     /// What the settings popover shows where image models show a step count.
-    public var stepsNote: String { "Fixed: \(denoiseSteps) + \(refineSteps) steps" }
+    public var stepsNote: String {
+        if refineSteps > 0 { return "Fixed: \(denoiseSteps) + \(refineSteps) steps" }
+        return lightning ? "Fixed: \(denoiseSteps) steps (Lightning), no guidance" : "\(denoiseSteps) steps"
+    }
 
     public func frames(seconds: Double) -> Int { grid.frames(seconds: seconds, fps: fps) }
 
@@ -120,8 +139,13 @@ public struct VideoFamilySpec: Sendable {
         if prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             p.append(VideoProblem(code: .missingPrompt, message: "Describe the scene first"))
         }
-        if lastFrame != nil && firstFrame == nil {
+        if lastFrame != nil && !supportsLastFrame {
+            p.append(VideoProblem(code: .lastFrameUnsupported, message: "\(label) takes a first frame only: remove the last frame"))
+        } else if lastFrame != nil && firstFrame == nil {
             p.append(VideoProblem(code: .lastWithoutFirst, message: "A last frame needs a first frame: add the first frame too"))
+        }
+        if requiresFirstFrame && firstFrame == nil {
+            p.append(VideoProblem(code: .missingFirstFrame, message: "\(label) animates an image: add the first frame"))
         }
         if width <= 0 || height <= 0 || width % multiple != 0 || height % multiple != 0 {
             p.append(VideoProblem(code: .badSize, message: "\(label) needs a size in multiples of \(multiple) (got \(width)×\(height))"))
@@ -155,6 +179,57 @@ public enum VideoCatalogue {
         let file = preference == .quality ? ltx25DiffusionDecoderFile : ltx25ConvDecoderFile
         return weightFiles.contains(file) ? preference.wireValue : nil
     }
+
+    /// Wan 2.2 store models (`quantum-requirements.json`). T2V-A14B has an engine (`qis-bench wan`, family `wan22`) but no row in the accepted video
+    /// mockup, so it is not offered here until the owner decides its row.
+    public static let wanTI2VStoreModelID = "wan-2.2-ti2v-5b"
+    public static let wanI2VStoreModelID = "wan-2.2-i2v-a14b"
+
+    /// Wan 2.2 TI2V-5B (mockup row `ti2v`): text or a first image, no sound, 704p at 24 fps, 30 steps (the mockup's free step count, official default 50).
+    public static let wanTI2VSpec = VideoFamilySpec(
+        label: "Wan 2.2 · TI2V-5B",
+        summary: "Text or a first image · no sound · 30 steps",
+        multiple: 32,
+        grid: FrameGrid(step: 4, offset: 1),
+        fps: 24,
+        durations: [3, 2, 5],
+        sizes: [VideoSizePreset(id: "704", shortEdge: 704, label: "704p", note: "")],
+        denoiseSteps: 30,
+        refineSteps: 0,
+        maxClips: 8,
+        engineFamily: .wan22,
+        supportsSound: false,
+        supportsLastFrame: false,
+        requiresFirstFrame: false,
+        lightning: false,
+        sendsSteps: true,
+        supportsEnhance: false,
+        hintWithoutFrame: "TI2V-5B can also animate a first image",
+        hintWithFrame: "TI2V-5B animates this image"
+    )
+
+    /// Wan 2.2 I2V-A14B with the Lightning LoRAs (mockup row `a14b`): needs a first image, no sound, 720p at 16 fps, 4 fixed steps.
+    public static let wanI2VLightningSpec = VideoFamilySpec(
+        label: "Wan 2.2 · I2V-A14B Lightning",
+        summary: "Needs a first image · no sound · 4 steps",
+        multiple: 16,
+        grid: FrameGrid(step: 4, offset: 1),
+        fps: 16,
+        durations: [3, 5],
+        sizes: [VideoSizePreset(id: "720", shortEdge: 720, label: "720p", note: "")],
+        denoiseSteps: 4,
+        refineSteps: 0,
+        maxClips: 8,
+        engineFamily: .wan22,
+        supportsSound: false,
+        supportsLastFrame: false,
+        requiresFirstFrame: true,
+        lightning: true,
+        sendsSteps: false,
+        supportsEnhance: false,
+        hintWithoutFrame: "Needs a first image; the clip starts from it",
+        hintWithFrame: "The clip starts from this image"
+    )
 
     public static let ltx25Spec = VideoFamilySpec(
         label: "LTX-2.5",
@@ -190,7 +265,28 @@ public enum VideoCatalogue {
             ),
             qdsModelIDs: []
         ),
+        wanEntry(id: wanTI2VStoreModelID, spec: wanTI2VSpec, subtitle: "Alibaba · text or first image to video · no sound"),
+        wanEntry(id: wanI2VStoreModelID, spec: wanI2VLightningSpec, subtitle: "Alibaba · first image to video · 4-step Lightning · no sound"),
     ]
+
+    private static func wanEntry(id: String, spec: VideoFamilySpec, subtitle: String) -> ModelEntry {
+        ModelEntry(
+            id: id,
+            label: spec.label,
+            subtitle: subtitle,
+            family: .wan22,
+            status: .available,
+            capabilities: ModelCapabilities(
+                supportsNegativePrompt: false,
+                stepsMin: spec.totalSteps,
+                stepsMax: spec.totalSteps,
+                defaultSteps: spec.totalSteps,
+                sizeRules: SizeRules(minDimension: spec.multiple, maxDimension: nil, multiple: spec.multiple, defaultWidth: spec.canvas(aspect: .wide, size: spec.sizes[0]).width,
+                                     defaultHeight: spec.canvas(aspect: .wide, size: spec.sizes[0]).height)
+            ),
+            qdsModelIDs: []
+        )
+    }
 
     public static func model(id: String) -> ModelEntry? {
         models.first { $0.id == id }
@@ -200,7 +296,55 @@ public enum VideoCatalogue {
     public static var defaultModel: ModelEntry { models[0] }
 
     public static func spec(for model: ModelEntry) -> VideoFamilySpec? {
-        model.family == .ltx25 ? ltx25Spec : nil
+        switch (model.family, model.id) {
+        case (.ltx25, _): return ltx25Spec
+        case (.wan22, wanTI2VStoreModelID): return wanTI2VSpec
+        case (.wan22, wanI2VStoreModelID): return wanI2VLightningSpec
+        default: return nil
+        }
+    }
+
+    /// Builds the `wan22` `generate` request (`PROTOCOL.md`): no sound, no last frame, no preview; steps only for the models whose schedule is
+    /// not fixed (TI2V-5B), `lightning` for the A14B Lightning rows. Refuses what the engine refuses.
+    public static func buildWanRequest(
+        id: String,
+        spec: VideoFamilySpec,
+        prompt: String,
+        width: Int,
+        height: Int,
+        frames: Int,
+        fps: Int,
+        steps: Int?,
+        firstFrame: String?,
+        clips: [EngineClipTarget],
+        weights: EngineWeights
+    ) throws -> EngineVideoRequest {
+        guard !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw CatalogueRequestError.emptyRequestID }
+        guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw CatalogueRequestError.emptyPrompt }
+        guard width >= spec.multiple, height >= spec.multiple, width % spec.multiple == 0, height % spec.multiple == 0 else {
+            throw CatalogueRequestError.invalidDimension("width/height (\(width)×\(height)) must be multiples of \(spec.multiple)")
+        }
+        guard spec.grid.isValid(frames) else {
+            throw CatalogueRequestError.invalidDimension("frames (\(frames)) must be \(spec.grid.step)k+\(spec.grid.offset) and at least \(spec.grid.step + spec.grid.offset)")
+        }
+        guard (1...120).contains(fps) else { throw CatalogueRequestError.invalidDimension("fps (\(fps)) must be in 1...120") }
+        if spec.requiresFirstFrame && firstFrame == nil { throw CatalogueRequestError.invalidDimension("\(spec.label) needs a first frame") }
+        if let path = firstFrame { guard path.hasPrefix("/") else { throw CatalogueRequestError.invalidReferenceImagePath(path) } }
+        guard (1...spec.maxClips).contains(clips.count) else { throw CatalogueRequestError.invalidImageCount(clips.count) }
+        var seen = Set<String>()
+        for c in clips {
+            guard c.out.hasPrefix("/"), c.out.hasSuffix(".mp4"), !c.out.hasSuffix("/.mp4") else { throw CatalogueRequestError.invalidOutputPath(c.out) }
+            guard seen.insert(URL(fileURLWithPath: c.out).standardizedFileURL.path).inserted else { throw CatalogueRequestError.duplicateOutputPath(c.out) }
+            if let poster = c.poster {
+                guard poster.hasPrefix("/"), poster.hasSuffix(".jpg"), !poster.hasSuffix("/.jpg") else { throw CatalogueRequestError.invalidOutputPath(poster) }
+                guard seen.insert(URL(fileURLWithPath: poster).standardizedFileURL.path).inserted else { throw CatalogueRequestError.duplicateOutputPath(poster) }
+            }
+        }
+        return EngineVideoRequest(
+            id: id, family: .wan22, weights: weights, prompt: prompt, width: width, height: height, frames: frames, fps: fps, audio: nil,
+            firstFrame: firstFrame, clips: clips, preview: false, steps: spec.sendsSteps ? (steps ?? spec.denoiseSteps) : nil,
+            lightning: spec.lightning ? true : nil
+        )
     }
 
     /// Builds the `ltx25` `generate` request, refusing exactly what `PROTOCOL.md` refuses (the engine would answer `invalid`).
@@ -291,7 +435,7 @@ public struct EngineClipTarget: Codable, Equatable, Sendable {
     }
 }
 
-/// Wire payload of `PROTOCOL.md` `generate` for `family: "ltx25"`. Optional fields are omitted when nil.
+/// Wire payload of `PROTOCOL.md` `generate` for `family: "ltx25"` or `"wan22"`. Optional fields are omitted when nil.
 public struct EngineVideoRequest: Codable, Equatable, Sendable {
     public var cmd: String
     public var id: String
@@ -302,22 +446,28 @@ public struct EngineVideoRequest: Codable, Equatable, Sendable {
     public var height: Int
     public var frames: Int
     public var fps: Int
-    public var audio: Bool
+    /// `ltx25` only (Wan 2.2 makes no sound and the engine refuses the field): nil = omitted.
+    public var audio: Bool?
     public var firstFrame: String?
     public var lastFrame: String?
     public var clips: [EngineClipTarget]
     public var preview: Bool?
     /// `diffusion` | `conv` (`PROTOCOL.md`); nil = omitted, the engine's default decoder.
     public var videoDecoder: String?
+    /// `wan22` only: the denoise step count (TI2V-5B), the Lightning switch (A14B); nil = omitted.
+    public var steps: Int?
+    public var lightning: Bool?
 
     public init(
-        id: String, weights: EngineWeights, prompt: String, width: Int, height: Int, frames: Int, fps: Int, audio: Bool,
+        id: String, family: ModelFamily = .ltx25, weights: EngineWeights, prompt: String, width: Int, height: Int, frames: Int, fps: Int, audio: Bool?,
         firstFrame: String? = nil, lastFrame: String? = nil, clips: [EngineClipTarget], preview: Bool? = nil,
-        videoDecoder: String? = nil
+        videoDecoder: String? = nil, steps: Int? = nil, lightning: Bool? = nil
     ) {
         self.cmd = "generate"
         self.id = id
-        self.family = ModelFamily.ltx25.rawValue
+        self.family = family.rawValue
+        self.steps = steps
+        self.lightning = lightning
         self.weights = weights
         self.prompt = prompt
         self.width = width

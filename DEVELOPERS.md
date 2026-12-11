@@ -60,10 +60,10 @@ One data root, `$QUANTUM_DEV_DATA/QIS`; every default has one variable (`src/eng
 |---|---|---|
 | goldens, one folder per family (`ltx25`, `ideogram46`, ...) | `QIS_GOLDENS` | `$QUANTUM_DEV_DATA/QIS/goldens` |
 | upstream checkpoints, one folder per family (`krea2`, `qwen21`, `fibo2/dev`, `fibo2/edit-turbo`, `ltx25/LTX-2.5`, ...) | `QIS_WEIGHTS`; a family's own folder: `QIS_<FAMILY>_SNAPSHOT`, `QIS_LTX25_REF`, `QIS_LTX25_TOKENIZER` | `$QUANTUM_DEV_DATA/QIS/weights` |
-| converted models of published families (Krea 2, Qwen 2.1, LTX-2.5, Gemma rewriter) | the shared model store: `QP_STORE_ROOT`, else `~/Library/Application Support/com.exalandru.common` (blobs where its `store.json` says) | read-only, installed by the Portal |
+| converted models of published families (Krea 2, Qwen 2.1, LTX-2.5, the Stylus rewriter) | the shared model store: `QP_STORE_ROOT`, else `~/Library/Application Support/com.exalandru.common` (blobs where its `store.json` says) | read-only, installed by the Portal |
 | converted model of an unpublished family (Ideogram 4.6) | `QIS_IDEOGRAM46_CONVERTED` | `$QUANTUM_DEV_DATA/QIS/converted/ideogram46-parity` |
 | H3-Image text-encoder folder (the snapshot carries only the index) | `QIS_H3_TEXT_ENCODER` | none |
-| Stylus quant (unpublished) | `QIS_STYLUS_DIR` | `$QUANTUM_DEV_DATA/QuantumStylus/quants/Stylus-4B-q8` |
+| Stylus quant (until `stylus-4b` is in the catalogue) | `QIS_STYLUS_DIR` | `$QUANTUM_DEV_DATA/QuantumStylus/quants/Stylus-4B-q8` |
 
 A missing prerequisite never passes silently: the test skips with a message naming the family, the missing path and the variable that sets it. With `QIS_REQUIRE_WEIGHTS=1` (all families) or `QIS_REQUIRE_WEIGHTS=ltx25,krea2` the same condition **fails**. `make test-engine-real FAMILY=<name>` runs one family's real-weight classes in that strict mode through `scripts/swift-test-guarded.sh` (families: see `make help`). A green run proves nothing about a family unless it was run strict. Skips that are not data (the `qis-engine` binary not built, a repo fixture) stay plain skips.
 
@@ -114,7 +114,7 @@ Release rule: the shipped app reads no model bytes outside the shared store and 
 
 ## Custom rewriter (developer setting)
 
-The Enhance rewriter is the store Gemma 4 E4B by default. **Settings → Models → "Use custom rewriter"** points it
+The Enhance rewriter is the store Stylus 4B (`stylus-4b`) by default. **Settings → Models → "Use custom rewriter"** points it
 at any local MLX model folder (persisted in UserDefaults, keys `qis.rewriter.customEnabled` /
 `qis.rewriter.customFolder`). The queue builds the rewrite job from the folder with the model id
 `custom-rewriter`: `model/config.json`, every `*.safetensors`, the safetensors index and `stylus.json` under
@@ -123,7 +123,7 @@ at any local MLX model folder (persisted in UserDefaults, keys `qis.rewriter.cus
 
 The engine detects the prompt format from the files, not from the model id: a `stylus.json` marker with
 `promptFormat: 1` (the Stylus weights) selects the verbatim system prompt + `Target:` turn, the HF-USAGE token
-budgets, greedy decoding and the anima repetition penalty; no marker keeps the detailed per-target Gemma prompts.
+budgets, greedy decoding and the anima repetition penalty; no marker keeps the detailed per-target generic prompts.
 An unknown `promptFormat` is an error. `qis-rewrite --model <folder> --serve` detects it the same way.
 
 ## Release steps

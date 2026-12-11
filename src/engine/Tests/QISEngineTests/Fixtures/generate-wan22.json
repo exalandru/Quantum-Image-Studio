@@ -1,0 +1,44 @@
+{
+  "clips": [
+    {
+      "out": "/tmp/qis-golden-wan-0.mp4",
+      "poster": "/tmp/qis-golden-wan-0.jpg",
+      "seed": 42
+    }
+  ],
+  "cmd": "generate",
+  "family": "wan22",
+  "firstFrame": "/tmp/qis-golden-first.png",
+  "fps": 16,
+  "frames": 81,
+  "height": 720,
+  "id": "golden-wan22",
+  "lightning": true,
+  "preview": false,
+  "prompt": "The red fox turns toward the camera and trots forward through the snow.",
+  "weights": {
+    "models": [
+      {
+        "bits": 8,
+        "files": {
+          "lora_high_noise/model.safetensors": "$STORE/blobs/59a71500f7b2c87b4c6f575ce3411ebc6e264bb6b9dc9754528249912a8e8177",
+          "lora_low_noise/model.safetensors": "$STORE/blobs/3154adb98f6b9285390034a2f70f27cea4bb8c65a046301bad2b0a230baa0d5d",
+          "text_encoder/model-00001.safetensors": "$STORE/blobs/15bb9d1dedb3c81d86e230962acd508b390926272cd6928b9d825d37d227130f",
+          "text_encoder/model-00002.safetensors": "$STORE/blobs/0427cc21e088603533e74525cf9cb41e13e4446bb86300627d21bb0dbf6ce7fa",
+          "text_encoder/model-00003.safetensors": "$STORE/blobs/c44804af1478eadccc2024eb056d3d60c604f71c3cd69c602bccf852c699c06f",
+          "tokenizer/tokenizer.json": "$STORE/blobs/9d14a86804b63a5fd71152aa7363e60bd672bb54a08816714838aea28ac4c598",
+          "tokenizer/tokenizer_config.json": "$STORE/blobs/08d774c8d70c22b9d0b137aa2996b1b23740f889652813f46d5b40f5f51edab2",
+          "transformer_high_noise/model-00001.safetensors": "$STORE/blobs/653ff296f8dfa3636da93f62014369814c59657ae403ef2816e9958e9815abce",
+          "transformer_high_noise/model-00002.safetensors": "$STORE/blobs/4edce37ab4c6ff8570fea5b0fe80ea28bda458175cc531cc2f9d6133aa7cc67d",
+          "transformer_low_noise/model-00001.safetensors": "$STORE/blobs/0f0ad2cf6a66bb10cf1398f1abc4cfffd1fa2d3d853e3116679d174b4400bf72",
+          "transformer_low_noise/model-00002.safetensors": "$STORE/blobs/4e44b9c57f7ab6ff675dc271f51d29133ed67434dc32d598b10e5305707018fd",
+          "vae/Wan2.1_VAE.safetensors": "$STORE/blobs/99794211d7f71a8a6d67a559f59d51f7dca86496c635174b2c6a2e36a74fe423"
+        },
+        "groupSize": 64,
+        "modelId": "wan-2.2-i2v-a14b",
+        "variant": "q8"
+      }
+    ]
+  },
+  "width": 1280
+}

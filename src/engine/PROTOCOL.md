@@ -23,7 +23,7 @@ line goes to stderr (the host redirects it to `logs/engine.log`).
 |---|---|---|
 | `generate` | see below | Run one prompt for one or more seeds: images (the image families) or clips (`ltx25`, video with sound). Rejected with `error` (`code: "busy"`) while another `generate`, `convert`, or `rewrite` runs. |
 | `convert` | see below | On-device conversion (`h3image`, `anima` only; `ltx25` is published ready-made and refused): stream-convert the upstream files, given as a file map, to MLX affine prequantized components plus the converter's `qis-model.json` record in `out` (`MODEL-FORMAT.md`). Rejected with `error` (`code: "busy"`) while a `generate`, `convert`, or `rewrite` runs (one GPU job). Unloads any resident model (including any resident rewriter) first. |
-| `rewrite` | see below | Expand a user prompt for a target image model using the local rewriter LLM (the store Gemma 4 E4B, or a developer folder model). Rejected with `error` (`code: "busy"`) while a `generate`, `convert`, or `rewrite` runs. |
+| `rewrite` | see below | Expand a user prompt for a target image model using the local rewriter LLM (the store Stylus 4B, or a developer folder model). Rejected with `error` (`code: "busy"`) while a `generate`, `convert`, or `rewrite` runs. |
 | `cancel` | `id` | Cooperative: honoured between load phases, between denoising steps, between tensors during `convert`, and between tokens during `rewrite`. A stale id is ignored. |
 | `unload` | — | Release every loaded model including any resident rewriter (`Memory.clearCache()`), answer `unloaded`. Rejected while busy. |
 | `quit` | — | Exit after the current step/tensor boundary (a running request ends with `cancelled`). |
@@ -35,7 +35,7 @@ Any other `cmd` (the former `upscale` included: upscaling belongs to Quantum Ups
 | Field | Type | Required | Notes |
 |---|---|---|---|
 | `id` | string | yes | Echoed on every event of this request. |
-| `family` | `"krea2"` \| `"ideogram46"` \| `"h3image"` \| `"qwen21"` \| `"flux3"` \| `"anima"` \| `"fibo2"` \| `"moss"` \| `"ltx25"` | yes | `ltx25` is the video family: it takes `clips` instead of `images` and its own fields, see **`ltx25`: video** below. The rest of this table is for the image families. |
+| `family` | `"krea2"` \| `"ideogram46"` \| `"h3image"` \| `"qwen21"` \| `"flux3"` \| `"anima"` \| `"fibo2"` \| `"moss"` \| `"ltx25"` \| `"wan22"` | yes | `ltx25` and `wan22` are the video families: they take `clips` instead of `images` and their own fields, see **`ltx25`: video** and **`wan22`: video** below. The rest of this table is for the image families. |
 | `weights` | object | yes | Production: `{"models": [{modelId, variant, bits, groupSize, files}, ...]}`, files by logical path (see **`weights`: the job contract** below). The old `{"converted": <dir>}` form is refused with `code: "invalid"`. Original unquantized snapshots (`{"root": <snapshot dir>}`, H3 also `"textEncoder": <dir>`, Anima/Fibo 2.0 also optional `"companion": <dir>`) remain supported only for parity tests. Paths are absolute; the engine never downloads. |
 | `prompt` | string | yes | Fibo 2.0: a JSON caption or plain text, as its pipeline accepts. Ideogram 4.6: plain text, or a JSON caption (text-to-image schema, or the edit schema with one top-level `instruction_caption`) that passes `Ideogram46CaptionVerifier` (a JSON prompt with issues is `invalid`; a prompt that does not start with `{` is not checked). The prompt reaches the text encoder verbatim. MOSS-Image accepts natural language, tag sequences, and JSON layouts (English & Chinese text). |
 | `width`, `height` | int | yes | Validated per family (multiples, bounds; `qwen21` requires >= 32 and multiples of 32; `flux3` requires >= 16 and multiples of 16; `anima` requires 512..1536 and multiples of 16; `fibo2` and `moss` require 16..8192 and multiples of 16; `ideogram46` requires each side 256..8192, multiples of 16, at most 4096 × 4096 pixels in total and an aspect ratio of at most 6:1); invalid → `error` `code: "invalid"`. |
@@ -116,6 +116,41 @@ Example (image-to-video, two seeds; `…` stands for the other files):
 
 The pipeline is two-stage: Gemma 4 -> connectors -> 8 half-resolution steps -> x2 latent upscale -> 3 full-resolution steps (euler-ancestral, no CFG) -> conv video VAE decode in temporal chunks, audio VAE + vocoder.
 
+`wan22` (Wan 2.2: TI2V-5B, T2V-A14B, I2V-A14B; reference: Wan-Video/Wan2.2 at `1ea34ff`; code in `Wan22/`). The variant is not a request field: it is read from the model's files (`patch_embedding.weight` of the denoiser: 48 input channels = TI2V-5B, 16 = T2V-A14B, 36 = I2V-A14B). No sound.
+
+| Field | Type | Req. | Notes |
+|---|---|---|---|
+| `id`, `family` (`"wan22"`), `prompt`, `weights`, `preview` | | | As above. `weights`: the store job only (no `root` form). `preview` is accepted and ignored (no preview map for the Wan latents yet: no `preview` events). |
+| `width`, `height` | int | yes | Multiples of 32 for TI2V-5B (VAE stride 16 x patch 2), of 16 for the A14B models (stride 8 x patch 2). |
+| `frames` | int | yes | `4k+1`, >= 5 (official: 121 for TI2V-5B, 81 for the A14B models). |
+| `fps` | int | yes | 1...120; the MP4 timing only (official: 24 for TI2V-5B, 16 for A14B). |
+| `firstFrame` | string | no | Absolute path of an existing image. TI2V-5B: optional (image-to-video; the frame is resized to cover the canvas and centre-cropped, `best_output_size` rule when the canvas is the official one); I2V-A14B: required; T2V-A14B: refused. A14B: the frame is centre-cropped to the canvas aspect, bicubic-resized, encoded together with zeros for the other frames, and concatenated with a 4-channel mask as the 20 extra input channels. |
+| `negativePrompt` | string | no | Default: the official Chinese negative prompt (`sample_neg_prompt`). Unused with `lightning`. |
+| `steps` | int | no | 1...100; default 50 (TI2V-5B) / 40 (A14B). Refused with `lightning`. |
+| `guidance` | number | no | 1...20; default 5 (TI2V-5B), (3, 4) low/high-noise expert for T2V-A14B, 3.5 for I2V-A14B. Refused with `lightning`. |
+| `lightning` | bool | no | A14B only: the 4-step Lightning schedule of lightx2v (`denoising_step_list` [1000, 750, 500, 250], shift 5, Euler, no CFG: one forward per step, 2 steps per expert) with the Lightning LoRA pair of each expert (`lora_high_noise/`, `lora_low_noise/` in the job) applied at run time on the q8 weights. Refused when the job has no LoRA files or the model is TI2V-5B. |
+| `clips` | array | yes | As for `ltx25`. |
+
+Rejected with `error invalid`: `audio`, `lastFrame`, `videoDecoder`, `references`, `init`, `loras`, `sampler`, `preset`, `variant`, `minArea`, `images`; sizes or frame counts off the grid; a missing first frame for I2V-A14B, a first frame for T2V-A14B; `lightning` with `steps` / `guidance` or on TI2V-5B; a path that is not absolute or does not exist; bad `clips`. A job whose files are missing is `error weights`.
+
+Events: `loading` / `loaded` for `text_encoder`, `vae` (first-frame encoder and decoder), `transformer` (A14B: `high-noise expert`, then `low-noise expert`, loaded when the timestep crosses the boundary, so exactly one expert is resident); `stage` per clip: `encode` (prompt, first frame), `denoise`, `decode`, `write`; `step` with `stage: "denoise"` and the actual step count (`4` with `lightning`). `clip` events have `hasAudio: false`.
+
+Weights: the store job only. Logical layout of the model folders (`bits` 8, `groupSize` 64, q8 as `qis-model.json` records): `text_encoder/*.safetensors` (umT5-XXL encoder, q8 block Linears, bf16 embeddings and norms), `vae/*.safetensors` (one file: Wan 2.2 VAE 48 ch for TI2V-5B, Wan 2.1 VAE 16 ch for A14B), `tokenizer/{tokenizer.json,tokenizer_config.json,...}` (umT5), and either `transformer/*.safetensors` (TI2V-5B) or `transformer_high_noise/*.safetensors` + `transformer_low_noise/*.safetensors` (A14B) with optional `lora_high_noise/*.safetensors` + `lora_low_noise/*.safetensors` (the Lightning files, bf16 as published).
+
+Memory: one denoiser resident at a time (TI2V-5B 5.1 GB q8; one A14B expert 15 GB q8 plus a 0.6 GB LoRA); the text encoder (6 GB q8) is released before the denoiser loads and the denoiser before the VAE decode. Measured peaks (MLX active, `WAN-PORT-NOTES.md`) are in the table there. Output file: MP4, H.264, yuv420p, the requested fps, no audio track (`MP4Writer`).
+
+Example (image-to-video, Lightning, one clip):
+
+```json
+{"cmd":"generate","id":"w1","family":"wan22","prompt":"The fox turns toward the camera and trots forward through the snow.",
+ "width":832,"height":464,"frames":33,"fps":16,"lightning":true,"firstFrame":"/abs/first.png",
+ "clips":[{"seed":3,"out":"/abs/3.mp4","poster":"/abs/3.jpg"}],
+ "weights":{"models":[{"modelId":"wan-2.2-i2v-a14b","variant":"q8","bits":8,"groupSize":64,"files":{
+   "text_encoder/model-00001.safetensors":"/store/blobs/…","vae/Wan2.1_VAE.safetensors":"…","tokenizer/tokenizer.json":"…",
+   "transformer_high_noise/model-00001.safetensors":"…","transformer_low_noise/model-00001.safetensors":"…",
+   "lora_high_noise/model.safetensors":"…","lora_low_noise/model.safetensors":"…"}}]}}
+```
+
 `convert` fields (on-device conversion; `h3image` and `anima` only, every other family is published ready-made and is refused with `code: "invalid"`):
 
 | Field | Type | Required | Notes |
@@ -134,10 +169,10 @@ There is no `variant`: Anima converts **both** transformers (`transformer_aesthe
 | Field | Type | Required | Notes |
 |---|---|---|---|
 | `id` | string | yes | Echoed on every event of this request. |
-| `weights` | object | yes | `{"models": [one entry]}` for the rewriter: `gemma-4-e4b-it` (the store) or `custom-rewriter` / `stylus-4b` (a developer folder). `files` holds `model/config.json`, `model/*.safetensors` (+ index), `tokenizer/tokenizer.json`, `tokenizer/tokenizer_config.json` (+ `tokenizer/chat_template.jinja`, `tokenizer/generation_config.json` when the folder ships them) and `model/stylus.json` when the model is a Stylus. `bits` / `groupSize` are checked against one quantized Linear of the shards before loading. The engine links the files, flattened, into a per-engine view directory because mlx-swift-lm only loads from a folder; the view is removed on unload and on engine exit. |
-| `target` | `"krea2"` \| `"qwen21"` \| `"flux3"` \| `"h3image"` \| `"anima"` \| `"ideogram46"` \| `"fibo2"` \| `"moss"` \| `"ltx25"` | yes | Selects the system prompts and output guarantees. `ltx25` is the LTX-2.5 video target: Gemma uses `ltx25.txt` (the official `gemma4_t2v_system_prompt.txt` of Lightricks/LTX-2, verbatim; text-only, so the t2v prompt serves every clip), the user turn `user prompt: <idea>`, greedy decoding, 600 tokens (as the official helper); Stylus uses target `ltx` (`Target: ltx, 5 s`) with a 1,100-token budget. Gemma (no `model/stylus.json` marker): the canonical prompt under `Resources/rewrite/` (`general.txt` + QDS register rule for `krea2`/`flux3`/`h3image`/`moss`, `qwen21.txt`, `anima.txt`, `ideogram4.txt`, `fibo2.txt`). Stylus (`model/stylus.json` with `promptFormat: 1`): the verbatim Stylus system prompt plus a `Target: <name>` line (HF-USAGE), greedy decoding, the per-target token budgets, and the `anima` repetition penalty. An unknown `promptFormat` is an error. |
+| `weights` | object | yes | `{"models": [one entry]}` for the rewriter: `stylus-4b` (the store) or `custom-rewriter` (a developer folder). `files` holds `model/config.json`, `model/*.safetensors` (+ index), `tokenizer/tokenizer.json`, `tokenizer/tokenizer_config.json` (+ `tokenizer/chat_template.jinja`, `tokenizer/generation_config.json` when the folder ships them) and `model/stylus.json` when the model is a Stylus. `bits` / `groupSize` are checked against one quantized Linear of the shards before loading. The engine links the files, flattened, into a per-engine view directory because mlx-swift-lm only loads from a folder; the view is removed on unload and on engine exit. |
+| `target` | `"krea2"` \| `"qwen21"` \| `"flux3"` \| `"h3image"` \| `"anima"` \| `"ideogram46"` \| `"fibo2"` \| `"moss"` \| `"ltx25"` | yes | Selects the system prompts and output guarantees. `ltx25` is the LTX-2.5 video target: the generic format uses `ltx25.txt` (the official `gemma4_t2v_system_prompt.txt` of Lightricks/LTX-2, verbatim; text-only, so the t2v prompt serves every clip), the user turn `user prompt: <idea>`, greedy decoding, 600 tokens (as the official helper); Stylus uses target `ltx` (`Target: ltx, 5 s`) with a 1,100-token budget. Generic format (no `model/stylus.json` marker, a custom folder): the canonical prompt under `Resources/rewrite/` (`general.txt` + QDS register rule for `krea2`/`flux3`/`h3image`/`moss`, `qwen21.txt`, `anima.txt`, `ideogram4.txt`, `fibo2.txt`). Stylus (`model/stylus.json` with `promptFormat: 1`): the verbatim Stylus system prompt plus a `Target: <name>` line (HF-USAGE), greedy decoding, the per-target token budgets, and the `anima` repetition penalty. An unknown `promptFormat` is an error. |
 | `prompt` | string | yes | Non-empty user prompt to expand. |
-| `durationSeconds` | number | no | The clip length of a video target (`ltx25`); Stylus rounds it to whole seconds (min 1) and appends it to the target line (`Target: ltx, 5 s`). Positive; ignored by the Gemma format and by image targets. |
+| `durationSeconds` | number | no | The clip length of a video target (`ltx25`); Stylus rounds it to whole seconds (min 1) and appends it to the target line (`Target: ltx, 5 s`). Positive; ignored by the generic format and by image targets. |
 
 Guarantees enforced in Swift before returning `done` (each failure triggers at most one deterministic retry carrying the exact validation errors back to the model, then returns `error`):
 - Strips a single surrounding markdown code fence before verifying; rejects residual fences, `<think>` tags, or conversational preambles.
@@ -234,7 +269,7 @@ Logical paths each family reads (a model may hold more files, e.g. `config.json`
 | `moss` | `moss-image-sft` | as `krea2` |
 | `h3image` | `minimax-h3-image` (local conversion) + `qwen3-vl-32b-text-encoder` (published) | `transformer/`, `vae/`, `tokenizer/` from the first, `text_encoder/` from the second (the tokenizer files are the same blobs in both) |
 | `anima` | `anima` (local conversion, both DiTs) | `text_encoder/`, `text_conditioner/`, `transformer_aesthetic/` and `transformer_turbo/` (the request's `variant` picks one), `vae/`, `tokenizer/`, `t5_tokenizer/` |
-| rewrite | `gemma-4-e4b-it`, or `custom-rewriter` / `stylus-4b` (a developer folder) | `model/config.json`, `model/*.safetensors`, `model/stylus.json` (Stylus only), `tokenizer/{tokenizer,tokenizer_config}.json` |
+| rewrite | `stylus-4b` (the store), or `custom-rewriter` (a developer folder) | `model/config.json`, `model/*.safetensors`, `model/stylus.json` (Stylus only), `tokenizer/{tokenizer,tokenizer_config}.json` |
 
 One example per family (abridged: a real job lists every shard; `…` stands for the rest of one component's files):
 
@@ -263,8 +298,8 @@ One example per family (abridged: a real job lists every shard; `…` stands for
 {"cmd":"generate","id":"g7","family":"anima","variant":"turbo", …,"weights":{"models":[{"modelId":"anima","variant":"q8","bits":8,"groupSize":64,"files":{
    "text_encoder/…":"…","text_conditioner/…":"…","transformer_aesthetic/…":"…","transformer_turbo/…":"…","vae/…":"…","tokenizer/…":"…","t5_tokenizer/…":"…"}}]}}
 
-// rewrite — the Gemma rewriter
-{"cmd":"rewrite","id":"r1","target":"krea2","prompt":"a red mug","weights":{"models":[{"modelId":"gemma-4-e4b-it","variant":"q8","bits":8,"groupSize":64,"files":{
+// rewrite — the Stylus rewriter
+{"cmd":"rewrite","id":"r1","target":"krea2","prompt":"a red mug","weights":{"models":[{"modelId":"stylus-4b","variant":"q8","bits":8,"groupSize":64,"files":{
    "model/config.json":"…","model/model-00001-of-00002.safetensors":"…","model/model-00002-of-00002.safetensors":"…","model/model.safetensors.index.json":"…",
    "tokenizer/tokenizer.json":"…","tokenizer/tokenizer_config.json":"…"}}]}}
 
@@ -290,7 +325,7 @@ Every event has `"event"`. Request events also have `"id"`.
 
 | `event` | Fields | When |
 |---|---|---|
-| `ready` | `protocol: 1`, `pid`, `families: [..]` (the image families and `ltx25`) | Once, at start. |
+| `ready` | `protocol: 1`, `pid`, `families: [..]` (the image families, `ltx25` and `wan22`) | Once, at start. |
 | `loading` | `id`, `component` (`text_encoder` \| `transformer` \| `vae` \| `rewriter`; `ltx25` also `audio_vae` \| `upscaler`) | Before loading a component that is not already resident. For `ltx25`, `vae` is the image encoder (only with images) and the video decoder; `text_encoder` covers the encoder and the connectors. |
 | `loaded` | `id`, `component`, `seconds` | After it. |
 | `stage` | `id`, `stage` (`encode` \| `denoise` \| `decode`; `ltx25`: `encode` \| `denoise` \| `upscale` \| `refine` \| `audio` \| `decode` \| `write`), `ltx25`: `clip` (0-based) | Phase changes. `ltx25`: `encode` once with clip 0; per clip `denoise` (half size, 8 steps), `upscale`, `refine` (full size, 3 steps), `audio` (when `audio`), `decode`, `write`. |
@@ -348,13 +383,14 @@ What stays resident between requests of the same family (emits no `loading` on t
 | `moss` | `transformer` + `vae` (small-decoder FLUX.2 VAE) |
 | `h3image` | `vae` only (`transformer` is released after each request so it never coexists with the conditioner on the next request) |
 | `ltx25` | Everything, for a store job at 8, 6 or 4 bits (about 44 GB active for q8, `LTX25-FOOTPRINTS.md`): Gemma 4 + connectors, DiT, video encoder / decoder, audio VAE + vocoder, latent upsampler. The official bf16 snapshot (`weights.root`) keeps the load-encode-free rule (bf16 Gemma + DiT do not fit together with margin) and is never resident. A second request on the same job loads nothing and prints no `loading` / `loaded`. |
+| `wan22` | Nothing is kept: a request takes the family slot (the previous family is released and announced, `resident` is not announced for `wan22`) and loads text encoder -> denoiser (A14B: expert by expert) -> VAE per request, releasing each before the next; a repeated request loads again (a 5-minute clip render makes the load a small share, and the A14B pair does not fit resident together with the VAE and activations at 720p). |
 
 ### Rewriter Resident Slot & Memory Policy
 
-The local prompt rewriter LLM (Gemma 4 E4B, ~4.9 GB weights at 4-bit) occupies its own resident slot (`residentRewriter`), separate from the diffusion model:
+The local prompt rewriter LLM (Stylus 4B, 4.6-7.4 GB of weights by variant) occupies its own resident slot (`residentRewriter`), separate from the diffusion model:
 - **Co-residency**: on Macs with ≥ 48 GB physical RAM, the rewriter stays resident across `rewrite` and image `generate` calls (every image family except `h3image`) so consecutive enhanced generations pay zero LLM load time.
 - **Release under memory demand**: the engine releases `residentRewriter` (`Memory.clearCache()`) before any `h3image` generation (which peaks near 70+ GB), before any image `generate` on Macs with < 48 GB RAM, before `convert`, on `unload`, and when the engine exits on idle (`EngineRunner.releaseRewriterIfNeeded`, called from the image path only). An `ltx25` `generate` does **not** call it (`EngineRunner+LTX25.swift`): a resident rewriter stays loaded beside the video family.
-- **Measured peaks (M3 Max 96 GB, `gemma-4-e4b-it-4bit`)**: standalone `rewrite` peak 4.93–5.16 GB MLX memory across all 6 targets (`krea2` 5.04 GB, `qwen21` 5.06 GB, `flux3` 5.16 GB, `h3image` 5.16 GB, `anima` 5.05 GB; measured before the `ideogram4` target became `ideogram46`: 4.93 GB).
+- **Measured peaks of the former default rewriter (M3 Max 96 GB, Gemma 4 E4B 4-bit, same text tower)**: standalone `rewrite` peak 4.93–5.16 GB MLX memory across all 6 targets (`krea2` 5.04 GB, `qwen21` 5.06 GB, `flux3` 5.16 GB, `h3image` 5.16 GB, `anima` 5.05 GB; measured before the `ideogram4` target became `ideogram46`: 4.93 GB).
 
 ## Live preview map of `ltx25`
 

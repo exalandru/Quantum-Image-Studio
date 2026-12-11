@@ -120,6 +120,10 @@ private func runConvert(_ args: [String]) throws {
         try runConvertLTX25(args)
         return
     }
+    if args.count >= 2, args[1] == "wan" {
+        try runConvertWan(args)
+        return
+    }
     guard args.count >= 2, let family = QISModelFamily(rawValue: args[1]) else {
         fputs("Usage: qis-bench convert <krea2|ideogram46|h3image|qwen21|flux3|anima|fibo2|moss> --bits 8|6|4 --out /path/dir [--snapshot DIR] [--text-encoder DIR] [--companion DIR]\n", stderr)
         exit(2)
@@ -178,6 +182,7 @@ private func runConvert(_ args: [String]) throws {
         case .fibo2: return ProcessInfo.processInfo.environment["QIS_FIBO2_DEV_SNAPSHOT"] ?? originalsPath("fibo2/dev")
         case .moss: return ProcessInfo.processInfo.environment["QIS_MOSS_SNAPSHOT"] ?? defaultMossSnapshotPath
         case .ltx25: return ProcessInfo.processInfo.environment["QIS_LTX25_REF"] ?? ""  // never reached: `convert ltx25` has its own handler
+        case .wan22: return ""  // never reached: `convert wan` has its own handler
         }
     }()
 
@@ -999,6 +1004,7 @@ private func run() throws {
     case "flux3": try runFlux3(args)
     case "anima": try runAnima(args)
     case "moss": try runMoss(args)
+    case "wan": try runWan(args)
     case "na3d-spike": runNA3DSpike(args)
     case "ltx25":
         let done = DispatchSemaphore(value: 0)

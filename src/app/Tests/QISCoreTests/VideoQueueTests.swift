@@ -124,7 +124,7 @@ final class VideoQueueTests: XCTestCase {
 
     func testEnhancedClipJobSendsRewriteThenGenerateWithTheRewrittenPrompt() async throws {
         let rig = try await makeRig()
-        try await rig.env.install("gemma-4-e4b-it")
+        try await rig.env.install("stylus-4b")
         let state = VideoComposerState(prompt: "A red fox in snow", sizeIndex: 2, durationSeconds: 5, enhance: true)
         let gen = try state.makeGeneration(projectID: rig.project.id, id: "g-enh", createdAt: 10)
         XCTAssertEqual(gen.params.enhance, true)
@@ -156,7 +156,7 @@ final class VideoQueueTests: XCTestCase {
 
     func testFailedRewriteSurfacesTheErrorAndTheClipStillRunsWithTheUsersPrompt() async throws {
         let rig = try await makeRig(engine: ["FAKE_ENGINE_REWRITE_MODE": "fail", "FAKE_ENGINE_REWRITE_ERROR": "rewriter exploded"])
-        try await rig.env.install("gemma-4-e4b-it")
+        try await rig.env.install("stylus-4b")
         let state = VideoComposerState(prompt: "A red fox in snow", sizeIndex: 2, durationSeconds: 5, enhance: true)
         try rig.queue.enqueue(try state.makeGeneration(projectID: rig.project.id, id: "g-bad", createdAt: 10))
         await rig.queue.waitUntilIdle()

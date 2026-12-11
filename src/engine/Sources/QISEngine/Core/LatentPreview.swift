@@ -69,6 +69,8 @@ public enum LatentPreview {
         case .fibo2, .moss: return flux3
         // Never asked for: LTX previews are projected from the 128-channel video latent by `PreviewMap` (`LTX25/Pipeline`), not by this map.
         case .ltx25: return flux3
+        // Never asked for until Wan previews exist (phase 4 of the Wan port: a fitted 16/48-channel map); the video families never reach this map.
+        case .wan22: return flux3
         }
     }
 

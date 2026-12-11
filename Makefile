@@ -51,7 +51,7 @@ test-engine:
 # One family's real-weight classes, in strict mode: QIS_REQUIRE_WEIGHTS=<family> turns every missing weight, golden or store model of
 # that family into a failure instead of a skip (src/engine/Tests/QISTestSupport/RealWeights.swift). One --filter regex per family.
 # Data layout and variables: DEVELOPERS.md, "Real-weight tests".
-REAL_FAMILIES := krea2 qwen21 flux3 h3image anima ideogram46 fibo2 moss ltx25 gemma stylus
+REAL_FAMILIES := krea2 qwen21 flux3 h3image anima ideogram46 fibo2 moss ltx25 stylus
 E := QISEngineTests
 REAL_krea2       := $(E)\.(Krea2ParityTests|TextEncoderParityTests|VAEParityTests|Img2ImgParityTests|VAEWeightKeysTests|LatentPreviewTests|ConverterTests)
 REAL_qwen21      := $(E)\.(Qwen21ParityTests|EditParityTests|VAEParityTests|LatentPreviewTests|ConverterTests)
@@ -62,8 +62,7 @@ REAL_ideogram46  := $(E)\.(Ideogram46ParityTests|LatentPreviewTests)
 REAL_fibo2       := $(E)\.Fibo2ParityTests
 REAL_moss        := $(E)\.MossParityTests
 REAL_ltx25       := ($(E)\.(LTXBF16ParityTests|LTXConditioningParityTests|LTXConverterTests|LTXDiffVAEParityTests|LTXDiTParityTests|LTXSamplerParityTests|LTXTextParityTests|LTXTokenizerParityTests|LTXVAEParityTests|LTXVideoEncoderParityTests)|LTXServeIntegrationTests)
-REAL_gemma       := RewriteServerTests
-REAL_stylus      := $(E)\.StylusRewriteRealModelTests
+REAL_stylus      := ($(E)\.StylusRewriteRealModelTests|RewriteServerTests)
 
 test-engine-real: TEST_MEM_LIMIT_GB ?= 80
 test-engine-real: TEST_TIMEOUT_S ?= 1800

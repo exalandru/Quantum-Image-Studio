@@ -133,7 +133,7 @@ struct RefPickerView: View {
                     .font(Theme.fontXS())
                     .foregroundStyle(Theme.faint)
                 SegmentedPill(
-                    options: VideoFrameSlot.allCases,
+                    options: app.videoFrameSlots,
                     label: { $0.label },
                     selection: $app.refPickerClipFrame,
                     compact: true

@@ -8,11 +8,12 @@
         "files" : {
           "model\/config.json" : "<blob>",
           "model\/model.safetensors" : "<blob>",
+          "model\/stylus.json" : "<blob>",
           "tokenizer\/tokenizer_config.json" : "<blob>",
           "tokenizer\/tokenizer.json" : "<blob>"
         },
         "groupSize" : 64,
-        "modelId" : "gemma-4-e4b-it",
+        "modelId" : "stylus-4b",
         "variant" : "q8"
       }
     ]

@@ -155,7 +155,20 @@ final class TestStoreEnv {
         try cat.add(modelId: id, displayName: "LTX-2.5", license: license("ltx-2.5"), release: 2, variants: [.init(variant: .q8, files: files)])
     }
 
-    static func make(freeBytes: Int64 = 1 << 40, includeLTX: Bool = false) async throws -> TestStoreEnv {
+    /// The published Wan 2.2 models (q8): TI2V-5B (`transformer/`) and I2V-A14B (two experts and the Lightning LoRAs), as PROTOCOL.md lists them.
+    static func addWan(to cat: MemoryCatalogue) throws {
+        func files(_ id: String, _ specs: [(String, String)]) -> [MemoryCatalogue.File] {
+            specs.map { MemoryCatalogue.File(remote: "\(id)/q8/\($0.1)", logical: $0.1, component: $0.0, data: data("\(id):\($0.1)")) }
+        }
+        let common: [(String, String)] = [("text_encoder", "text_encoder/model-00001.safetensors"), ("tokenizer", "tokenizer/tokenizer.json"), ("tokenizer", "tokenizer/tokenizer_config.json")]
+        try cat.add(modelId: VideoCatalogue.wanTI2VStoreModelID, displayName: "Wan 2.2 TI2V-5B", license: license("apache-2.0"), release: 2, variants: [.init(variant: .q8, files: files(
+            VideoCatalogue.wanTI2VStoreModelID, common + [("transformer", "transformer/model-00001.safetensors"), ("vae", "vae/Wan2.2_VAE.safetensors")]))])
+        try cat.add(modelId: VideoCatalogue.wanI2VStoreModelID, displayName: "Wan 2.2 I2V-A14B", license: license("apache-2.0"), release: 2, variants: [.init(variant: .q8, files: files(
+            VideoCatalogue.wanI2VStoreModelID, common + [("transformer_high_noise", "transformer_high_noise/model-00001.safetensors"), ("transformer_low_noise", "transformer_low_noise/model-00001.safetensors"),
+                                                         ("lora_high_noise", "lora_high_noise/model.safetensors"), ("lora_low_noise", "lora_low_noise/model.safetensors"), ("vae", "vae/Wan2.1_VAE.safetensors")]))])
+    }
+
+    static func make(freeBytes: Int64 = 1 << 40, includeLTX: Bool = false, includeWan: Bool = false) async throws -> TestStoreEnv {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("qis-store-\(UUID().uuidString)", isDirectory: true)
         let transport = MemoryTransport()
         let cat = MemoryCatalogue(transport: transport)
@@ -169,15 +182,17 @@ final class TestStoreEnv {
         try image("fibo-2-dev", "Fibo 2.0 Dev")
         try image("fibo-2-edit-turbo", "Fibo 2.0 Edit Turbo")
         try image("moss-image-sft", "MOSS-Image SFT", release: 2)
-        try cat.add(modelId: "gemma-4-e4b-it", displayName: "Gemma 4 E4B", license: license("apache-2.0"), release: 2, variants: [.init(variant: .q8, files: [
-            .init(remote: "gemma/model/config.json", logical: "model/config.json", component: "model", data: data("gemma-4-e4b-it:model/config.json")),
-            .init(remote: "gemma/model/model.safetensors", logical: "model/model.safetensors", component: "model", data: data("gemma-4-e4b-it:model/model.safetensors")),
-            .init(remote: "gemma/tokenizer/tokenizer.json", logical: "tokenizer/tokenizer.json", component: "tokenizer", data: data("gemma-4-e4b-it:tokenizer/tokenizer.json")),
-            .init(remote: "gemma/tokenizer/tokenizer_config.json", logical: "tokenizer/tokenizer_config.json", component: "tokenizer", data: data("gemma-4-e4b-it:tokenizer/tokenizer_config.json")),
+        try cat.add(modelId: "stylus-4b", displayName: "Stylus 4B", license: license("apache-2.0"), release: 1, variants: [.init(variant: .q8, files: [
+            .init(remote: "stylus/model/config.json", logical: "model/config.json", component: "model", data: data("stylus-4b:model/config.json")),
+            .init(remote: "stylus/model/model.safetensors", logical: "model/model.safetensors", component: "model", data: data("stylus-4b:model/model.safetensors")),
+            .init(remote: "stylus/model/stylus.json", logical: "model/stylus.json", component: "model", data: data("stylus-4b:model/stylus.json")),
+            .init(remote: "stylus/tokenizer/tokenizer.json", logical: "tokenizer/tokenizer.json", component: "tokenizer", data: data("stylus-4b:tokenizer/tokenizer.json")),
+            .init(remote: "stylus/tokenizer/tokenizer_config.json", logical: "tokenizer/tokenizer_config.json", component: "tokenizer", data: data("stylus-4b:tokenizer/tokenizer_config.json")),
         ])])
         try addEncoder(to: cat)
         try addKreaStyles(to: cat)
         if includeLTX { try addLTX(to: cat) }
+        if includeWan { try addWan(to: cat) }
         try cat.publish()
         for file in animaSource.files { transport.register(try file.url().absoluteString, upstreamData(file)) }
         for file in h3Source.files { transport.register(try file.url().absoluteString, upstreamData(file)) }

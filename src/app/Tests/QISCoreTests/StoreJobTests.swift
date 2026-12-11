@@ -145,17 +145,19 @@ final class StoreJobTests: XCTestCase {
         XCTAssertEqual(r.schema, "quantum-requirements/1")
         XCTAssertEqual(r.models.map(\.modelId), [
             "krea-2-turbo", "krea-2-styles", "qwen-image-2.1", "ideogram-4.6-dev", "minimax-h3-image", "qwen3-vl-32b-text-encoder", "anima", "fibo-2-dev", "fibo-2-edit-turbo", "moss-image-sft",
-            "ltx-2.5-distilled", "gemma-4-e4b-it",
+            "ltx-2.5-distilled", "wan-2.2-ti2v-5b", "wan-2.2-i2v-a14b", "stylus-4b",
         ])
         XCTAssertTrue(r.models.allSatisfy(\.optional), "every QIS model is optional")
-        XCTAssertEqual(r.models.map(\.section), Array(repeating: "Image models", count: 10) + ["Video models", "Enhance"])
+        XCTAssertEqual(r.models.map(\.section), Array(repeating: "Image models", count: 10) + ["Video models", "Video models", "Video models", "Enhance"])
         XCTAssertEqual(r.models.filter { $0.section == "Image models" }.compactMap(\.sectionHint), Array(repeating: "install the ones you create with", count: 10))
         XCTAssertEqual(r.models.filter { $0.group == "H3-Image" }.map(\.modelId), ["minimax-h3-image", "qwen3-vl-32b-text-encoder"], "one Models row for H3-Image and its encoder")
         XCTAssertEqual(r.models.filter { $0.group == "Fibo 2" }.map(\.modelId), ["fibo-2-dev", "fibo-2-edit-turbo"], "one Models row for both Fibo models")
         let byId = Dictionary(uniqueKeysWithValues: r.models.map { ($0.modelId, $0) })
         for id in ["krea-2-turbo", "qwen-image-2.1", "ideogram-4.6-dev", "anima", "fibo-2-dev", "fibo-2-edit-turbo"] { XCTAssertEqual(byId[id]?.minRelease, 1, id) }
-        for id in ["moss-image-sft", "gemma-4-e4b-it"] { XCTAssertEqual(byId[id]?.minRelease, 2, id) }
-        XCTAssertEqual(byId["gemma-4-e4b-it"]?.defaultVariant, .q8, "D14: Gemma defaults to q8")
+        XCTAssertEqual(byId["moss-image-sft"]?.minRelease, 2)
+        XCTAssertEqual(byId["stylus-4b"]?.minRelease, 1)
+        XCTAssertEqual(byId["stylus-4b"]?.defaultVariant, .q8, "D14: the rewriter defaults to q8")
+        XCTAssertFalse(r.models.contains { $0.modelId.contains("gemma") }, "the former default rewriter is not a requirement any more")
         XCTAssertNil(byId["realesrgan-x4plus"], "Image Studio no longer upscales: its Real-ESRGAN rows are gone")
         XCTAssertNil(byId["realesrgan-x4plus-anime-6b"])
         XCTAssertNil(byId["flux-3-image-klein"], "FLUX is not in the live catalogue: adding its row is the only change when it is published")
@@ -172,7 +174,7 @@ final class StoreJobTests: XCTestCase {
         XCTAssertEqual(models.requirementKey, "com.exalandru.qis")
         XCTAssertEqual(models.sections.map(\.title), ["Image models", "Video models", "Enhance"])
         XCTAssertEqual(models.sections[0].hint, "install the ones you create with")
-        XCTAssertEqual(models.rows.map(\.id), ["krea-2-turbo", "krea-2-styles", "qwen-image-2.1", "ideogram-4.6-dev", "H3-Image", "anima", "Fibo 2", "moss-image-sft", "ltx-2.5-distilled", "gemma-4-e4b-it"])
+        XCTAssertEqual(models.rows.map(\.id), ["krea-2-turbo", "krea-2-styles", "qwen-image-2.1", "ideogram-4.6-dev", "H3-Image", "anima", "Fibo 2", "moss-image-sft", "ltx-2.5-distilled", "wan-2.2-ti2v-5b", "wan-2.2-i2v-a14b", "stylus-4b"])
         let fibo = try XCTUnwrap(models.row("Fibo 2"))
         XCTAssertEqual(fibo.modelIds, ["fibo-2-dev", "fibo-2-edit-turbo"])
         XCTAssertFalse(fibo.isRequired); XCTAssertEqual(fibo.variants, [.q8])
@@ -204,7 +206,7 @@ final class StoreJobTests: XCTestCase {
         XCTAssertEqual(ids("fibo-2"), ["fibo-2-dev"], "the entry's default variant is dev")
         XCTAssertEqual(ids("h3-image"), ["minimax-h3-image", "qwen3-vl-32b-text-encoder"], "the converted model first, then the published encoder")
         XCTAssertEqual(ids("anima", "turbo"), ["anima"], "one model; the request's variant picks the DiT")
-        XCTAssertEqual(ModelNeed.rewriter.modelIds, ["gemma-4-e4b-it"])
+        XCTAssertEqual(ModelNeed.rewriter.modelIds, ["stylus-4b"])
     }
 
     // MARK: - Golden jobs through the queue (installed store models → engine request)
@@ -260,7 +262,7 @@ final class StoreJobTests: XCTestCase {
         let env = try await TestStoreEnv.make(); defer { env.cleanUp() }
         try await env.install("moss-image-sft")
         try await env.install("ideogram-4.6-dev")
-        try await env.install("gemma-4-e4b-it")
+        try await env.install("stylus-4b")
         let rig = try makeRig(env)
         let moss = try await run(rig, model: "moss-image")
         XCTAssertEqual(moss.status, .completed, moss.error ?? "")
@@ -270,7 +272,7 @@ final class StoreJobTests: XCTestCase {
         let reqs = try rig.requests()
         XCTAssertEqual(reqs.map { $0["cmd"] as? String }, ["generate", "rewrite", "generate"])
         try assertGolden(try jobShape(reqs[0], env: env), "moss-text-to-image")
-        try assertGolden(try jobShape(reqs[1], env: env), "rewrite-gemma")
+        try assertGolden(try jobShape(reqs[1], env: env), "rewrite-stylus")
         try assertGolden(try jobShape(reqs[2], env: env), "ideogram46-text-to-image")
         await rig.queue.shutdown()
     }
@@ -293,7 +295,7 @@ final class StoreJobTests: XCTestCase {
     func testIdeogram46EditSendsReferencesAndSkipsTheCaptionRewrite() async throws {
         let env = try await TestStoreEnv.make(); defer { env.cleanUp() }
         try await env.install("ideogram-4.6-dev")
-        try await env.install("gemma-4-e4b-it")
+        try await env.install("stylus-4b")
         let rig = try makeRig(env)
         try writePNG(to: rig.paths.imageURL("ref-a.png")); try writePNG(to: rig.paths.imageURL("ref-b.png"))
         // Enhance is on, yet the edit keeps the user's words: the rewriter writes the text-to-image caption, not an `instruction_caption`
@@ -337,10 +339,10 @@ final class StoreJobTests: XCTestCase {
         await rig.queue.shutdown()
     }
 
-    func testEnhanceSendsGemmaThenGenerates() async throws {
+    func testEnhanceSendsStylusThenGenerates() async throws {
         let env = try await TestStoreEnv.make(); defer { env.cleanUp() }
         try await env.install("krea-2-turbo")
-        try await env.install("gemma-4-e4b-it")
+        try await env.install("stylus-4b")
         let rig = try makeRig(env)
         let gen = try await run(rig, model: "krea-2-turbo", params: GenerationParams(sampler: "er_sde", enhance: true))
         XCTAssertEqual(gen.status, .completed, gen.error ?? "")
@@ -349,9 +351,9 @@ final class StoreJobTests: XCTestCase {
         let rewrite = try jobShape(reqs[0], env: env)
         let models = try XCTUnwrap((rewrite["weights"] as? [String: Any])?["models"] as? [[String: Any]])
         XCTAssertEqual(models.count, 1)
-        XCTAssertEqual(models[0]["modelId"] as? String, "gemma-4-e4b-it")
+        XCTAssertEqual(models[0]["modelId"] as? String, "stylus-4b")
         let files = try XCTUnwrap(models[0]["files"] as? [String: String])
-        XCTAssertTrue(["model/config.json", "model/model.safetensors", "tokenizer/tokenizer.json", "tokenizer/tokenizer_config.json"].allSatisfy { files[$0] != nil },
+        XCTAssertTrue(["model/config.json", "model/model.safetensors", "model/stylus.json", "tokenizer/tokenizer.json", "tokenizer/tokenizer_config.json"].allSatisfy { files[$0] != nil },
                       "the rewriter reads model/* and tokenizer/* by logical path")
         await rig.queue.shutdown()
     }

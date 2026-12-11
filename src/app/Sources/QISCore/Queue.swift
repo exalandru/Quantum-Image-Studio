@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import QuantumSafety
 import UniformTypeIdentifiers
 
 // MARK: - Thumbnail Generator
@@ -144,7 +145,7 @@ public final class GenerationQueue: @unchecked Sendable {
     }
     /// Optional override for loading settings (defaults to reading `paths.settingsURL`).
     public var settingsProvider: (@Sendable () -> Settings)?
-    /// The developer's custom rewriter (Settings → "Use custom rewriter"): nil = off (the store Gemma);
+    /// The developer's custom rewriter (Settings → "Use custom rewriter"): nil = off (the store Stylus 4B);
     /// `.success` = the job built from the folder; `.failure` = the folder is set but unusable and the job
     /// fails with its message. Set by `AppModel`.
     public var customRewriter: (@Sendable () -> Result<EngineWeights, CustomRewriterFolderError>?)?
@@ -797,7 +798,7 @@ public final class GenerationQueue: @unchecked Sendable {
     }
 
     /// The `rewrite` request of a job, before its `generate`: the custom folder rewriter when the Settings toggle is on, the
-    /// store Gemma otherwise. The caller holds the GPU slot. A rewrite that cannot run or fails leaves the job on the user's prompt.
+    /// store Stylus 4B otherwise. The input guard (`InputGuard`) screens the idea first: a refused idea never reaches either rewriter. The caller holds the GPU slot. A rewrite that cannot run or fails leaves the job on the user's prompt.
     private func runRewritePhase(
         job: Generation, target: String, idea: String, imageCount: Int, steps: Int, isVideo: Bool,
         durationSeconds: Double?
@@ -816,6 +817,13 @@ public final class GenerationQueue: @unchecked Sendable {
             ))
         }
 
+        // Minors-safety input guard (layer 1): the request is refused before it reaches Stylus or a custom rewriter. The job goes on with
+        // the user's own prompt, as it does when any rewrite cannot run; the reason is the job's rewrite note.
+        if case .refused(let note) = InputGuard.screen(idea) {
+            record(nil, error: note)
+            return .unchanged
+        }
+
         let custom = customRewriter?()
         let rewriterReady: Bool
         let unavailableReason: String
@@ -828,7 +836,7 @@ public final class GenerationQueue: @unchecked Sendable {
             unavailableReason = error.localizedDescription
         case .none:
             rewriterReady = await models.isInstalled(.rewriter)
-            unavailableReason = "Rewriter model (Gemma 4 E4B) is not installed"
+            unavailableReason = "Rewriter model (\(Rewriter.displayName)) is not installed"
         }
         guard rewriterReady else {
             record(nil, error: unavailableReason)
@@ -989,27 +997,35 @@ public final class GenerationQueue: @unchecked Sendable {
         }
         do {
             let weights = try genLease.engineWeights()
-            // The decoder the job captured at enqueue. The installed model must have its file: the job fails rather than
-            // decoding with another decoder than the one its result is labelled with.
-            let choice = runningJob.params.effectiveVideoDecoder
-            guard let decoder = VideoCatalogue.videoDecoderField(choice, weightFiles: Set(weights.models.flatMap { $0.files.keys })) else {
-                throw VideoDecoderUnavailable(choice: choice)
+            if spec.engineFamily == .wan22 {
+                // Wan 2.2: no decoder choice, no sound, no last frame, no preview map yet (PROTOCOL.md `wan22`).
+                request = try VideoCatalogue.buildWanRequest(
+                    id: runningJob.id, spec: spec, prompt: effectivePrompt, width: runningJob.width, height: runningJob.height, frames: frames, fps: fps,
+                    steps: runningJob.steps, firstFrame: first.path, clips: targets, weights: weights
+                )
+            } else {
+                // The decoder the job captured at enqueue. The installed model must have its file: the job fails rather than
+                // decoding with another decoder than the one its result is labelled with.
+                let choice = runningJob.params.effectiveVideoDecoder
+                guard let decoder = VideoCatalogue.videoDecoderField(choice, weightFiles: Set(weights.models.flatMap { $0.files.keys })) else {
+                    throw VideoDecoderUnavailable(choice: choice)
+                }
+                request = try VideoCatalogue.buildRequest(
+                    id: runningJob.id,
+                    prompt: effectivePrompt,
+                    width: runningJob.width,
+                    height: runningJob.height,
+                    frames: frames,
+                    fps: fps,
+                    audio: runningJob.params.audio ?? true,
+                    firstFrame: first.path,
+                    lastFrame: last.path,
+                    clips: targets,
+                    weights: weights,
+                    preview: true,
+                    videoDecoder: decoder
+                )
             }
-            request = try VideoCatalogue.buildRequest(
-                id: runningJob.id,
-                prompt: effectivePrompt,
-                width: runningJob.width,
-                height: runningJob.height,
-                frames: frames,
-                fps: fps,
-                audio: runningJob.params.audio ?? true,
-                firstFrame: first.path,
-                lastFrame: last.path,
-                clips: targets,
-                weights: weights,
-                preview: true,
-                videoDecoder: decoder
-            )
         } catch {
             await genLease.release()
             finish(id: runningJob.id, status: .failed, error: error.localizedDescription)

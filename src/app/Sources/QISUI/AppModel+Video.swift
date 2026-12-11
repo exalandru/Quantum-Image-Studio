@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import QISCore
+import QuantumSafety
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -24,7 +25,7 @@ extension AppModel {
     func selectComposerModel(_ id: String) {
         if composerMedium == .video {
             guard let m = VideoCatalogue.model(id: id) else { return }
-            videoComposer.modelID = m.id
+            videoComposer.select(model: m.id)
             showModelMenu = false
         } else {
             selectModel(id)
@@ -108,6 +109,7 @@ extension AppModel {
     func resetVideoSettings() {
         let keepPrompt = videoComposer
         videoComposer = VideoComposerState(firstFrame: keepPrompt.firstFrame, lastFrame: keepPrompt.lastFrame)
+        videoComposer.select(model: keepPrompt.modelID)
         videoSeedRandom = true
         videoSeedText = ""
     }
@@ -119,6 +121,11 @@ extension AppModel {
     }
 
     // MARK: - Context row (first and last frame)
+
+    /// The frame slots of the selected model: first only for Wan 2.2 (no last frame), first and last for LTX.
+    var videoFrameSlots: [VideoFrameSlot] {
+        VideoFrameSlot.allCases.filter { $0 == .first || videoComposer.spec.supportsLastFrame }
+    }
 
     func videoFrame(_ slot: VideoFrameSlot) -> String? {
         slot == .first ? videoComposer.firstFrame : videoComposer.lastFrame
@@ -155,6 +162,10 @@ extension AppModel {
 
     var videoContextRowHint: String {
         let label = videoComposer.spec.label
+        if !videoComposer.spec.supportsLastFrame {
+            let spec = videoComposer.spec
+            return videoComposer.firstFrame == nil ? spec.hintWithoutFrame : (videoFirstFromImage ? "From the image · say what moves" : spec.hintWithFrame)
+        }
         switch (videoComposer.firstFrame != nil, videoComposer.lastFrame != nil) {
         case (false, false):
             return "Drop, paste or pick from the library · \(label) can open on a first frame and end on a last frame"
@@ -176,15 +187,16 @@ extension AppModel {
     func placeVideoFrames(_ filenames: [String]) {
         guard !filenames.isEmpty else { return }
         var order: [VideoFrameSlot] = []
-        for slot in VideoFrameSlot.allCases where videoFrame(slot) == nil { order.append(slot) }
-        for slot in VideoFrameSlot.allCases where videoFrame(slot) != nil { order.append(slot) }
+        for slot in videoFrameSlots where videoFrame(slot) == nil { order.append(slot) }
+        for slot in videoFrameSlots where videoFrame(slot) != nil { order.append(slot) }
         var placed: [VideoFrameSlot] = []
         for (i, file) in filenames.enumerated() where i < order.count {
             setVideoFrame(order[i], filename: file)
             placed.append(order[i])
         }
         if filenames.count > order.count {
-            showToast("\(videoComposer.spec.label) takes a first and a last frame — extra pictures were ignored", duration: 3.0)
+            let what = videoComposer.spec.supportsLastFrame ? "a first and a last frame" : "a first frame"
+            showToast("\(videoComposer.spec.label) takes \(what) — extra pictures were ignored", duration: 3.0)
         } else if placed.count == 1 {
             showToast("Added as \(placed[0].label.lowercased())")
         } else {
@@ -236,11 +248,11 @@ extension AppModel {
             showToast("Could not create project")
             return
         }
-        if request.enhance && !rewriterInstalled {
+        if request.enhance && !rewriterInstalled && !InputGuard.isRefused(request.prompt) {
             openModelsForRewriter(requestedBy: "Enhance")
             return
         }
-        if !videoDecoderAvailable(request.decoder) {
+        if request.spec.engineFamily == .ltx25 && !videoDecoderAvailable(request.decoder) {
             flashGenerateError("\(request.decoder.label) decoder needs the LTX-2.5 update in Models")
             return
         }

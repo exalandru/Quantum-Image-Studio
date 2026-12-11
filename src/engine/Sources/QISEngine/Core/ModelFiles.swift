@@ -299,6 +299,9 @@ extension QISStoreModel {
             return [.textEncoder, .transformer, .videoVae, .audioVae, .upscaler]
         case .anima:
             return [.textEncoder, .textConditioner, (animaVariant ?? .aesthetic).convertedComponent, .vae]
+        case .wan22:
+            // the denoiser components depend on the variant (`transformer/` for TI2V-5B; the two experts for the A14B pair): `WanSource` checks them
+            return [.textEncoder, .vae]
         }
     }
 

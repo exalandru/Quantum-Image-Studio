@@ -147,7 +147,7 @@ emit([
     "event": "ready",
     "protocol": 1,
     "pid": Int(getpid()),
-    "families": ["krea2", "ideogram46", "h3image", "qwen21", "flux3", "anima", "ltx25"],
+    "families": ["krea2", "ideogram46", "h3image", "qwen21", "flux3", "anima", "ltx25", "wan22"],
 ])
 
 let cond = NSCondition()
@@ -464,6 +464,83 @@ func runLTX(_ obj: [String: Any]) {
     cleanupPreview()
     emit(["event": "done", "id": id, "seconds": Date().timeIntervalSince(started), "peakMemoryGB": 44.5, "width": width, "height": height,
           "frames": frames, "fps": fps, "clips": finished])
+}
+
+/// The `wan22` `generate` of PROTOCOL.md: validation, events (encode / denoise steps / decode / write, no sound, no preview, no `resident`), files.
+/// The variant is read from the job's model id (`...i2v-a14b...`: multiples of 16, first frame required; otherwise TI2V-5B: multiples of 32).
+func runWan(_ obj: [String: Any]) {
+    let id = (obj["id"] as? String) ?? "unknown"
+    func invalid(_ message: String) { emit(["event": "error", "id": id, "code": "invalid", "message": message]) }
+    for key in ["audio", "lastFrame", "videoDecoder", "references", "init", "loras", "sampler", "preset", "variant", "minArea", "images"] where obj[key] != nil {
+        invalid("\(key) is not supported by family wan22")
+        return
+    }
+    let modelId = (((obj["weights"] as? [String: Any])?["models"] as? [[String: Any]])?.first?["modelId"] as? String) ?? ""
+    let i2v = modelId.contains("i2v-a14b")
+    guard let prompt = obj["prompt"] as? String, !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { invalid("prompt is empty"); return }
+    let multiple = i2v ? 16 : 32
+    guard let width = obj["width"] as? Int, let height = obj["height"] as? Int, width > 0, height > 0, width % multiple == 0, height % multiple == 0 else {
+        invalid("width and height must be positive multiples of \(multiple)")
+        return
+    }
+    guard let frames = obj["frames"] as? Int, frames >= 5, (frames - 1) % 4 == 0 else { invalid("frames must be 4k+1 (>= 5)"); return }
+    guard let fps = obj["fps"] as? Int, (1...120).contains(fps) else { invalid("fps must be in 1...120"); return }
+    let lightning = (obj["lightning"] as? Bool) ?? false
+    if lightning && (obj["steps"] != nil || obj["guidance"] != nil) { invalid("Lightning has a fixed 4-step schedule: steps and guidance are not allowed"); return }
+    if lightning && !i2v { invalid("Lightning exists for the A14B models only"); return }
+    var steps = 30
+    if let s = obj["steps"] { guard let n = s as? Int, (1...100).contains(n) else { invalid("steps must be 1...100"); return }; steps = n }
+    if lightning { steps = 4 }
+    let firstFrame = obj["firstFrame"] as? String
+    if let p = firstFrame, !p.hasPrefix("/") || !FileManager.default.fileExists(atPath: p) { invalid("firstFrame is not absolute or does not exist: \(p)"); return }
+    if i2v && firstFrame == nil { invalid("i2v-a14b needs a first-frame image"); return }
+    guard let clips = obj["clips"] as? [[String: Any]], (1...8).contains(clips.count) else { invalid("clips must hold 1...8 entries"); return }
+    var seen = Set<String>()
+    for c in clips {
+        guard let out = c["out"] as? String, out.hasPrefix("/"), out.hasSuffix(".mp4"), seen.insert(out).inserted else { invalid("bad clip out path"); return }
+        if let p = c["poster"] as? String { guard p.hasPrefix("/"), p.hasSuffix(".jpg"), seen.insert(p).inserted else { invalid("bad clip poster path"); return } }
+    }
+    if mode == "fail" { emit(["event": "error", "id": id, "code": errorCode, "message": errorMessage]); return }
+    let started = Date()
+    func isCancelled() -> Bool { cond.lock(); defer { cond.unlock() }; return cancelRequested && mode != "ignore_cancel" }
+    var finished: [[String: Any]] = []
+    var completed: [Int] = []
+    for (index, clip) in clips.enumerated() {
+        let seed = (clip["seed"] as? NSNumber)?.uint64Value ?? UInt64(index + 1)
+        let out = clip["out"] as! String
+        let posterPath = clip["poster"] as? String
+        let clipStart = Date()
+        if index == 0 { for c in ["text_encoder", "vae", "transformer"] { emit(["event": "loading", "id": id, "component": c]); emit(["event": "loaded", "id": id, "component": c, "seconds": 0.01]) } }
+        emit(["event": "stage", "id": id, "clip": index, "stage": "encode"])
+        emit(["event": "stage", "id": id, "clip": index, "stage": "denoise"])
+        for s in 1...steps {
+            if isCancelled() { emit(["event": "cancelled", "id": id, "completed": completed]); return }
+            if stepDelayMs > 0 { usleep(useconds_t(stepDelayMs * 1000)) }
+            emit(["event": "step", "id": id, "clip": index, "stage": "denoise", "step": s, "steps": steps, "seconds": Double(stepDelayMs) / 1000.0])
+        }
+        emit(["event": "stage", "id": id, "clip": index, "stage": "decode"])
+        emit(["event": "stage", "id": id, "clip": index, "stage": "write"])
+        let scale = min(1.0, 128.0 / Double(max(width, height, 1)))
+        let w = max(64, Int(Double(width) * scale) / 16 * 16), h = max(64, Int(Double(height) * scale) / 16 * 16)
+        do {
+            try? FileManager.default.createDirectory(atPath: (out as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            try writeMP4(to: URL(fileURLWithPath: out + ".part"), width: w, height: h, frames: min(frames, 12), fps: fps, seed: seed, audio: false)
+            try? FileManager.default.removeItem(atPath: out)
+            try FileManager.default.moveItem(atPath: out + ".part", toPath: out)
+        } catch {
+            try? FileManager.default.removeItem(atPath: out + ".part")
+            emit(["event": "error", "id": id, "code": "internal", "message": "\(error)", "completed": completed])
+            return
+        }
+        if let posterPath { writeTinyJPEG(to: posterPath, width: w, height: h, seed: seed) }
+        completed.append(index)
+        var clipEvent: [String: Any] = ["event": "clip", "id": id, "clip": index, "seed": NSNumber(value: seed), "out": out, "seconds": Date().timeIntervalSince(clipStart), "frames": frames, "hasAudio": false]
+        var entry: [String: Any] = ["clip": index, "seed": NSNumber(value: seed), "out": out, "frames": frames, "hasAudio": false]
+        if let posterPath { clipEvent["poster"] = posterPath; entry["poster"] = posterPath }
+        finished.append(entry)
+        emit(clipEvent)
+    }
+    emit(["event": "done", "id": id, "seconds": Date().timeIntervalSince(started), "peakMemoryGB": 19.7, "width": width, "height": height, "frames": frames, "fps": fps, "clips": finished])
 }
 
 Thread.detachNewThread {
@@ -808,6 +885,8 @@ while true {
         }
     } else if let obj = gen, (obj["family"] as? String) == "ltx25" {
         runLTX(obj)
+    } else if let obj = gen, (obj["family"] as? String) == "wan22" {
+        runWan(obj)
     } else if let obj = gen {
         let id = (obj["id"] as? String) ?? "unknown"
         let family = (obj["family"] as? String) ?? "krea2"

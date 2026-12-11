@@ -53,6 +53,7 @@ public struct ModelNeed: Hashable, Sendable {
         case .h3image: return ModelNeed(modelIds: ["minimax-h3-image", "qwen3-vl-32b-text-encoder"], title: model.label)
         case .anima: return ModelNeed(modelIds: ["anima"], title: model.label)
         case .ltx25: return ModelNeed(modelIds: [VideoCatalogue.ltx25StoreModelID], title: model.label)
+        case .wan22: return ModelNeed(modelIds: [model.id], title: model.label)
         default: return nil
         }
     }

@@ -4,7 +4,7 @@ import XCTest
 @testable import QISUI
 
 /// The developer's custom rewriter folder (Settings → "Use custom rewriter"): the job it builds from a folder,
-/// its errors on a bad folder, and the queue driving Enhance through it without the store Gemma.
+/// its errors on a bad folder, and the queue driving Enhance through it without the store Stylus.
 @MainActor
 final class CustomRewriterTests: XCTestCase {
     private var tempRoot: URL!
@@ -137,12 +137,12 @@ final class CustomRewriterTests: XCTestCase {
         }
     }
 
-    // MARK: - 3. The queue drives Enhance through the folder (no store Gemma installed)
+    // MARK: - 3. The queue drives Enhance through the folder (no store Stylus installed)
 
     func testQueueRewritesThroughTheCustomFolder() async throws {
         let env = try await TestStoreEnv.make(); defer { env.cleanUp() }
         try await env.install("krea-2-turbo")
-        // No gemma install: the custom folder is the only rewriter.
+        // No stylus install: the custom folder is the only rewriter.
 
         let dataDir = tempRoot.appendingPathComponent("data", isDirectory: true)
         let paths = Paths(root: dataDir)

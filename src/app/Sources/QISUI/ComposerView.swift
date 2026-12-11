@@ -262,7 +262,7 @@ struct ComposerView: View {
                         .layoutPriority(2)
                         .accessibilityIdentifier("composer.modeTag")
                 }
-                ForEach(VideoFrameSlot.allCases, id: \.self) { slot in
+                ForEach(app.videoFrameSlots, id: \.self) { slot in
                     if let file = app.videoFrame(slot) {
                         ReferenceChipView(
                             filename: file,
@@ -927,11 +927,13 @@ private struct VideoSettingsPopover: View {
                     Text("fixed for this model").font(Theme.fontXS()).foregroundStyle(Theme.faint)
                 }
             }
-            row("Sound") {
-                HStack(spacing: Theme.s2) {
-                    QISSwitch(isOn: $app.videoComposer.sound)
-                    Text(c.sound ? "Generate sound with the clip" : "Silent clip")
-                        .font(Theme.fontXS()).foregroundStyle(Theme.faint)
+            if spec.supportsSound {
+                row("Sound") {
+                    HStack(spacing: Theme.s2) {
+                        QISSwitch(isOn: $app.videoComposer.sound)
+                        Text(c.sound ? "Generate sound with the clip" : "Silent clip")
+                            .font(Theme.fontXS()).foregroundStyle(Theme.faint)
+                    }
                 }
             }
             if c.model.family == .ltx25 {
@@ -968,7 +970,7 @@ private struct VideoSettingsPopover: View {
                         .opacity(app.videoSeedRandom ? 0.45 : 1.0)
                 }
             }
-            Text("Fixed schedule: \(spec.denoiseSteps) + \(spec.refineSteps) steps, no guidance.")
+            Text(spec.refineSteps > 0 ? "Fixed schedule: \(spec.denoiseSteps) + \(spec.refineSteps) steps, no guidance." : "\(spec.stepsNote).")
                 .font(Theme.fontXS()).foregroundStyle(Theme.faint)
             Rectangle().fill(Theme.line).frame(height: 1)
             HStack {

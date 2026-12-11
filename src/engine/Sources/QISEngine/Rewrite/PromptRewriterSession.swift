@@ -30,11 +30,15 @@ public struct RewriteResult: Sendable {
 
 public enum PromptRewriterError: Error, LocalizedError, Equatable {
     case guaranteesFailed(reasons: [String])
+    /// Stylus answered with its refusal line (`StylusFormat.refusalPrefix`): the request is not rewritten and not retried.
+    case refusedByStylus
 
     public var errorDescription: String? {
         switch self {
         case .guaranteesFailed(let reasons):
             return reasons.joined(separator: "; ")
+        case .refusedByStylus:
+            return StylusFormat.refusalNote
         }
     }
 }
@@ -68,12 +72,12 @@ public final class PromptRewriterSession: @unchecked Sendable {
     /// Removes the view directory of a store job (unload / engine exit). The model stays usable until released.
     public func close() { view?.remove() }
 
-    /// The logical paths of the store model the rewriter needs (`gemma-4-e4b-it`: `model/…` config + weights, `tokenizer/…`).
-    public static let storeModelId = "gemma-4-e4b-it"
+    /// The store model of the rewriter (`stylus-4b`: `model/…` config, weights and `stylus.json`, `tokenizer/…`).
+    public static let storeModelId = RewriterModelIds.stylus
 
-    /// The model ids the rewriter slot of a `rewrite` job accepts: the store Gemma, the developer's custom folder
-    /// (the app's Settings toggle builds a job with `custom-rewriter`) and a published Stylus (`stylus-4b`).
-    public static let acceptedModelIds: [String] = RewriterModelIds.accepted(storeModelId: storeModelId)
+    /// The model ids the rewriter slot of a `rewrite` job accepts: Stylus and the developer's custom folder
+    /// (the app's Settings toggle builds a job with `custom-rewriter`).
+    public static let acceptedModelIds: [String] = RewriterModelIds.accepted
 
     /// Maps a shared-logic refusal to the engine's `weights` error.
     private static func asWeightsError<T>(_ body: () throws -> T) throws -> T {
@@ -138,7 +142,7 @@ public final class PromptRewriterSession: @unchecked Sendable {
         }
     }
 
-    /// Parity / CLI form: loads a local MLX-Swift-LM text-only model directory (e.g. `gemma-4-e4b-it-4bit`). A directory with an
+    /// Parity / CLI form: loads a local MLX-Swift-LM text-only model directory (e.g. a Stylus quant). A directory with an
     /// MTP draft head (oMLX `-mtp` build) is loaded through a view without it, like the store form.
     public static func load(from modelDirectory: URL, viewRoot: URL = ViewDirectory.defaultRoot) async throws -> PromptRewriterSession {
         let format = try PromptFormat.detect(markerURL: modelDirectory.appendingPathComponent(StylusMarker.fileName))
@@ -266,8 +270,13 @@ public final class PromptRewriterSession: @unchecked Sendable {
         )
     }
 
+    /// Whether `reply` is Stylus's refusal line: only a Stylus session reads it that way (a custom folder's reply is its own text).
+    static func isStylusRefusal(_ reply: String, format: PromptFormat) -> Bool {
+        format == .stylus && StylusFormat.isRefusal(reply)
+    }
+
     /// Full rewrite pipeline: builds the messages for the session's format (Stylus: verbatim system prompt + `Target:`
-    /// turn; Gemma: the per-target system prompt with the QDS register rule), runs deterministic generation with
+    /// turn; generic: the per-target system prompt with the QDS register rule), runs deterministic generation with
     /// thinking off, verifies guarantees, and retries once carrying any error to the model.
     public func rewrite(
         target: RewriteTarget,
@@ -287,7 +296,7 @@ public final class PromptRewriterSession: @unchecked Sendable {
         let temperature: Float
         let repetition: (penalty: Float, contextSize: Int)?
         switch promptFormat {
-        case .gemma:
+        case .generic:
             let systemPrompt = try RewritePrompts.buildSystemPrompt(
                 target: target,
                 userPrompt: prompt,
@@ -320,6 +329,9 @@ public final class PromptRewriterSession: @unchecked Sendable {
             repetitionContextSize: repetition?.contextSize ?? 20,
             shouldCancel: shouldCancel
         )
+
+        // Layer 2 of the minors-safety policy: Stylus's own refusal is the answer, not a prompt to verify or retry.
+        if Self.isStylusRefusal(first.text, format: promptFormat) { throw PromptRewriterError.refusedByStylus }
 
         var totalPromptTokens = first.promptTokens
         var totalGenTokens = first.generationTokens

@@ -130,7 +130,7 @@ private final class RewriteTestProcess {
     }
 }
 
-/// A Gemma rewriter job: the files of a flat `mlx-community` snapshot named by their store logical paths
+/// A rewriter job: the files of a flat `mlx-community` snapshot named by their store logical paths
 /// (`model/…` for config and weights, `tokenizer/…` for the tokenizer).
 private func rewriterJob(snapshot: String, bits: Int = 4, groupSize: Int = 64) -> [String: Any] {
     var files: [String: Any] = [
@@ -143,14 +143,14 @@ private func rewriterJob(snapshot: String, bits: Int = 4, groupSize: Int = 64) -
         files["model/" + name] = snapshot + "/" + name
     }
     if names.isEmpty { files["model/model.safetensors"] = snapshot + "/model.safetensors" }
-    return ["models": [["modelId": "gemma-4-e4b-it", "variant": "q\(bits)", "bits": bits, "groupSize": groupSize, "files": files] as [String: Any]]]
+    return ["models": [["modelId": "stylus-4b", "variant": "q\(bits)", "bits": bits, "groupSize": groupSize, "files": files] as [String: Any]]]
 }
 
-/// The Gemma rewriter job of the installed store model `gemma-4-e4b-it` q4 (the file map the app sends); skips, or fails in
+/// The rewriter job of the installed store model `stylus-4b` q4 (the file map the app sends); skips, or fails in
 /// strict mode (`QIS_REQUIRE_WEIGHTS`), when the store does not hold it.
 private func storeRewriterJob() throws -> [String: Any] {
-    let files = try QISDevStore.requireModel(family: "gemma", modelId: "gemma-4-e4b-it", variant: "q4")
-    return ["models": [["modelId": "gemma-4-e4b-it", "variant": "q4", "bits": 4, "groupSize": 64,
+    let files = try QISDevStore.requireModel(family: "stylus", modelId: "stylus-4b", variant: "q4")
+    return ["models": [["modelId": "stylus-4b", "variant": "q4", "bits": 4, "groupSize": 64,
                         "files": files.mapValues { $0.path }] as [String: Any]]]
 }
 
@@ -221,7 +221,7 @@ final class RewriteServerTests: XCTestCase {
         XCTAssertEqual(e7["code"] as? String, "weights", "ltx25 + durationSeconds validate; only the files are missing")
     }
 
-    func testRewriteBusyAndCancelWithRealGemma() throws {
+    func testRewriteBusyAndCancelWithRealStylus() throws {
         _ = try storeRewriterJob()
 
         let proc = try RewriteTestProcess(executableURL: try engineExecutableURL())
@@ -290,7 +290,7 @@ final class RewriteServerTests: XCTestCase {
         XCTAssertEqual(unloaded["event"] as? String, "unloaded")
     }
 
-    func testRealRewriteAllSixTargetsWithGemma() throws {
+    func testRealRewriteAllSixTargetsWithStylus() throws {
         _ = try storeRewriterJob()
 
         let proc = try RewriteTestProcess(executableURL: try engineExecutableURL())

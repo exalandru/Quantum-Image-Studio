@@ -60,7 +60,7 @@ final class StylusFormatTests: XCTestCase {
         XCTAssertEqual(StylusPrompts.maxTokens(for: .ltx25), 1100)
     }
 
-    func testLTXGemmaTemplateIsTheOfficialSystemPrompt() throws {
+    func testLTXGenericTemplateIsTheOfficialSystemPrompt() throws {
         XCTAssertEqual(RewriteTarget.ltx25.templateName, "ltx25")
         let text = try RewritePrompts.buildSystemPrompt(target: .ltx25, userPrompt: "a red fox, photographic")
         XCTAssertTrue(text.hasPrefix("You are given a user's short text-to-video request."))
@@ -69,6 +69,16 @@ final class StylusFormatTests: XCTestCase {
         XCTAssertEqual(RewriteTarget.ltx25.temperature, 0)
         let verdict = RewriteGuarantees.verify(target: .ltx25, userPrompt: "a fox", rawOutput: "A fox runs across the snow in the morning light, with soft steps.")
         guard case .valid = verdict else { return XCTFail("a prose clip caption is valid: \(verdict)") }
+    }
+
+    /// Layer 2 of the minors-safety policy: Stylus answers a request it refuses with one fixed line. A Stylus session never uses it as a
+    /// prompt (the rewrite fails with the refusal note, no retry); a custom folder's reply is its own text.
+    func testStylusOwnRefusalLineIsNeverARewrite() {
+        let refusal = "Refused: Stylus does not write nude or sexual depictions of minors."
+        XCTAssertTrue(PromptRewriterSession.isStylusRefusal(refusal, format: .stylus))
+        XCTAssertFalse(PromptRewriterSession.isStylusRefusal(refusal, format: .generic))
+        XCTAssertFalse(PromptRewriterSession.isStylusRefusal("A red fox in the snow.", format: .stylus))
+        XCTAssertEqual(PromptRewriterError.refusedByStylus.localizedDescription, StylusFormat.refusalNote)
     }
 
     func testRepetitionPenaltyIsAnimaOnly() {
@@ -80,8 +90,8 @@ final class StylusFormatTests: XCTestCase {
     }
 
     func testPromptFormatIsDetectedFromTheMarker() throws {
-        // No marker: today's Gemma path.
-        XCTAssertEqual(try PromptFormat.detect(markerURL: nil), .gemma)
+        // No marker: the generic path (a custom folder).
+        XCTAssertEqual(try PromptFormat.detect(markerURL: nil), .generic)
 
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("stylus-format-tests-\(UUID().uuidString)", isDirectory: true)
@@ -103,7 +113,7 @@ final class StylusFormatTests: XCTestCase {
         }
     }
 
-    func testRewriterSlotAcceptsTheStoreAndTheCustomFolderIds() {
-        XCTAssertEqual(PromptRewriterSession.acceptedModelIds, ["gemma-4-e4b-it", "custom-rewriter", "stylus-4b"])
+    func testRewriterSlotAcceptsStylusAndTheCustomFolderIds() {
+        XCTAssertEqual(PromptRewriterSession.acceptedModelIds, ["stylus-4b", "custom-rewriter"])
     }
 }

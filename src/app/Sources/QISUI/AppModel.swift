@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import QISCore
 import QuantumModels
+import QuantumSafety
 import QuantumStore
 import QuantumUpdates
 import SwiftUI
@@ -110,7 +111,7 @@ public final class AppModel {
     public var settings: QISCore.Settings
 
     // Developer setting: the custom rewriter (UserDefaults keys on `CustomRewriterFolder`). The toggle on +
-    // a folder makes Enhance use it instead of the store Gemma; the folder is remembered while the toggle is off.
+    // a folder makes Enhance use it instead of the store Stylus 4B; the folder is remembered while the toggle is off.
     public var customRewriterEnabled: Bool {
         didSet { UserDefaults.standard.set(customRewriterEnabled, forKey: CustomRewriterFolder.enabledKey) }
     }
@@ -847,6 +848,12 @@ public final class AppModel {
             if let t = LTXEstimate.seconds(width: 768, height: 512, frames: spec.frames(seconds: 5)) {
                 parts.append("\(VideoFmt.estimate(t)) for 5 s at 768×512 (est.)")
             }
+        case .wan22:
+            if let spec = VideoCatalogue.spec(for: model) {
+                parts.append(spec.requiresFirstFrame ? "Needs a first image" : "Text or a first image")
+                parts.append("no sound")
+                parts.append(spec.stepsNote)
+            }
         default:
             if model.capabilities.defaultSteps > 1 {
                 parts.append("\(model.capabilities.defaultSteps) steps")
@@ -1519,7 +1526,7 @@ public final class AppModel {
         generateErrorLabel = nil
 
         // If Enhance is on, prompt to install the rewriter component first if it is not yet on disk.
-        if isEnhanceEffectiveOn && !rewriterInstalled {
+        if isEnhanceEffectiveOn && !rewriterInstalled && !InputGuard.isRefused(trimmed) {
             openModelsForRewriter(requestedBy: "Enhance")
             return
         }
@@ -2068,7 +2075,7 @@ public final class AppModel {
         openModels(focus: focus(for: need, requestedBy: model.label))
     }
 
-    /// Opens the Models sheet on the Gemma rewriter (Enhance).
+    /// Opens the Models sheet on the Stylus rewriter (Enhance).
     public func openModelsForRewriter(requestedBy label: String = "Enhance") {
         openModels(focus: focus(for: .rewriter, requestedBy: label))
     }

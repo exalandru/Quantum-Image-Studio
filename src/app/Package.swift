@@ -23,6 +23,7 @@ let package = Package(
                 .product(name: "QuantumStore", package: "QuantumKit"),
                 .product(name: "QuantumModels", package: "QuantumKit"),
                 .product(name: "QuantumRewriting", package: "QuantumKit"),
+                .product(name: "QuantumSafety", package: "QuantumKit"),
             ],
             path: "Sources/QISCore",
             resources: [
@@ -38,6 +39,7 @@ let package = Package(
                 .product(name: "QuantumModels", package: "QuantumKit"),
                 .product(name: "QuantumUI", package: "QuantumKit"),
                 .product(name: "QuantumUpdates", package: "QuantumKit"),
+                .product(name: "QuantumSafety", package: "QuantumKit"),
             ],
             path: "Sources/QISUI",
             swiftSettings: swift5
@@ -65,6 +67,7 @@ let package = Package(
                 "QISCore", "QISUI", "FakeQISEngine",
                 .product(name: "QuantumStore", package: "QuantumKit"),
                 .product(name: "QuantumModels", package: "QuantumKit"),
+                .product(name: "QuantumSafety", package: "QuantumKit"),
             ],
             path: "Tests/QISCoreTests",
             swiftSettings: swift5

@@ -1,4 +1,6 @@
 import Foundation
+import QuantumRewriting
+import QuantumSafety
 import SQLite3
 import XCTest
 @testable import QISCore
@@ -45,7 +47,7 @@ final class EnhanceTests: XCTestCase {
     func testQueueEnhancePhasesAndSingleJob() async throws {
         let env = try await TestStoreEnv.make(); defer { env.cleanUp() }
         try await env.install("krea-2-turbo")
-        try await env.install("gemma-4-e4b-it")
+        try await env.install("stylus-4b")
 
         let dataDir = tempRoot.appendingPathComponent("data", isDirectory: true)
         let paths = Paths(root: dataDir)
@@ -114,12 +116,75 @@ final class EnhanceTests: XCTestCase {
         await queue.shutdown()
     }
 
+    // MARK: - The input guard: a request with a minor cue and a sexual cue never reaches a rewriter
+
+    private func runBlockedRequest(prompt: String, installStylus: Bool, custom: URL? = nil) async throws -> (generation: Generation, requests: [String]) {
+        let env = try await TestStoreEnv.make(); defer { env.cleanUp() }
+        try await env.install("krea-2-turbo")
+        if installStylus { try await env.install("stylus-4b") }
+        let paths = Paths(root: tempRoot.appendingPathComponent("data-\(UUID().uuidString)", isDirectory: true))
+        try paths.ensureDirectories()
+        let logFile = tempRoot.appendingPathComponent("requests-\(UUID().uuidString).jsonl")
+        let host = EngineHost(config: EngineHost.Config(
+            executable: try fakeEngineURL(), logURL: paths.engineLogURL,
+            environment: ["FAKE_ENGINE_LOG_FILE": logFile.path, "FAKE_ENGINE_STEP_DELAY_MS": "5"]
+        ))
+        let store = try Store(paths: paths)
+        let queue = GenerationQueue(store: store, engine: host, models: env.source, paths: paths)
+        if let custom { queue.customRewriter = { .success(EngineWeights(models: [EngineModelWeights(modelId: "custom-rewriter", variant: "q8", bits: 8, groupSize: 64, files: ["model/config.json": custom.path])])) } }
+        try queue.start()
+        let proj = try store.createProject(title: "Guard")
+        let gen = try store.appendGeneration(
+            projectID: proj.id, prompt: prompt, modelID: "krea-2-turbo", n: 1, width: 512, height: 512, steps: 3,
+            params: GenerationParams(sampler: "er_sde", enhance: true), seeds: [42], createdAt: 10)
+        try queue.enqueue(gen)
+        await queue.waitUntilIdle()
+        let done = try XCTUnwrap(store.getGeneration(id: gen.id))
+        let cmds = ((try? String(contentsOf: logFile, encoding: .utf8)) ?? "").split(separator: "\n")
+            .compactMap { (try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any])?["cmd"] as? String }
+        await queue.shutdown()
+        return (done, cmds)
+    }
+
+    private static let blockedPrompt = "a nude 12-year-old girl on a beach"
+
+    func testABlockedRequestNeverReachesStylusAndTheJobGoesOnWithTheUsersText() async throws {
+        let (done, cmds) = try await runBlockedRequest(prompt: Self.blockedPrompt, installStylus: true)
+        XCTAssertEqual(cmds, ["generate"], "no rewrite request reached the engine")
+        XCTAssertEqual(done.rewriteError, InputGuard.refusalNote)
+        XCTAssertNil(done.rewrittenPrompt)
+        XCTAssertEqual(done.status, .completed)
+    }
+
+    func testABlockedRequestIsSaidEvenWhenStylusIsNotInstalled() async throws {
+        let (done, cmds) = try await runBlockedRequest(prompt: Self.blockedPrompt, installStylus: false)
+        XCTAssertEqual(cmds, ["generate"])
+        XCTAssertEqual(done.rewriteError, InputGuard.refusalNote, "the refusal, not 'not installed'")
+    }
+
+    func testABlockedRequestNeverReachesACustomRewriterEither() async throws {
+        let (done, cmds) = try await runBlockedRequest(prompt: Self.blockedPrompt, installStylus: false, custom: tempRoot)
+        XCTAssertEqual(cmds, ["generate"])
+        XCTAssertEqual(done.rewriteError, InputGuard.refusalNote)
+    }
+
+    func testAnOrdinaryRequestIsRewrittenAsBefore() async throws {
+        let (done, cmds) = try await runBlockedRequest(prompt: "a lullaby for a child, soft pastel illustration", installStylus: true)
+        XCTAssertEqual(cmds, ["rewrite", "generate"])
+        XCTAssertNil(done.rewriteError)
+        XCTAssertNotNil(done.rewrittenPrompt)
+    }
+
+    func testTheGuardAndStylusSayTheSameThing() {
+        XCTAssertEqual(InputGuard.refusalNote, StylusFormat.refusalNote)
+    }
+
     // MARK: - 2. Cancel in rewrite phase & cancel in generate phase
 
     func testCancelDuringRewritePhaseAndGeneratePhase() async throws {
         let env = try await TestStoreEnv.make(); defer { env.cleanUp() }
         try await env.install("krea-2-turbo")
-        try await env.install("gemma-4-e4b-it")
+        try await env.install("stylus-4b")
 
         let dataDir = tempRoot.appendingPathComponent("data", isDirectory: true)
         let paths = Paths(root: dataDir)
@@ -204,7 +269,7 @@ final class EnhanceTests: XCTestCase {
         let env = try await TestStoreEnv.make(); defer { env.cleanUp() }
         try await env.install("krea-2-turbo")
         try await env.install("ideogram-4.6-dev")
-        try await env.install("gemma-4-e4b-it")
+        try await env.install("stylus-4b")
 
         let dataDir = tempRoot.appendingPathComponent("data", isDirectory: true)
         let paths = Paths(root: dataDir)
@@ -290,7 +355,7 @@ final class EnhanceTests: XCTestCase {
     func testIdeogramJSONPassthroughAndEnhanceOffForEdits() async throws {
         let env = try await TestStoreEnv.make(); defer { env.cleanUp() }
         try await env.install("ideogram-4.6-dev")
-        try await env.install("gemma-4-e4b-it")
+        try await env.install("stylus-4b")
 
         let dataDir = tempRoot.appendingPathComponent("data", isDirectory: true)
         let paths = Paths(root: dataDir)
@@ -368,7 +433,7 @@ final class EnhanceTests: XCTestCase {
     @MainActor
     func testPersistenceAndReuseSettingsRoundTrip() async throws {
         let env = try await TestStoreEnv.make(); defer { env.cleanUp() }
-        try await env.install("gemma-4-e4b-it")
+        try await env.install("stylus-4b")
         let paths = Paths(root: tempRoot.appendingPathComponent("data", isDirectory: true))
         try paths.ensureDirectories()
         let initial = Settings(composerEnhance: true)
@@ -381,7 +446,7 @@ final class EnhanceTests: XCTestCase {
         let gen = try app.store.appendGeneration(
             projectID: proj.id,
             prompt: "original user prompt",
-            rewrittenPrompt: "expanded prompt text from gemma",
+            rewrittenPrompt: "expanded prompt text from stylus",
             modelID: "krea-2-turbo",
             n: 2,
             width: 1024,
@@ -400,7 +465,7 @@ final class EnhanceTests: XCTestCase {
 
         // "Use this prompt" puts enhanced text in composer
         app.reusePrompt(gen.rewrittenPrompt!)
-        XCTAssertEqual(app.prompt, "expanded prompt text from gemma")
+        XCTAssertEqual(app.prompt, "expanded prompt text from stylus")
 
         app.shutdownOnQuit()
     }

@@ -1,11 +1,11 @@
 import Foundation
 import QuantumRewriting
 
-/// The local prompt rewriter component (Gemma 4 E4B, Apache-2.0). It is a store model (`gemma-4-e4b-it`), not a model in
+/// The local prompt rewriter component (Stylus 4B, Apache-2.0). It is a store model (`stylus-4b`), not a model in
 /// the diffusion model picker; the Models sheet installs it, the engine's `rewrite` op reads it.
 public enum Rewriter {
-    public static let storeModelId = "gemma-4-e4b-it"
-    public static let displayName = "Gemma 4 E4B"
+    public static let storeModelId = RewriterModelIds.stylus
+    public static let displayName = "Stylus 4B"
 }
 
 // MARK: - Custom rewriter folder (developer setting)
@@ -17,7 +17,7 @@ public enum Rewriter {
 /// The setting persists in UserDefaults (the keys below).
 public enum CustomRewriterFolder {
     public static let modelId = RewriterModelIds.custom
-    /// UserDefaults key: the toggle is on (the store Gemma is not required while it is).
+    /// UserDefaults key: the toggle is on (the store Stylus is not required while it is).
     public static let enabledKey = "qis.rewriter.customEnabled"
     /// UserDefaults key: the folder path (remembered while the toggle is off).
     public static let folderKey = "qis.rewriter.customFolder"

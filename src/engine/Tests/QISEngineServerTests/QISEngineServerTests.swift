@@ -152,7 +152,7 @@ private final class EngineProcess {
 
 // MARK: - Job `weights` builders (store shape: weights.models[] with logical-path file maps)
 
-/// A Gemma rewriter job: the files of a flat `mlx-community` snapshot named by their store logical paths
+/// A rewriter job: the files of a flat `mlx-community` snapshot named by their store logical paths
 /// (`model/…` for config and weights, `tokenizer/…` for the tokenizer).
 private func rewriterJob(snapshot: String, bits: Int = 4, groupSize: Int = 64) -> [String: Any] {
     var files: [String: Any] = [
@@ -165,7 +165,7 @@ private func rewriterJob(snapshot: String, bits: Int = 4, groupSize: Int = 64) -
         files["model/" + name] = snapshot + "/" + name
     }
     if names.isEmpty { files["model/model.safetensors"] = snapshot + "/model.safetensors" }
-    return ["models": [["modelId": "gemma-4-e4b-it", "variant": "q\(bits)", "bits": bits, "groupSize": groupSize, "files": files] as [String: Any]]]
+    return ["models": [["modelId": "stylus-4b", "variant": "q\(bits)", "bits": bits, "groupSize": groupSize, "files": files] as [String: Any]]]
 }
 
 /// An on-device conversion input (`convert` `weights`): upstream repo paths -> files.
@@ -246,7 +246,7 @@ final class QISEngineServerTests: XCTestCase {
         XCTAssertEqual(ready["protocol"] as? Int, 1)
         XCTAssertNotNil(ready["pid"] as? Int)
         let families = try XCTUnwrap(ready["families"] as? [String])
-        XCTAssertEqual(Set(families), Set(["krea2", "ideogram46", "h3image", "qwen21", "flux3", "anima", "fibo2", "moss", "ltx25"]))
+        XCTAssertEqual(Set(families), Set(["krea2", "ideogram46", "h3image", "qwen21", "flux3", "anima", "fibo2", "moss", "ltx25", "wan22"]))
 
         try engine.sendRaw("this is not json\n")
         let err = try XCTUnwrap(try engine.nextEvent(timeout: 5.0))
@@ -1137,8 +1137,11 @@ final class QISEngineServerTests: XCTestCase {
             .deletingLastPathComponent() // QISEngineServerTests
             .deletingLastPathComponent() // Tests
             .appendingPathComponent("QISEngineTests/Fixtures", isDirectory: true)
-        let names = try FileManager.default.contentsOfDirectory(atPath: fixtures.path).filter { $0.hasSuffix(".json") }.sorted()
-        XCTAssertEqual(names.count, 14, "\(names)")
+        let names = try FileManager.default.contentsOfDirectory(atPath: fixtures.path).filter { $0.hasSuffix(".json") && $0 != "rewrite-requests.json" }.sorted()   // rewrite-requests.json is a table of cases (RewriteRequestFixtureTests), not one request
+        XCTAssertEqual(names.count, 15, "\(names)")   // 14 before generate-wan22.json
+        // the wan22 fixture's first frame is checked for existence before the weights: a real (tiny) file stands in
+        let firstFrame = tempDir.appendingPathComponent("golden-first.png")
+        try Data([0x89]).write(to: firstFrame)
 
         let exe = try engineExecutableURL()
         let engine = try EngineProcess(executableURL: exe)
@@ -1149,6 +1152,7 @@ final class QISEngineServerTests: XCTestCase {
         for name in names {
             let text = try String(contentsOf: fixtures.appendingPathComponent(name), encoding: .utf8)
                 .replacingOccurrences(of: "$STORE", with: tempDir.appendingPathComponent("no-store").path)
+                .replacingOccurrences(of: "/tmp/qis-golden-first.png", with: firstFrame.path)
             let request = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
             try engine.sendJSON(request)
             let ev = try XCTUnwrap(try engine.nextEvent(), name)

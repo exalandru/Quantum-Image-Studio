@@ -105,12 +105,30 @@
       "role": "Text, first and last frame · with sound"
     },
     {
-      "modelId": "gemma-4-e4b-it",
+      "modelId": "wan-2.2-ti2v-5b",
       "minRelease": 2,
       "defaultVariant": "q8",
       "optional": true,
+      "section": "Video models",
+      "sectionHint": "install the ones you make clips with",
+      "role": "Text or first image to video · no sound · Apache-2.0"
+    },
+    {
+      "modelId": "wan-2.2-i2v-a14b",
+      "minRelease": 2,
+      "defaultVariant": "q8",
+      "optional": true,
+      "section": "Video models",
+      "sectionHint": "install the ones you make clips with",
+      "role": "First image to video · 4-step Lightning · no sound · Apache-2.0"
+    },
+    {
+      "modelId": "stylus-4b",
+      "minRelease": 1,
+      "defaultVariant": "q8",
+      "optional": true,
       "section": "Enhance",
-      "role": "Prompt rewriter for Enhance (writes the JSON caption of Ideogram 4.6 Dev)"
+      "role": "Prompt rewriter for Enhance (images and video)"
     }
   ]
 }

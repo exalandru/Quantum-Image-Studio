@@ -179,6 +179,7 @@ enum Theme {
         case .moss: return Color(red: 0.36, green: 0.78, blue: 0.56)
         case .realesrgan: return modelEsr
         case .ltx25: return Color(red: 0.42, green: 0.55, blue: 0.95)
+        case .wan22: return Color(red: 0.29, green: 0.87, blue: 0.50)     // the accepted mockup's `--m-ti2v` #4ade80
         case .sd35, .unknown: return muted
         }
     }
@@ -195,12 +196,15 @@ enum Theme {
         case .moss: return "M"
         case .realesrgan: return "R"
         case .ltx25: return "L"
+        case .wan22: return "W"
         case .sd35, .unknown: return "M"
         }
     }
 
     static func modelColor(forModelID id: String) -> Color {
-        modelColor(for: Catalogue.resolveForHistory(modelID: id).family)
+        // the mockup gives the A14B row its own accent (`--m-a14b` #a78bfa) next to TI2V-5B's green
+        if id == VideoCatalogue.wanI2VStoreModelID { return Color(red: 0.655, green: 0.545, blue: 0.98) }
+        return modelColor(for: Catalogue.resolveForHistory(modelID: id).family)
     }
 }
 

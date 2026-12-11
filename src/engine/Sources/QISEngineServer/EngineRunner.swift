@@ -23,7 +23,7 @@ final class EngineRunner {
     /// Marks the engine free (the host's next request is accepted, not `busy`). Called right before a generate's terminal event is
     /// written, after the residency announcements.
     var freeEngine: () -> Void = {}
-    /// Separate resident slot for the local prompt rewriter LLM (Gemma 4 E4B, ~4.9 GB).
+    /// Separate resident slot for the local prompt rewriter LLM (Stylus 4B, 4.9-7.5 GB by variant).
     /// Released on `unload`, `convert`, engine idle exit, before `h3image`, or on Macs with < 48 GB RAM
     /// when a diffusion model needs the memory.
     private var residentRewriter: ResidentRewriter?
@@ -152,7 +152,7 @@ final class EngineRunner {
     }
 
     private func acquireRewriter(id: String, model: JobModel) async throws -> PromptRewriterSession {
-        // The key carries the model id: the store Gemma and a custom-folder rewriter are different residents.
+        // The key carries the model id: the store Stylus and a custom-folder rewriter are different residents.
         let key = "\(model.modelId)/\(model.bits)/\(model.groupSize)/\(model.files.signature)"
         if let existing = residentRewriter, existing.key == key {
             return existing.session
@@ -225,6 +225,10 @@ final class EngineRunner {
     func run(_ req: GenerateRequest, shouldCancel: @escaping () -> Bool) {
         if req.family == .ltx25 {
             runVideo(req, shouldCancel: shouldCancel)
+            return
+        }
+        if req.family == .wan22 {
+            runWan(req, shouldCancel: shouldCancel)
             return
         }
         let reqStart = CFAbsoluteTimeGetCurrent()
@@ -466,6 +470,9 @@ final class EngineRunner {
 
             case .ltx25:
                 throw RequestValidationError(id: req.id, code: .internal, message: "ltx25 generates clips (runVideo)")
+
+            case .wan22:
+                throw RequestValidationError(id: req.id, code: .internal, message: "wan22 generates clips (runWan)")
 
             case .moss:
                 let pipeline = try acquireMoss(weights: req.weights)

@@ -11,6 +11,8 @@ public enum ModelFamily: String, Codable, Equatable, Sendable, CaseIterable {
     case moss
     /// Video (`VideoCatalogue`); not in `Catalogue.models`.
     case ltx25
+    /// Video: Wan 2.2 (TI2V-5B, I2V-A14B Lightning; T2V-A14B has an engine but no row in the accepted mockup).
+    case wan22
     case realesrgan
     case qwen
     case sd35
