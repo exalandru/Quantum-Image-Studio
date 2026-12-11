@@ -151,4 +151,29 @@ final class ContentFilterRunnerTests: XCTestCase {
         XCTAssertTrue(runner.isResident)
         runner.release()
     }
+
+    /// The app hands the engine the store's content-addressed blob: `blobs/sha256/22/2278…`, NO extension (the store layout is
+    /// built from the real manifest in a temp root; the owner's store is never touched). MLX refuses such a path ("Unknown
+    /// extension"), which held every image as "could not check". Same request path as the app: `ContentFilterRunner` on the blob.
+    func testRealClassifierLoadsTheStoreBlobWithoutExtension() throws {
+        guard let weights = weightsURL() else { throw XCTSkip("content-filter weights not found") }
+        let file = weights.hasDirectoryPath || !weights.path.hasSuffix(".safetensors") ? weights.appendingPathComponent("model.safetensors") : weights
+        guard FileManager.default.fileExists(atPath: file.path) else { throw XCTSkip("no model.safetensors at \(weights.path)") }
+        let image = URL(fileURLWithPath: "$QUANTUM_DEV_DATA/Projects/Quantum-Suite/QuantumKit/ContentFilter/Tests/ContentFilterTests/Fixtures/images/cm_164376982.png")
+        guard FileManager.default.fileExists(atPath: image.path) else { throw XCTSkip("fixture missing") }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("qis-cf-store-\(UUID().uuidString)")
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let sha = "2278b48373d75c4f6e410a0d6a63c3756878e000adf0213d8bde47e1976d5f37"
+        let blobDir = root.appendingPathComponent("blobs/sha256/\(sha.prefix(2))")
+        try FileManager.default.createDirectory(at: blobDir, withIntermediateDirectories: true)
+        let blob = blobDir.appendingPathComponent(sha)
+        try FileManager.default.copyItem(at: file, to: blob)   // a copy: never the owner's store
+        XCTAssertEqual(blob.pathExtension, "")
+        Memory.memoryLimit = 8 << 30
+        let runner = ContentFilterRunner()
+        let v = runner.verdict(forImageAt: image, spec: ContentFilterSpec(weights: blob.path))
+        guard case .clean(let score) = v else { return XCTFail("blob path: \(v)") }
+        XCTAssertLessThan(score, 0.5)
+        runner.release()
+    }
 }

@@ -3,6 +3,11 @@ import QISUI
 import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// A model downloading: warn first (Quit pauses it, the next launch offers Resume; Keep downloading stays).
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        MainActor.assumeIsolated { AppModel.shared.models.terminateReply() }
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         MainActor.assumeIsolated {
             AppModel.shared.shutdownOnQuit()

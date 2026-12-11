@@ -440,6 +440,9 @@ public final class AppModel {
         refreshAll()
         // Opens the store and fetches the catalogue once per launch (models published since the last launch, e.g. the
         // Krea styles, are otherwise unknown until the Models sheet opens).
+        // The Portal or another app changed the store: the rows reload by themselves (AppModels.observeStore); what QIS derives
+        // from the store beyond them (the installed LTX files) follows.
+        modelSource.models.onExternalChange = { [weak self] in await self?.refreshInstalledFiles() }
         Task { await modelSource.start() }
         watchContentFilterInstall()
         if let first = projects.first {
@@ -525,10 +528,14 @@ public final class AppModel {
     public func refreshWeightsAndDisk() {
         Task {
             await modelSource.reload()
-            // The installed LTX-2.5 files: the composer's Decoder row offers Quality only when its file is there.
-            if let need = ModelNeed.generation(VideoCatalogue.defaultModel, variant: nil) {
-                ltxInstalledFiles = await modelSource.installedFilePaths(for: need)
-            }
+            await refreshInstalledFiles()
+        }
+    }
+
+    /// The installed LTX-2.5 files: the composer's Decoder row offers Quality only when its file is there.
+    public func refreshInstalledFiles() async {
+        if let need = ModelNeed.generation(VideoCatalogue.defaultModel, variant: nil) {
+            ltxInstalledFiles = await modelSource.installedFilePaths(for: need)
         }
     }
 
@@ -974,8 +981,9 @@ public final class AppModel {
         switch models.activities[row.id] {
         case .downloading(let p)?: return .downloading(p.fraction)
         case .issue(let issue)?: return .failed(Self.stylesIssueText(issue))
-        case nil: break
+        case .paused?, nil: break   // a paused download is offered in the Models sheet (Resume)
         }
+        if let x = models.externalDownloads[row.id] { return .downloading(x.fraction) }   // another app is downloading it
         if stylesQueued { return .waiting }
         if let note = stylesNotice { return .failed(note) }
         return .notInstalled

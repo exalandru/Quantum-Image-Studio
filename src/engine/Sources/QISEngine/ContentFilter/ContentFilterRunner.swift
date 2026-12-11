@@ -74,6 +74,25 @@ public final class ContentFilterRunner {
     // MARK: Image
 
     public func verdict(forImageAt url: URL, spec: ContentFilterSpec) -> ContentFilterVerdict {
+        let v = imageVerdict(at: url, spec: spec)
+        Self.log("image", url, spec, v)
+        return v
+    }
+
+    /// One line per scored output on stderr (the app's engine.log): outcome, score or the exact error, weights file name.
+    /// Never the pixels or the image's directory.
+    static func log(_ kind: String, _ url: URL, _ spec: ContentFilterSpec, _ v: ContentFilterVerdict) {
+        let outcome: String
+        switch v {
+        case .clean(let s): outcome = "clean score=\(String(format: "%.4f", s))"
+        case .flagged(let s): outcome = "flagged score=\(String(format: "%.4f", s))"
+        case .failed(let m): outcome = "FAILED error=\"\(m)\""
+        }
+        let line = "qis-engine: [content-filter] \(kind) \(url.lastPathComponent): \(outcome) (threshold \(spec.threshold), weights \(URL(fileURLWithPath: spec.weights).lastPathComponent))\n"
+        FileHandle.standardError.write(Data(line.utf8))
+    }
+
+    private func imageVerdict(at url: URL, spec: ContentFilterSpec) -> ContentFilterVerdict {
         let scorer: ImageScoring
         do { scorer = try self.scorer(for: spec) } catch { return .failed(error.localizedDescription) }
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil), let image = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
@@ -102,6 +121,12 @@ public final class ContentFilterRunner {
     }
 
     public func verdict(forClipAt url: URL, frameCount: Int, fps: Int, spec: ContentFilterSpec) -> ContentFilterVerdict {
+        let v = clipVerdict(at: url, frameCount: frameCount, fps: fps, spec: spec)
+        Self.log("clip", url, spec, v)
+        return v
+    }
+
+    private func clipVerdict(at url: URL, frameCount: Int, fps: Int, spec: ContentFilterSpec) -> ContentFilterVerdict {
         let scorer: ImageScoring
         do { scorer = try self.scorer(for: spec) } catch { return .failed(error.localizedDescription) }
         let gen = AVAssetImageGenerator(asset: AVURLAsset(url: url))
