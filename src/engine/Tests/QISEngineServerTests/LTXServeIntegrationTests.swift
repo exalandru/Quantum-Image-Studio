@@ -2,13 +2,14 @@ import AVFoundation
 import Darwin
 import Foundation
 import QISEngine
+import QISTestSupport
 import XCTest
 
 /// Real `qis-engine --serve` process, family `ltx25` (converted q8 model, small shape) driven over stdin/stdout.
-/// Skips (with the reason) when the executable or the converted model is missing. The validation, ready and parent-death tests load
+/// Skips (with the reason; a failure under `QIS_REQUIRE_WEIGHTS`) when the executable or the store's `ltx-2.5-distilled` q8 is missing. The validation, ready and parent-death tests load
 /// no model and run anywhere (CPU, no weights).
 final class LTXServeIntegrationTests: XCTestCase {
-    static let converted = ProcessInfo.processInfo.environment["QIS_LTX25_CONVERTED_Q8"] ?? "$QUANTUM_DEV_DATA/QFM/models/ltx25-q8"
+    static let storeModelId = "ltx-2.5-distilled", storeVariant = "q8"
 
     /// `qis-engine` next to the test bundle in the SwiftPM products directory.
     static func engineURL() throws -> URL {
@@ -94,15 +95,12 @@ final class LTXServeIntegrationTests: XCTestCase {
         return e
     }
 
-    /// The `weights` object of a store job for a directory of converted components (logical path = path below the directory; the
-    /// width is the one the shards were written at). Test-only: the app sends the store's file map.
-    static func job(of dir: String) -> [String: Any] {
-        guard let files = try? ModelFiles(directory: URL(fileURLWithPath: dir, isDirectory: true)),
-              let shard = try? files.requiredURLs(under: "transformer/", suffix: ".safetensors").first,
-              let md = try? SafetensorsReader(url: shard).metadata else { return fakeJob() }
-        let bits = Int(md["qis_bits"] ?? md["qfm_bits"] ?? "") ?? 8
-        return ["models": [["modelId": "ltx-2.5-distilled", "variant": "q\(bits)", "bits": bits, "groupSize": 64,
-                            "files": Dictionary(uniqueKeysWithValues: files.map.map { ($0.key, $0.value.path) })] as [String: Any]]]
+    /// The `weights` object of the store job of the installed model (the file map the app sends); the fake job when it is not installed.
+    static func job() -> [String: Any] {
+        let files = QISDevStore.files(modelId: storeModelId, variant: storeVariant)
+        if files.isEmpty { return fakeJob() }
+        return ["models": [["modelId": storeModelId, "variant": storeVariant, "bits": 8, "groupSize": 64,
+                            "files": files.mapValues { $0.path }] as [String: Any]]]
     }
 
     /// A well-formed job whose files do not exist (validation tests; the weights check comes after the field checks).
@@ -115,7 +113,7 @@ final class LTXServeIntegrationTests: XCTestCase {
 
     func request(id: String, out: String, seeds: [UInt64] = [1, 2], extra: [String: Any] = [:], fake: Bool = false) -> [String: Any] {
         var r: [String: Any] = [
-            "cmd": "generate", "id": id, "family": "ltx25", "weights": fake ? Self.fakeJob() : Self.job(of: Self.converted),
+            "cmd": "generate", "id": id, "family": "ltx25", "weights": fake ? Self.fakeJob() : Self.job(),
             "prompt": "A close-up of a red fox walking through fresh snow at dawn, soft golden light.",
             "width": 384, "height": 256, "frames": 33, "fps": 24, "audio": true, "preview": true,
             "clips": seeds.enumerated().map { ["seed": $0.element, "out": "\(out)/clip-\($0.offset).mp4", "poster": "\(out)/clip-\($0.offset).jpg"] },
@@ -132,7 +130,7 @@ final class LTXServeIntegrationTests: XCTestCase {
     }
 
     func requireModel() throws {
-        try XCTSkipUnless(FileManager.default.fileExists(atPath: Self.converted + "/transformer"), "converted q8 model missing: \(Self.converted)")
+        _ = try QISDevStore.requireModel(family: "ltx25", modelId: Self.storeModelId, variant: Self.storeVariant)
     }
 
     func mp4Info(_ path: String) async throws -> (frames: Int, hasAudio: Bool, width: Int, height: Int) {

@@ -1,6 +1,7 @@
 import Foundation
 import MLX
 import XCTest
+import QISTestSupport
 @testable import QISEngine
 
 final class ConverterTests: XCTestCase {
@@ -326,27 +327,15 @@ final class ConverterTests: XCTestCase {
     /// Verifies that Krea 2 loaded from a converted q8 directory is bit-identical to at-load q8
     /// quantization using `QISQuantizationPredicate.quantizeWeight` at 512x512.
     func testBitIdenticalConvertedVsAtLoadKrea2At512() throws {
-        // The dev scratch conversion, or the one the installed app made in the user's models folder.
-        let convertedDir = ["$QUANTUM_DEV_DATA/QIS/converted/krea2/q8", "$QUANTUM_DEV_DATA/QIS/models/krea-2-turbo/q8"]
-            .map { URL(fileURLWithPath: $0, isDirectory: true) }
-            .first { FileManager.default.fileExists(atPath: $0.appendingPathComponent("qis-model.json").path) }
-            ?? URL(fileURLWithPath: "$QUANTUM_DEV_DATA/QIS/converted/krea2/q8", isDirectory: true)
-        try XCTSkipUnless(
-            FileManager.default.fileExists(atPath: convertedDir.appendingPathComponent(QISModelManifest.filename).path),
-            "Converted Krea 2 q8 not present at \(convertedDir.path)"
-        )
+        let model = try storeModel(.krea2, modelId: "krea-2-turbo", variant: "q8")
         let snap = TestPaths.snapshotRoot
-        try XCTSkipUnless(
-            FileManager.default.fileExists(atPath: snap.appendingPathComponent("turbo.safetensors").path),
-            "Original Krea 2 snapshot missing"
-        )
+        try RealWeights.require("krea2", "original snapshot (turbo.safetensors)", snap.appendingPathComponent("turbo.safetensors"), variable: "QIS_KREA2_SNAPSHOT")
 
         let prompt = "a red ceramic mug on a wooden table, studio lighting"
         let seed: UInt64 = 42
         let steps = 4
 
         // 1. Run converted q8 pipeline.
-        let model = try ConvertedOutput(directory: convertedDir).model(.krea2)
         let convPipeline = Krea2Pipeline(converted: model)
         var convDecoded: MLXArray?
         try convPipeline.generate(prompt: prompt, width: 512, height: 512, steps: steps, seeds: [seed]) { _, _, decoded, _ in
@@ -401,14 +390,7 @@ final class ConverterTests: XCTestCase {
     /// Verifies that Qwen-Image 2.1 loaded from a converted q8 directory is bit-identical to at-load q8
     /// quantization using `QISQuantizationPredicate.quantizeWeight` at 512x512.
     func testBitIdenticalConvertedVsAtLoadQwen21At512() throws {
-        let convertedDir = ["$QUANTUM_DEV_DATA/QIS/converted/qwen21/q8", "$QUANTUM_DEV_DATA/QIS/models/qwen-image-2.1/q8"]
-            .map { URL(fileURLWithPath: $0, isDirectory: true) }
-            .first { FileManager.default.fileExists(atPath: $0.appendingPathComponent("qis-model.json").path) }
-            ?? URL(fileURLWithPath: "$QUANTUM_DEV_DATA/QIS/converted/qwen21/q8", isDirectory: true)
-        try XCTSkipUnless(
-            FileManager.default.fileExists(atPath: convertedDir.appendingPathComponent(QISModelManifest.filename).path),
-            "Converted Qwen 2.1 q8 not present at \(convertedDir.path)"
-        )
+        let model = try storeModel(.qwen21, modelId: "qwen-image-2.1", variant: "q8")
         let paths = try TestPaths.requireQwen21Paths()
 
         let prompt = "a red ceramic mug on a wooden table, studio lighting"
@@ -416,7 +398,6 @@ final class ConverterTests: XCTestCase {
         let steps = 4
 
         // 1. Run converted q8 pipeline.
-        let model = try ConvertedOutput(directory: convertedDir).model(.qwen21)
         let convPipeline = Qwen21Pipeline(converted: model)
         var convDecoded: MLXArray?
         try convPipeline.generate(prompt: prompt, width: 512, height: 512, steps: steps, guidance: 1.0, seeds: [seed]) { _, _, decoded, _ in

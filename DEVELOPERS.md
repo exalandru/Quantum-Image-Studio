@@ -43,10 +43,7 @@ make help         # all targets
 `src/app/Makefile` is the app's own entry point (`make app` assembles `dist/Quantum Image Studio.app`: app binary, `qis-engine`,
 `mlx.metallib` (MLX needs it next to the engine binary), `footprints.json`, `quantum-requirements.json`, `rewrite/` prompts, icon, ad-hoc signature).
 
-Tests that need real weights, goldens or a built release engine **skip with a message** when those are absent. Paths come
-from environment variables, e.g. `QIS_GOLDENS`, `QIS_KREA2_SNAPSHOT`, `QIS_QWEN21_SNAPSHOT`, `QIS_H3IMAGE_SNAPSHOT`,
-`QIS_H3_TEXT_ENCODER` (optional dev text encoder for H3), `QIS_REPO_ROOT` (qis-verify).
-Some defaults point at the author's machine under `$QUANTUM_DEV_DATA/...`; override them or let the tests skip.
+Real-weight and golden tests: see "Real-weight tests" below. `QIS_REPO_ROOT` is read by qis-verify.
 `QIS_DATA_ROOT` redirects app data; `QP_STORE_ROOT` redirects the model store (otherwise QuantumKit's `StoreLocation` decides: the per-user Library); `QIS_FAKE_RAM_GB` fakes the Mac's memory for
 the precision recommendation (`Footprints.swift`).
 
@@ -54,6 +51,21 @@ README screenshots (`assets/screenshots/*.png`) are captured from a COPY of a re
 (`sqlite3 qis.db ".backup <copy>/qis.db"` plus `images/`, `thumbnails/`, `settings.json` with `sidebarWidth` 280):
 `QIS_DATA_ROOT=<copy> qis-verify --readme-shots "<project title prefix>" <out-dir>` writes `prompts.png`, `gallery.png`
 and `light-table.png` at 1440x900 for the matching project with the most generations.
+
+## Real-weight tests
+
+One data root, `$QUANTUM_DEV_DATA/QIS`; every default has one variable (`src/engine/Tests/QISTestSupport/RealWeights.swift` is the only place that knows the layout):
+
+| What | Variable | Default |
+|---|---|---|
+| goldens, one folder per family (`ltx25`, `ideogram46`, ...) | `QIS_GOLDENS` | `$QUANTUM_DEV_DATA/QIS/goldens` |
+| upstream checkpoints, one folder per family (`krea2`, `qwen21`, `fibo2/dev`, `fibo2/edit-turbo`, `ltx25/LTX-2.5`, ...) | `QIS_WEIGHTS`; a family's own folder: `QIS_<FAMILY>_SNAPSHOT`, `QIS_LTX25_REF`, `QIS_LTX25_TOKENIZER` | `$QUANTUM_DEV_DATA/QIS/weights` |
+| converted models of published families (Krea 2, Qwen 2.1, LTX-2.5, Gemma rewriter) | the shared model store: `QP_STORE_ROOT`, else `~/Library/Application Support/com.exalandru.common` (blobs where its `store.json` says) | read-only, installed by the Portal |
+| converted model of an unpublished family (Ideogram 4.6) | `QIS_IDEOGRAM46_CONVERTED` | `$QUANTUM_DEV_DATA/QIS/converted/ideogram46-parity` |
+| H3-Image text-encoder folder (the snapshot carries only the index) | `QIS_H3_TEXT_ENCODER` | none |
+| Stylus quant (unpublished) | `QIS_STYLUS_DIR` | `$QUANTUM_DEV_DATA/QuantumStylus/quants/Stylus-4B-q8` |
+
+A missing prerequisite never passes silently: the test skips with a message naming the family, the missing path and the variable that sets it. With `QIS_REQUIRE_WEIGHTS=1` (all families) or `QIS_REQUIRE_WEIGHTS=ltx25,krea2` the same condition **fails**. `make test-engine-real FAMILY=<name>` runs one family's real-weight classes in that strict mode through `scripts/swift-test-guarded.sh` (families: see `make help`). A green run proves nothing about a family unless it was run strict. Skips that are not data (the `qis-engine` binary not built, a repo fixture) stay plain skips.
 
 ## Goldens (how parity is proven)
 
@@ -63,8 +75,8 @@ goldens dumped from the reference, stage by stage (text encoder, transformer ste
 - `tools/goldens/setup-venv.sh` builds `build/goldens-venv` (mflux 0.19 on MLX core 0.32.4, the core mlx-swift embeds;
   a different core changes bf16 results), `build/goldens-venv-mflux024` (FLUX 3) and `build/goldens-venv-ltx` (LTX-2.5,
   `setup-venv.sh:37`).
-- `tools/goldens/<family>_capture.py --out <goldens dir>/<family>` writes `.safetensors` goldens; the Swift parity
-  tests load them through `Goldens` (`QIS_GOLDENS`).
+- `tools/goldens/<family>_capture.py --out <QIS_GOLDENS>/<family>` writes the goldens (`.safetensors`; LTX-2.5: `.npy`); the Swift parity
+  tests read them from `QIS_GOLDENS`.
 - Families without an mflux implementation (Anima, Qwen-Image 2.1) use the frozen reference port of the retired
   QDS server in `tools/goldens/reference/qds/`. Run those capture scripts with `PYTHONPATH=tools/goldens/reference`.
 - `fit_latent_rgb.py` fits the latent-to-RGB projection used for live previews from the goldens.

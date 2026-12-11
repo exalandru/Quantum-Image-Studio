@@ -1,12 +1,15 @@
 import Foundation
 import MLX
 import XCTest
+import QISTestSupport
 @testable import QISEngine
 
 /// Parity of the Ideogram 4.6 port against the PyTorch reference (`tools/goldens/ideogram46_capture.py`).
 ///
 /// Two kinds of tests, both loading the converted q8 model (`QIS_IDEOGRAM46_CONVERTED`, a directory written by `qis-bench convert
-/// ideogram46`) and goldens (`QIS_GOLDENS`, default `$QUANTUM_DEV_DATA/QIS/goldens`, subfolder `ideogram46/`); each skips when one is absent.
+/// ideogram46`; default `$QUANTUM_DEV_DATA/QIS/converted/ideogram46-parity`: the family is not published, so there is no store model) and
+/// goldens (`QIS_GOLDENS`, default `$QUANTUM_DEV_DATA/QIS/goldens`, subfolder `ideogram46/`); each skips when one is absent
+/// (fails with `QIS_REQUIRE_WEIGHTS=1` or `=ideogram46`).
 /// They load real weights and need the GPU: do not run them while a training job holds it.
 ///  - `...ExactAgainstQ8Twin` (float32 compute, relative L2 1e-5, the Ideogram 4 precedent's tolerance for exact weights): the port against the
 ///    official reference run in float32 on the CPU with the weights of the converted model (`golden/exact/`). This is the proof of correctness:
@@ -15,6 +18,13 @@ import XCTest
 ///    bf16 noise of the official run itself (see the `...NoiseBound` constants); layout, scheduler and end to end are exact or visual checks.
 final class Ideogram46ParityTests: XCTestCase {
     private static let goldenDir = "ideogram46/"
+
+    /// `$QIS_IDEOGRAM46_CONVERTED`, else the q8 parity conversion `qis-bench convert ideogram46` wrote.
+    static var convertedDirectory: URL {
+        let path = ProcessInfo.processInfo.environment["QIS_IDEOGRAM46_CONVERTED"].flatMap { $0.isEmpty ? nil : $0 }
+            ?? "$QUANTUM_DEV_DATA/QIS/converted/ideogram46-parity"
+        return URL(fileURLWithPath: path, isDirectory: true)
+    }
 
     private static var cachedTransformer: Ideogram46Transformer?
     private static var cachedVAE: Flux2VAE?
@@ -42,13 +52,9 @@ final class Ideogram46ParityTests: XCTestCase {
     }
 
     private func convertedModel() throws -> QISStoreModel {
-        guard let path = ProcessInfo.processInfo.environment["QIS_IDEOGRAM46_CONVERTED"], !path.isEmpty else {
-            throw XCTSkip("QIS_IDEOGRAM46_CONVERTED is not set (directory written by `qis-bench convert ideogram46`)")
-        }
-        let dir = URL(fileURLWithPath: path, isDirectory: true)
-        guard FileManager.default.fileExists(atPath: dir.appendingPathComponent(QISModelManifest.filename).path) else {
-            throw XCTSkip("no \(QISModelManifest.filename) in \(path)")
-        }
+        let dir = Self.convertedDirectory
+        try RealWeights.require("ideogram46", "converted q8 model (\(QISModelManifest.filename))",
+                                dir.appendingPathComponent(QISModelManifest.filename), variable: "QIS_IDEOGRAM46_CONVERTED")
         let record = try JSONDecoder().decode(QISModelManifest.self, from: Data(contentsOf: dir.appendingPathComponent(QISModelManifest.filename)))
         return QISStoreModel(family: .ideogram46, files: try ModelFiles(directory: dir), bits: record.bits, groupSize: record.groupSize)
     }
@@ -244,8 +250,7 @@ final class Ideogram46ParityTests: XCTestCase {
 
     func testEndToEndFromGoldenNoise() throws {
         let g = try golden("t2i_512.sampler.safetensors")
-        let png = TestPaths.goldenURL(Self.goldenDir + "t2i_512.png")
-        guard FileManager.default.fileExists(atPath: png.path) else { throw XCTSkip("golden image missing: \(png.path)") }
+        let png = try RealWeights.golden("ideogram46", Self.goldenDir + "t2i_512.png")
         let model = try convertedModel()
         let pipeline = Ideogram46Pipeline(converted: model)
         var produced: RGBImageU8?
@@ -536,7 +541,3 @@ extension Ideogram46Scheduler {
     static func stepIntervalsForParity() -> [Float] { (try? makeStepIntervals(numSteps: 12)) ?? [] }
 }
 
-extension TestPaths {
-    /// URL of a golden file (the file may be absent).
-    static func goldenURL(_ relativePath: String) -> URL { Goldens.url(for: relativePath) }
-}

@@ -1,5 +1,6 @@
 import MLX
 import XCTest
+import QISTestSupport
 @testable import QISEngine
 
 /// First/last-frame image conditioning against the official pipeline pieces (`venc/`, `cond/` goldens, fp32, small
@@ -11,8 +12,7 @@ final class LTXConditioningParityTests: XCTestCase {
     static var dit: LTXDiT?
 
     func png(_ name: String) throws -> StillImage {
-        let url = Goldens.directory.appendingPathComponent("venc/\(name).png")
-        try XCTSkipUnless(FileManager.default.fileExists(atPath: url.path), "golden image missing: \(url.path)")
+        let url = try RealWeights.golden("ltx25", "ltx25/venc/\(name).png")
         return try StillImage.load(url: url)
     }
 
@@ -95,8 +95,7 @@ final class LTXConditioningParityTests: XCTestCase {
             Self.dit = dit
         }
         let sigma: Float = 1.0
-        let dd = Goldens.directory.appendingPathComponent("dit")
-        try XCTSkipUnless(FileManager.default.fileExists(atPath: dd.path), "dit goldens missing")
+        _ = try RealWeights.golden("ltx25", "ltx25/dit")
         let al = try LTXTestSupport.golden("dit/in_audio_latent"), cv = try LTXTestSupport.golden("dit/in_ctx_video").expandedDimensions(axis: 0)
         let ca = try LTXTestSupport.golden("dit/in_ctx_audio").expandedDimensions(axis: 0)
         let vm = LTXModality(latent: s.state.latent, sigma: sigma, timesteps: s.timesteps(sigma: sigma), context: cv, mids: s.mids,

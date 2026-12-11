@@ -49,7 +49,7 @@ public final class LTXWeights {
     public var tensors: [String: MLXArray] { store.tensors }
 
     /// The tensor `prefix + key`. A missing weight is a programming/packaging error (the job's files were checked before), so it
-    /// stops the process like the QFM engine did.
+    /// stops the process.
     public subscript(_ key: String) -> MLXArray {
         do { return try store.take(prefix + key) } catch { fatalError("missing weight: \(prefix + key)") }
     }

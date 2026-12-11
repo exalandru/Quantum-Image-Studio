@@ -1,6 +1,7 @@
 import Foundation
 import MLX
 import XCTest
+import QISTestSupport
 @testable import QISEngine
 
 enum TestSupport {
@@ -37,8 +38,7 @@ enum TestSupport {
 
 enum TestPaths {
     static let snapshotRoot = URL(
-        fileURLWithPath: ProcessInfo.processInfo.environment["QIS_KREA2_SNAPSHOT"]
-            ?? "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--krea--Krea-2-Turbo/snapshots/98e0fe118d17c9e3547fbb2e25acdbae2cadf7c7",
+        fileURLWithPath: RealWeights.originals(variable: "QIS_KREA2_SNAPSHOT", subpath: "krea2").path,
         isDirectory: true
     )
 
@@ -64,8 +64,7 @@ enum TestPaths {
     )
 
     static let ideogram4SnapshotRoot = URL(
-        fileURLWithPath: ProcessInfo.processInfo.environment["QIS_IDEOGRAM4_SNAPSHOT"]
-            ?? "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--ideogram-ai--ideogram-4-fp8/snapshots/ee79a7237b519f1402ceacf952f30c8a31ec5073",
+        fileURLWithPath: RealWeights.originals(variable: "QIS_IDEOGRAM4_SNAPSHOT", subpath: "ideogram4").path,
         isDirectory: true
     )
 
@@ -74,8 +73,7 @@ enum TestPaths {
     }
 
     static let h3ImageSnapshotRoot = URL(
-        fileURLWithPath: ProcessInfo.processInfo.environment["QIS_H3IMAGE_SNAPSHOT"]
-            ?? "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--MiniMaxAI--MiniMax-H3-Image/snapshots/8ced60068623def5b74b4d10558117cb61d6482d",
+        fileURLWithPath: RealWeights.originals(variable: "QIS_H3IMAGE_SNAPSHOT", subpath: "h3image").path,
         isDirectory: true
     )
 
@@ -92,74 +90,46 @@ enum TestPaths {
     static func requireH3TextEncoderShards() throws -> H3ImageModelPaths {
         let p = try requireH3ImagePaths()
         let shard = p.textEncoderDirectory.appendingPathComponent("model-00001-of-00014.safetensors")
-        try XCTSkipUnless(
-            FileManager.default.fileExists(atPath: shard.path),
-            "H3-Image text encoder shards missing in \(p.textEncoderDirectory.path); set QIS_H3_TEXT_ENCODER to a text_encoder directory"
-        )
+        try RealWeights.require("h3image", "H3-Image text encoder shards", shard, variable: "QIS_H3_TEXT_ENCODER")
         return p
     }
 
     static func requireVAEWeights() throws -> URL {
-        try XCTSkipUnless(
-            FileManager.default.fileExists(atPath: vaeWeightsURL.path),
-            "VAE weights missing: \(vaeWeightsURL.path)"
-        )
+        try RealWeights.require("krea2", "VAE weights", vaeWeightsURL, variable: "QIS_VAE_WEIGHTS")
         return vaeWeightsURL
     }
 
     static func requireTextEncoderWeights() throws -> URL {
-        try XCTSkipUnless(
-            FileManager.default.fileExists(atPath: textEncoderWeightsURL.path),
-            "Text encoder weights missing: \(textEncoderWeightsURL.path)"
-        )
+        try RealWeights.require("krea2", "Text encoder weights", textEncoderWeightsURL, variable: "QIS_TEXT_ENCODER_WEIGHTS")
         return textEncoderWeightsURL
     }
 
     static func requireTokenizerDirectory() throws -> URL {
-        try XCTSkipUnless(
-            FileManager.default.fileExists(atPath: tokenizerDirectoryURL.appendingPathComponent("tokenizer.json").path),
-            "Tokenizer directory missing: \(tokenizerDirectoryURL.path)"
-        )
+        try RealWeights.require("krea2", "Tokenizer directory", tokenizerDirectoryURL.appendingPathComponent("tokenizer.json"), variable: "QIS_TOKENIZER_DIR")
         return tokenizerDirectoryURL
     }
 
     static func requireTransformerWeights() throws -> URL {
-        try XCTSkipUnless(
-            FileManager.default.fileExists(atPath: transformerWeightsURL.path),
-            "Transformer weights missing: \(transformerWeightsURL.path)"
-        )
+        try RealWeights.require("krea2", "Transformer weights", transformerWeightsURL, variable: "QIS_TRANSFORMER_WEIGHTS")
         return transformerWeightsURL
     }
 
     static func requireIdeogram4Paths() throws -> Ideogram4ModelPaths {
         let p = ideogram4Paths
-        try XCTSkipUnless(
-            FileManager.default.fileExists(atPath: p.conditionalTransformerURL.path),
-            "Ideogram 4 weights missing: \(p.conditionalTransformerURL.path)"
-        )
+        try RealWeights.require("ideogram4", "Ideogram 4 weights", p.conditionalTransformerURL, variable: "QIS_IDEOGRAM4_SNAPSHOT")
         return p
     }
 
     static func requireH3ImagePaths() throws -> H3ImageModelPaths {
         let p = h3ImagePaths
-        try XCTSkipUnless(
-            FileManager.default.fileExists(atPath: p.transformerDirectory.appendingPathComponent("diffusion_pytorch_model.safetensors.index.json").path),
-            "H3-Image transformer weights missing: \(p.transformerDirectory.path)"
-        )
-        try XCTSkipUnless(
-            FileManager.default.fileExists(atPath: p.vaeURL.path),
-            "H3-Image VAE weights missing: \(p.vaeURL.path)"
-        )
-        try XCTSkipUnless(
-            FileManager.default.fileExists(atPath: p.textEncoderDirectory.appendingPathComponent("model.safetensors.index.json").path),
-            "H3-Image text encoder weights missing: \(p.textEncoderDirectory.path); set QIS_H3_TEXT_ENCODER to a text_encoder directory to run the H3 tests"
-        )
+        try RealWeights.require("h3image", "H3-Image transformer weights", p.transformerDirectory.appendingPathComponent("diffusion_pytorch_model.safetensors.index.json"), variable: "QIS_H3IMAGE_SNAPSHOT")
+        try RealWeights.require("h3image", "H3-Image VAE weights", p.vaeURL, variable: "QIS_H3IMAGE_SNAPSHOT")
+        try RealWeights.require("h3image", "H3-Image text encoder weights", p.textEncoderDirectory.appendingPathComponent("model.safetensors.index.json"), variable: "QIS_H3_TEXT_ENCODER")
         return p
     }
 
     static let qwen21SnapshotRoot = URL(
-        fileURLWithPath: ProcessInfo.processInfo.environment["QIS_QWEN21_SNAPSHOT"]
-            ?? "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--Qwen--Qwen-Image-2.1/snapshots/d26bb61231c349cf6b7896fa83353113880e1ba3",
+        fileURLWithPath: RealWeights.originals(variable: "QIS_QWEN21_SNAPSHOT", subpath: "qwen21").path,
         isDirectory: true
     )
 
@@ -169,28 +139,15 @@ enum TestPaths {
 
     static func requireQwen21Paths() throws -> Qwen21ModelPaths {
         let p = qwen21Paths
-        try XCTSkipUnless(
-            FileManager.default.fileExists(atPath: p.transformerDirectory.appendingPathComponent("diffusion_pytorch_model.safetensors.index.json").path),
-            "Qwen21 transformer weights missing: \(p.transformerDirectory.path)"
-        )
-        try XCTSkipUnless(
-            FileManager.default.fileExists(atPath: p.textEncoderDirectory.appendingPathComponent("model.safetensors.index.json").path),
-            "Qwen21 text encoder weights missing: \(p.textEncoderDirectory.path)"
-        )
-        try XCTSkipUnless(
-            FileManager.default.fileExists(atPath: p.processorDirectory.appendingPathComponent("tokenizer.json").path),
-            "Qwen21 processor missing: \(p.processorDirectory.path)"
-        )
-        try XCTSkipUnless(
-            FileManager.default.fileExists(atPath: p.vaeURL.path),
-            "Qwen21 VAE weights missing: \(p.vaeURL.path)"
-        )
+        try RealWeights.require("qwen21", "Qwen21 transformer weights", p.transformerDirectory.appendingPathComponent("diffusion_pytorch_model.safetensors.index.json"), variable: "QIS_QWEN21_SNAPSHOT")
+        try RealWeights.require("qwen21", "Qwen21 text encoder weights", p.textEncoderDirectory.appendingPathComponent("model.safetensors.index.json"), variable: "QIS_QWEN21_SNAPSHOT")
+        try RealWeights.require("qwen21", "Qwen21 processor", p.processorDirectory.appendingPathComponent("tokenizer.json"), variable: "QIS_QWEN21_SNAPSHOT")
+        try RealWeights.require("qwen21", "Qwen21 VAE weights", p.vaeURL, variable: "QIS_QWEN21_SNAPSHOT")
         return p
     }
 
     static let flux3SnapshotRoot = URL(
-        fileURLWithPath: ProcessInfo.processInfo.environment["QIS_FLUX3_SNAPSHOT"]
-            ?? "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--black-forest-labs--flux-3-image-klein/snapshots/3b767ff9b5261d71645e2ec49d87d298d955238d",
+        fileURLWithPath: RealWeights.originals(variable: "QIS_FLUX3_SNAPSHOT", subpath: "flux3").path,
         isDirectory: true
     )
 
@@ -200,28 +157,15 @@ enum TestPaths {
 
     static func requireFlux3Paths() throws -> Flux3ModelPaths {
         let p = flux3Paths
-        try XCTSkipUnless(
-            FileManager.default.fileExists(atPath: p.transformerDirectory.appendingPathComponent("diffusion_pytorch_model.safetensors.index.json").path),
-            "FLUX 3 transformer weights missing: \(p.transformerDirectory.path)"
-        )
-        try XCTSkipUnless(
-            FileManager.default.fileExists(atPath: p.textEncoderDirectory.appendingPathComponent("model.safetensors.index.json").path),
-            "FLUX 3 text encoder weights missing: \(p.textEncoderDirectory.path)"
-        )
-        try XCTSkipUnless(
-            FileManager.default.fileExists(atPath: p.textEncoderDirectory.appendingPathComponent("tokenizer.json").path),
-            "FLUX 3 tokenizer missing: \(p.textEncoderDirectory.path)"
-        )
-        try XCTSkipUnless(
-            FileManager.default.fileExists(atPath: p.vaeURL.path),
-            "FLUX 3 VAE weights missing: \(p.vaeURL.path)"
-        )
+        try RealWeights.require("flux3", "FLUX 3 transformer weights", p.transformerDirectory.appendingPathComponent("diffusion_pytorch_model.safetensors.index.json"), variable: "QIS_FLUX3_SNAPSHOT")
+        try RealWeights.require("flux3", "FLUX 3 text encoder weights", p.textEncoderDirectory.appendingPathComponent("model.safetensors.index.json"), variable: "QIS_FLUX3_SNAPSHOT")
+        try RealWeights.require("flux3", "FLUX 3 tokenizer", p.textEncoderDirectory.appendingPathComponent("tokenizer.json"), variable: "QIS_FLUX3_SNAPSHOT")
+        try RealWeights.require("flux3", "FLUX 3 VAE weights", p.vaeURL, variable: "QIS_FLUX3_SNAPSHOT")
         return p
     }
 
     static let animaSnapshotRoot = URL(
-        fileURLWithPath: ProcessInfo.processInfo.environment["QIS_ANIMA_SNAPSHOT"]
-            ?? "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--circlestone-labs--Anima/snapshots/6e0b2da2112573380abfb6a1435a60a994b254f2",
+        fileURLWithPath: RealWeights.originals(variable: "QIS_ANIMA_SNAPSHOT", subpath: "anima").path,
         isDirectory: true
     )
 
@@ -233,40 +177,28 @@ enum TestPaths {
 
     static func requireAnimaPaths() throws -> AnimaModelPaths {
         let p = animaPaths
-        try XCTSkipUnless(
-            FileManager.default.fileExists(atPath: p.aestheticTransformerURL.path),
-            "Anima aesthetic weights missing: \(p.aestheticTransformerURL.path)"
-        )
-        try XCTSkipUnless(
-            FileManager.default.fileExists(atPath: p.turboTransformerURL.path),
-            "Anima turbo weights missing: \(p.turboTransformerURL.path)"
-        )
-        try XCTSkipUnless(
-            FileManager.default.fileExists(atPath: p.textEncoderURL.path),
-            "Anima text encoder weights missing: \(p.textEncoderURL.path)"
-        )
-        try XCTSkipUnless(
-            FileManager.default.fileExists(atPath: p.qwenTokenizerDirectory.appendingPathComponent("tokenizer.json").path),
-            "Anima Qwen tokenizer missing: \(p.qwenTokenizerDirectory.path)"
-        )
-        try XCTSkipUnless(
-            FileManager.default.fileExists(atPath: p.t5TokenizerDirectory.appendingPathComponent("tokenizer.json").path),
-            "Anima T5 tokenizer missing: \(p.t5TokenizerDirectory.path)"
-        )
-        try XCTSkipUnless(
-            FileManager.default.fileExists(atPath: p.vaeURL.path),
-            "Anima VAE weights missing: \(p.vaeURL.path)"
-        )
+        try RealWeights.require("anima", "Anima aesthetic weights", p.aestheticTransformerURL, variable: "QIS_ANIMA_SNAPSHOT")
+        try RealWeights.require("anima", "Anima turbo weights", p.turboTransformerURL, variable: "QIS_ANIMA_SNAPSHOT")
+        try RealWeights.require("anima", "Anima text encoder weights", p.textEncoderURL, variable: "QIS_ANIMA_SNAPSHOT")
+        try RealWeights.require("anima", "Anima Qwen tokenizer", p.qwenTokenizerDirectory.appendingPathComponent("tokenizer.json"), variable: "QIS_ANIMA_SNAPSHOT")
+        try RealWeights.require("anima", "Anima T5 tokenizer", p.t5TokenizerDirectory.appendingPathComponent("tokenizer.json"), variable: "QIS_ANIMA_SNAPSHOT")
+        try RealWeights.require("anima", "Anima VAE weights", p.vaeURL, variable: "QIS_ANIMA_SNAPSHOT")
         return p
     }
 
+    /// A safetensors golden below `QIS_GOLDENS` (the first path component is the family folder); a missing file is a
+    /// skip, or a failure in strict mode.
     static func loadGolden(_ relativePath: String) throws -> [String: MLXArray] {
-        do {
-            return try Goldens.load(relativePath)
-        } catch GoldensError.missing(let url) {
-            throw XCTSkip("golden missing: \(url.path)")
-        }
+        let family = String(relativePath.split(separator: "/").first ?? "goldens")
+        return try loadSafetensors(RealWeights.golden(family, relativePath))
     }
+}
+
+/// An installed model of the shared store as the app hands it to the engine: the manifest's logical paths and the width
+/// of its variant (`q8` -> 8, group size 64). Skips (fails in strict mode) when the store does not hold it.
+func storeModel(_ family: QISModelFamily, modelId: String, variant: String) throws -> QISStoreModel {
+    let files = try QISDevStore.requireModel(family: family.rawValue, modelId: modelId, variant: variant)
+    return QISStoreModel(family: family, files: ModelFiles(files), bits: Int(variant.dropFirst()) ?? 8, groupSize: 64, modelId: modelId)
 }
 
 /// Test helper: a directory the converter wrote (`qis-model.json` + component folders), seen as a job-shaped model. The engine itself

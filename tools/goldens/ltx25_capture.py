@@ -2,9 +2,9 @@
 """Goldens for the LTX-2.5 distilled MLX Swift engine, dumped from the OFFICIAL Lightricks code.
 
 Reference: https://github.com/Lightricks/LTX-2 @ c3a7efb18256cba2d76cc32f5b47811d7c9ad642 (build/ref/LTX-2, installed
-editable into build/goldens-venv-ltx by tools/goldens/setup-venv.sh). Weights: $QUANTUM_DEV_DATA/QFM/ref/LTX-2.5.
+editable into build/goldens-venv-ltx by tools/goldens/setup-venv.sh). Weights: $QIS_LTX25_REF (default $QUANTUM_DEV_DATA/QIS/weights/ltx25/LTX-2.5).
 
-Output: plain `.npy` (float32 / int32) under $QUANTUM_DEV_DATA/QFM/goldens/ltx25/<group>/ + a producer-marked
+Output: plain `.npy` (float32 / int32) under $QIS_GOLDENS/ltx25/<group>/ (QIS_GOLDENS default $QUANTUM_DEV_DATA/QIS/goldens)/ + a producer-marked
 `meta.json` per group (never deletes a folder it did not create). One subcommand per stage, resumable: a stage whose
 `DONE` marker exists is skipped unless --force.
 
@@ -34,8 +34,10 @@ from pathlib import Path
 import numpy as np
 
 REPO = Path(__file__).resolve().parents[2]
-REF = Path(os.environ.get("QIS_LTX_REF", "$QUANTUM_DEV_DATA/QFM/ref/LTX-2.5"))
-OUT = Path(os.environ.get("QIS_GOLDENS", "$QUANTUM_DEV_DATA/QFM/goldens/ltx25"))
+REF = Path(os.environ.get("QIS_LTX25_REF", "$QUANTUM_DEV_DATA/QIS/weights/ltx25/LTX-2.5"))
+OUT = Path(os.environ.get("QIS_GOLDENS", "$QUANTUM_DEV_DATA/QIS/goldens")) / "ltx25"
+# The marker written into every group's meta.json; the tool only touches folders carrying it, so the value stays the
+# one the existing goldens were written with.
 PRODUCER = "qfm-ltx25-capture"
 PIN = "c3a7efb18256cba2d76cc32f5b47811d7c9ad642"
 
@@ -361,7 +363,7 @@ def stage_dit(args) -> None:
                 import math
 
                 # torch's fp32 exp is not correctly rounded: the Swift engine pins this table as bit patterns
-                # (src/engine/Sources/QFMEngine/DiT/TimestepFrequencyTable.swift, generated from this array)
+                # (src/engine/Sources/QISEngine/LTX25/DiT/TimestepFrequencyTable.swift, generated from this array)
                 w.save("timestep_freq_table", torch.exp((-math.log(10000) * torch.arange(0, 128, dtype=torch.float32)) / 128))
             video, audio = va, aa
             from dataclasses import replace

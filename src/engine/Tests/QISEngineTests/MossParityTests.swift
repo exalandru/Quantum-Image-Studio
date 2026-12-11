@@ -1,20 +1,13 @@
 import Foundation
 import MLX
 import XCTest
+import QISTestSupport
 @testable import QISEngine
 
 final class MossParityTests: XCTestCase {
-    private static let goldensDir = URL(
-        fileURLWithPath: ProcessInfo.processInfo.environment["QIS_MOSS_GOLDENS"]
-            ?? "$QUANTUM_DEV_DATA/QIS/goldens/moss",
-        isDirectory: true
-    )
+    private static let goldensDir = RealWeights.goldensRoot.appendingPathComponent("moss", isDirectory: true)
 
-    private static let snapshotRoot = URL(
-        fileURLWithPath: ProcessInfo.processInfo.environment["QIS_MOSS_SNAPSHOT"]
-            ?? "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--OpenMOSS-Team--MOSS-Image-SFT/snapshots/f972bd4b4b9e3852133cc5da954d87bc32cd8fb9",
-        isDirectory: true
-    )
+    private static let snapshotRoot = RealWeights.originals(variable: "QIS_MOSS_SNAPSHOT", subpath: "moss")
 
     private static let prompts: [(name: String, text: String)] = [
         ("p_short", "a red fox asleep in the snow"),
@@ -34,20 +27,13 @@ final class MossParityTests: XCTestCase {
 
     private func requirePaths() throws -> MossModelPaths {
         let p = MossModelPaths(root: Self.snapshotRoot)
-        try XCTSkipUnless(
-            FileManager.default.fileExists(atPath: p.vaeFile.path),
-            "MOSS-Image-SFT snapshot missing: \(p.root.path)"
-        )
+        try RealWeights.require("moss", "MOSS-Image-SFT snapshot (VAE file)", p.vaeFile, variable: "QIS_MOSS_SNAPSHOT")
         return p
     }
 
     private func requireGolden(_ filename: String) throws -> URL {
         let url = Self.goldensDir.appendingPathComponent(filename)
-        try XCTSkipUnless(
-            FileManager.default.fileExists(atPath: url.path),
-            "MOSS-Image golden missing: \(url.path)"
-        )
-        return url
+        return try RealWeights.require("moss", "golden", url, variable: "QIS_GOLDENS")
     }
 
     private func parityError(_ got: MLXArray, _ ref: MLXArray) -> (relL2: Float, maxAbs: Float) {

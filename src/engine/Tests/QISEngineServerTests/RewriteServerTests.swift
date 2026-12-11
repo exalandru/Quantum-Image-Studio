@@ -1,5 +1,6 @@
 import Foundation
 import QISEngine
+import QISTestSupport
 import XCTest
 
 private final class RewriteTestProcess {
@@ -145,8 +146,15 @@ private func rewriterJob(snapshot: String, bits: Int = 4, groupSize: Int = 64) -
     return ["models": [["modelId": "gemma-4-e4b-it", "variant": "q\(bits)", "bits": bits, "groupSize": groupSize, "files": files] as [String: Any]]]
 }
 
+/// The Gemma rewriter job of the installed store model `gemma-4-e4b-it` q4 (the file map the app sends); skips, or fails in
+/// strict mode (`QIS_REQUIRE_WEIGHTS`), when the store does not hold it.
+private func storeRewriterJob() throws -> [String: Any] {
+    let files = try QISDevStore.requireModel(family: "gemma", modelId: "gemma-4-e4b-it", variant: "q4")
+    return ["models": [["modelId": "gemma-4-e4b-it", "variant": "q4", "bits": 4, "groupSize": 64,
+                        "files": files.mapValues { $0.path }] as [String: Any]]]
+}
+
 final class RewriteServerTests: XCTestCase {
-    private let gemmaWeightsPath = "$QUANTUM_DEV_DATA/QIS/models/rewriter/gemma-4-e4b-it-4bit"
 
     private func engineExecutableURL() throws -> URL {
         let bundleDir = Bundle(for: type(of: self)).bundleURL.deletingLastPathComponent()
@@ -214,10 +222,7 @@ final class RewriteServerTests: XCTestCase {
     }
 
     func testRewriteBusyAndCancelWithRealGemma() throws {
-        try XCTSkipUnless(
-            FileManager.default.fileExists(atPath: gemmaWeightsPath + "/model.safetensors"),
-            "Gemma 4 E4B weights not found at \(gemmaWeightsPath)"
-        )
+        _ = try storeRewriterJob()
 
         let proc = try RewriteTestProcess(executableURL: try engineExecutableURL())
         defer { proc.terminateAndWait() }
@@ -229,7 +234,7 @@ final class RewriteServerTests: XCTestCase {
         try proc.sendJSON([
             "cmd": "rewrite",
             "id": "rw-cancel-1",
-            "weights": rewriterJob(snapshot: gemmaWeightsPath),
+            "weights": try storeRewriterJob(),
             "target": "qwen21",
             "prompt": "a sprawling steampunk harbour at dusk with airships, brass cranes, and glowing lanterns",
         ])
@@ -243,7 +248,7 @@ final class RewriteServerTests: XCTestCase {
         try proc.sendJSON([
             "cmd": "rewrite",
             "id": "rw-busy-2",
-            "weights": rewriterJob(snapshot: gemmaWeightsPath),
+            "weights": try storeRewriterJob(),
             "target": "krea2",
             "prompt": "a mug",
         ])
@@ -286,10 +291,7 @@ final class RewriteServerTests: XCTestCase {
     }
 
     func testRealRewriteAllSixTargetsWithGemma() throws {
-        try XCTSkipUnless(
-            FileManager.default.fileExists(atPath: gemmaWeightsPath + "/model.safetensors"),
-            "Gemma 4 E4B weights not found at \(gemmaWeightsPath)"
-        )
+        _ = try storeRewriterJob()
 
         let proc = try RewriteTestProcess(executableURL: try engineExecutableURL())
         defer { proc.terminateAndWait() }
@@ -313,7 +315,7 @@ final class RewriteServerTests: XCTestCase {
             try proc.sendJSON([
                 "cmd": "rewrite",
                 "id": reqID,
-                "weights": rewriterJob(snapshot: gemmaWeightsPath),
+                "weights": try storeRewriterJob(),
                 "target": tc.target,
                 "prompt": tc.prompt,
             ])

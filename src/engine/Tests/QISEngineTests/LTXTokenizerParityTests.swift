@@ -1,5 +1,6 @@
 import MLX
 import XCTest
+import QISTestSupport
 @testable import QISEngine
 
 /// Token ids of the Swift tokenizer (licensed Diffusers `tokenizer/` dir) against the official Python tokenizer.
@@ -8,8 +9,8 @@ final class LTXTokenizerParityTests: XCTestCase {
     override func invokeTest() { TestSupport.runOnConfiguredDevice { super.invokeTest() } }
 
     func testIdsMatchPython() throws {
-        let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["QIS_LTX25_TOKENIZER"] ?? "$QUANTUM_DEV_DATA/QFM/ref/LTX-2.5-Diffusers/tokenizer")
-        try XCTSkipUnless(FileManager.default.fileExists(atPath: dir.appendingPathComponent("tokenizer.json").path), "tokenizer dir missing")
+        let dir = LTXTestPaths.tokenizerDir
+        try RealWeights.require("ltx25", "tokenizer", dir.appendingPathComponent("tokenizer.json"), variable: "QIS_LTX25_TOKENIZER")
         let tk = try LTXTokenizer(files: ModelFiles(directory: dir, prefix: "tokenizer/"))
         let prompts = [
             "fox": "A close-up of a red fox walking through fresh snow at dawn, soft golden light, breath visible in the cold air, gentle footsteps crunching and distant birdsong.",

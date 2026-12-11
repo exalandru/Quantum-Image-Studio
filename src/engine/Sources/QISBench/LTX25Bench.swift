@@ -52,7 +52,9 @@ func runConvertLTX25(_ args: [String]) throws {
 /// `--measure-quant dit|dit-model|velocity-compare|text`, `--profile-decode`, `--diffvae-decode`, `--dump-preview-fit <dir>`.
 func runLTX25(_ args: [String]) async throws {
     func opt(_ n: String, _ d: String? = nil) -> String? { args.firstIndex(of: n).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } ?? d }
-    let defaultRoot = ProcessInfo.processInfo.environment["QIS_LTX25_REF"] ?? "$QUANTUM_DEV_DATA/QFM/ref/LTX-2.5"
+    let weightsRoot = ProcessInfo.processInfo.environment["QIS_WEIGHTS"] ?? "$QUANTUM_DEV_DATA/QIS/weights"
+    let defaultRoot = ProcessInfo.processInfo.environment["QIS_LTX25_REF"] ?? weightsRoot + "/ltx25/LTX-2.5"
+    let defaultTokenizer = ProcessInfo.processInfo.environment["QIS_LTX25_TOKENIZER"] ?? weightsRoot + "/ltx25/LTX-2.5-Diffusers/tokenizer"
     if let p = ProcessInfo.processInfo.environment["QIS_MLX_METALLIB"] { GPU.metallib = URL(fileURLWithPath: p) }
 
     if let which = opt("--measure-quant") {
@@ -70,7 +72,7 @@ func runLTX25(_ args: [String]) async throws {
         return
     }
     if args.contains("--profile-decode") {
-        let vae = URL(fileURLWithPath: opt("--vae", "$QUANTUM_DEV_DATA/QFM/models/ltx25-q8/video_vae/ltx-2.5-video-vae-conv-bf16.safetensors")!)
+        let vae = URL(fileURLWithPath: opt("--vae", defaultRoot + "/vae/ltx-2.5-video-vae-conv-bf16.safetensors")!)
         let w = Int(opt("--width", "768")!)!, h = Int(opt("--height", "512")!)!, f = Int(opt("--frames", "121")!)!
         if let c = opt("--compare-chunk") {
             try DecoderProfile.compare(vaeFile: vae, width: w, height: h, frames: f, newChunk: Int(c)!, log: { print($0) })
@@ -93,7 +95,7 @@ func runLTX25(_ args: [String]) async throws {
         let which = opt("--which", "diff")!
         let w = Int(opt("--width", "768")!)!, h = Int(opt("--height", "512")!)!, f = Int(opt("--frames", "121")!)!
         let runs = Int(opt("--runs", "2")!)!
-        let defaultVAE = which == "diff" ? "$QUANTUM_DEV_DATA/QFM/ref/LTX-2.5/vae/ltx-2.5-video-vae-bf16.safetensors" : "$QUANTUM_DEV_DATA/QFM/ref/LTX-2.5/vae/ltx-2.5-video-vae-conv-bf16.safetensors"
+        let defaultVAE = defaultRoot + (which == "diff" ? "/vae/ltx-2.5-video-vae-bf16.safetensors" : "/vae/ltx-2.5-video-vae-conv-bf16.safetensors")
         let vae = URL(fileURLWithPath: opt("--vae", defaultVAE)!)
         if let c = opt("--cache-limit-mb") { Memory.cacheLimit = Int(c)! << 20 } else { Memory.cacheLimit = 2 << 30 }
         let lt = (f - 1) / 8 + 1, lh = h / 32, lw = w / 32
@@ -205,7 +207,7 @@ func runLTX25(_ args: [String]) async throws {
     } else {
         if !extraVAEs.isEmpty { fputs("--video-vae needs --converted (the official snapshot form has a fixed layout)\n", stderr); exit(2) }
         let root = URL(fileURLWithPath: opt("--root", defaultRoot)!)
-        let tok = URL(fileURLWithPath: opt("--tokenizer", "$QUANTUM_DEV_DATA/QFM/ref/LTX-2.5-Diffusers/tokenizer")!)
+        let tok = URL(fileURLWithPath: opt("--tokenizer", defaultTokenizer)!)
         pipeline = LTXDistilledPipeline(paths: LTXModelPaths(root: root, tokenizerDir: tok))
     }
     let r = try await pipeline.generate(req, log: ltxLog)

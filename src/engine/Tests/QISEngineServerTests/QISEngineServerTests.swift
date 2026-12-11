@@ -1,5 +1,6 @@
 import Foundation
 import QISEngine
+import QISTestSupport
 import XCTest
 
 private final class EngineProcess {
@@ -167,14 +168,6 @@ private func rewriterJob(snapshot: String, bits: Int = 4, groupSize: Int = 64) -
     return ["models": [["modelId": "gemma-4-e4b-it", "variant": "q\(bits)", "bits": bits, "groupSize": groupSize, "files": files] as [String: Any]]]
 }
 
-/// A generate job for a directory the converter wrote (real-weight tests only): every file keyed by its path in the directory.
-private func convertedJob(directory: String, modelId: String = "model") throws -> [String: Any] {
-    let dir = URL(fileURLWithPath: directory, isDirectory: true)
-    let record = try JSONDecoder().decode(QISModelManifest.self, from: Data(contentsOf: dir.appendingPathComponent("qis-model.json")))
-    let files = try ModelFiles(directory: dir).map.mapValues { $0.path }
-    return ["models": [["modelId": modelId, "variant": "q\(record.bits)", "bits": record.bits, "groupSize": record.groupSize, "files": files] as [String: Any]]]
-}
-
 /// An on-device conversion input (`convert` `weights`): upstream repo paths -> files.
 private func convertInput(_ files: [String: String]) -> [String: Any] { ["files": files] }
 
@@ -214,9 +207,7 @@ final class QISEngineServerTests: XCTestCase {
     }
 
     private func krea2SnapshotRoot() throws -> URL {
-        let path = ProcessInfo.processInfo.environment["QIS_KREA2_SNAPSHOT"]
-            ?? "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--krea--Krea-2-Turbo/snapshots/98e0fe118d17c9e3547fbb2e25acdbae2cadf7c7"
-        let root = URL(fileURLWithPath: path, isDirectory: true)
+        let root = RealWeights.originals(variable: "QIS_KREA2_SNAPSHOT", subpath: "krea2")
         let required = [
             root.appendingPathComponent("turbo.safetensors").path,
             root.appendingPathComponent("text_encoder/model.safetensors").path,
@@ -224,10 +215,7 @@ final class QISEngineServerTests: XCTestCase {
             root.appendingPathComponent("vae/diffusion_pytorch_model.safetensors").path,
         ]
         for file in required {
-            try XCTSkipUnless(
-                FileManager.default.fileExists(atPath: file),
-                "Krea 2 weights missing: \(file)"
-            )
+            try RealWeights.require("krea2", "snapshot file " + URL(fileURLWithPath: file).lastPathComponent, URL(fileURLWithPath: file), variable: "QIS_KREA2_SNAPSHOT")
         }
         return root
     }
@@ -1870,12 +1858,14 @@ final class QISEngineServerTests: XCTestCase {
         XCTAssertEqual(badEv["id"] as? String, "pv-bad")
         XCTAssertEqual(badEv["code"] as? String, "invalid")
 
-        let kreaConverted = "$QUANTUM_DEV_DATA/QIS/models/krea-2-turbo/q8"
-        guard FileManager.default.fileExists(atPath: kreaConverted + "/qis-model.json") else {
+        let kreaFiles = QISDevStore.files(modelId: "krea-2-turbo", variant: "q8")
+        if kreaFiles.isEmpty {
             try engine.sendJSON(["cmd": "quit"])
             XCTAssertEqual(engine.waitForExit(timeout: 5.0), 0)
-            throw XCTSkip("Converted krea-2-turbo q8 not present at \(kreaConverted)")
+            _ = try QISDevStore.requireModel(family: "krea2", modelId: "krea-2-turbo", variant: "q8")   // skips, or fails in strict mode
         }
+        let kreaJob: [String: Any] = ["models": [["modelId": "krea-2-turbo", "variant": "q8", "bits": 8, "groupSize": 64,
+                                                  "files": kreaFiles.mapValues { $0.path }] as [String: Any]]]
 
         // 2. preview: true -> exactly 4 ordered preview events, each JPEG exists on disk when emitted,
         //    and all temp preview files are removed before done arrives.
@@ -1884,7 +1874,7 @@ final class QISEngineServerTests: XCTestCase {
             "cmd": "generate",
             "id": "pv-on",
             "family": "krea2",
-            "weights": try convertedJob(directory: kreaConverted, modelId: "krea-2-turbo"),
+            "weights": kreaJob,
             "prompt": "a red fox in snow",
             "width": 512,
             "height": 512,
@@ -1931,7 +1921,7 @@ final class QISEngineServerTests: XCTestCase {
             "cmd": "generate",
             "id": "pv-off",
             "family": "krea2",
-            "weights": try convertedJob(directory: kreaConverted, modelId: "krea-2-turbo"),
+            "weights": kreaJob,
             "prompt": "a red fox in snow",
             "width": 512,
             "height": 512,

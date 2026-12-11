@@ -62,10 +62,13 @@ let package = Package(
             ],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
+        // Test-only: the real-weight data layout, the shared-store reader and the skip/strict helper (not a product).
+        .target(name: "QISTestSupport", path: "Tests/QISTestSupport"),
         .testTarget(
             name: "QISEngineTests",
             dependencies: [
                 "QISEngine",
+                "QISTestSupport",
                 .product(name: "MLX", package: "mlx-swift"),
                 .product(name: "MLXLMCommon", package: "mlx-swift-lm"),
             ],
@@ -76,6 +79,7 @@ let package = Package(
             name: "QISEngineServerTests",
             dependencies: [
                 "QISEngine",
+                "QISTestSupport",
                 .product(name: "MLX", package: "mlx-swift"),
             ],
             swiftSettings: [.swiftLanguageMode(.v5)]

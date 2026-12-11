@@ -2,10 +2,11 @@ import Foundation
 import MLX
 import MLXRandom
 import XCTest
+import QISTestSupport
 @testable import QISEngine
 
 /// Converter + converted-layout loader (product path). One fresh 8-bit conversion of the official snapshot per test run
-/// (set `QIS_LTX25_KEEP_FIXTURE=1` to keep it), written under `$QUANTUM_DEV_DATA/QFM/tmp`.
+/// (set `QIS_LTX25_KEEP_FIXTURE=1` to keep it), written under `$QIS_LTX25_TEST_TMP` (default `$QUANTUM_DEV_DATA/QIS/tmp`).
 final class LTXConverterTests: XCTestCase {
     /// `QIS_TEST_DEVICE=cpu` keeps the weight-free tests of this class off the GPU.
     override func invokeTest() { TestSupport.runOnConfiguredDevice { super.invokeTest() } }
@@ -13,17 +14,18 @@ final class LTXConverterTests: XCTestCase {
     static var fixture: URL?
     static var fixtureError: String?
 
-    static var tokenizerDir: URL {
-        URL(fileURLWithPath: ProcessInfo.processInfo.environment["QIS_LTX25_TOKENIZER"] ?? "$QUANTUM_DEV_DATA/QFM/ref/LTX-2.5-Diffusers/tokenizer")
+    static var tokenizerDir: URL { LTXTestPaths.tokenizerDir }
+    static var scratchBase: URL {
+        URL(fileURLWithPath: ProcessInfo.processInfo.environment["QIS_LTX25_TEST_TMP"] ?? "$QUANTUM_DEV_DATA/QIS/tmp", isDirectory: true)
     }
 
     override class func setUp() {
         TestSupport.configureMetalLib()
         guard FileManager.default.fileExists(atPath: LTXTestPaths.transformer.path), FileManager.default.fileExists(atPath: tokenizerDir.path) else {
-            fixtureError = "official snapshot or tokenizer missing"
+            fixtureError = "official checkpoint or tokenizer missing"
             return
         }
-        let base = URL(fileURLWithPath: ProcessInfo.processInfo.environment["QIS_LTX25_TEST_TMP"] ?? "$QUANTUM_DEV_DATA/QFM/tmp", isDirectory: true)
+        let base = scratchBase
         let out = base.appendingPathComponent("ConverterTests-\(getpid())/ltx25-q8", isDirectory: true)
         do {
             try FileManager.default.createDirectory(at: out.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -44,7 +46,10 @@ final class LTXConverterTests: XCTestCase {
 
     func fx() throws -> URL {
         if let f = Self.fixture { return f }
-        throw XCTSkip("converted fixture unavailable: \(Self.fixtureError ?? "?")")
+        // A missing official checkpoint is the helper's skip (a failure in strict mode); a failed conversion is a plain skip.
+        try RealWeights.require("ltx25", "official checkpoint (transformer)", LTXTestPaths.transformer, variable: "QIS_LTX25_REF")
+        try RealWeights.require("ltx25", "tokenizer", Self.tokenizerDir, variable: "QIS_LTX25_TOKENIZER")
+        try RealWeights.missing(family: "ltx25", what: "converted fixture (\(Self.fixtureError ?? "?"))", path: Self.scratchBase.path, variable: "QIS_LTX25_TEST_TMP")
     }
 
     func official(_ url: URL) throws -> SafetensorsReader { try SafetensorsReader(url: url) }
@@ -246,7 +251,7 @@ final class LTXConverterTests: XCTestCase {
     }
 
     func testConversionCancelRemovesPartialDirectory() throws {
-        try XCTSkipUnless(FileManager.default.fileExists(atPath: LTXTestPaths.transformer.path), "official snapshot missing")
+        try RealWeights.require("ltx25", "official checkpoint (transformer)", LTXTestPaths.transformer, variable: "QIS_LTX25_REF")
         let base = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? "/tmp").appendingPathComponent("qis-ltx25-cancelconv-\(getpid())")
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: base) }

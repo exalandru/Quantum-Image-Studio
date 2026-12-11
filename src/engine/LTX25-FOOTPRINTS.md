@@ -83,7 +83,7 @@ The q4 row is q6 minus 5.6 GB in every size column (the q8 -> q6 step moves all 
 | q4 | 33,075,646,482 | 46 s | 71.1 GB |
 
 - The q4 size confirms the estimate above (33.0 GB). The conversion peak is about 72 GB, not the 7-8 GB the publication notes assumed: plan the conversion as a GPU-alone job on a 96 GB Mac.
-- The new q8 is tensor-for-tensor identical (names, dtypes, shapes, data bytes) to the q8 written by QFM's converter; the byte copies are identical.
+- The new q8 is tensor-for-tensor identical (names, dtypes, shapes, data bytes) to the q8 written by the earlier converter; the byte copies are identical.
 - Velocity vs bf16 (same probe as the quality section; video / audio relL2): q6 1.194e-01 / 4.259e-02, **q4 2.847e-01 / 1.789e-01**; peak 65.6 GB.
 - Cold `qis-bench ltx25` clip 768x512x121 with sound, seed 42: peak footprint q8 25.0 GB, q6 20.4 GB, q4 16.2 GB; about 80-86 s each.
 - Rendering is deterministic: the same q4 clip rendered twice has identical video and audio frames (framemd5).

@@ -2,28 +2,26 @@ import Foundation
 import MLX
 import QISEngine
 
-private let defaultKrea2SnapshotPath =
-    "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--krea--Krea-2-Turbo/snapshots/98e0fe118d17c9e3547fbb2e25acdbae2cadf7c7"
+/// Where a family's upstream checkpoint folder is by default: `<QIS_WEIGHTS>/<family>` (`QIS_WEIGHTS`, else `$QUANTUM_DEV_DATA/QIS/weights`).
+private func originalsPath(_ family: String) -> String {
+    (ProcessInfo.processInfo.environment["QIS_WEIGHTS"] ?? "$QUANTUM_DEV_DATA/QIS/weights") + "/" + family
+}
 
-private let defaultIdeogram4SnapshotPath =
-    "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--ideogram-ai--ideogram-4-fp8/snapshots/ee79a7237b519f1402ceacf952f30c8a31ec5073"
+private let defaultKrea2SnapshotPath = originalsPath("krea2")
+
+private let defaultIdeogram4SnapshotPath = originalsPath("ideogram4")
 
 private let defaultIdeogram46SnapshotPath = "$QUANTUM_DEV_DATA/Ideogram46/Ideogram-4.6-dev"
 
-private let defaultH3ImageSnapshotPath =
-    "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--MiniMaxAI--MiniMax-H3-Image/snapshots/8ced60068623def5b74b4d10558117cb61d6482d"
+private let defaultH3ImageSnapshotPath = originalsPath("h3image")
 
-private let defaultQwen21SnapshotPath =
-    "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--Qwen--Qwen-Image-2.1/snapshots/d26bb61231c349cf6b7896fa83353113880e1ba3"
+private let defaultQwen21SnapshotPath = originalsPath("qwen21")
 
-private let defaultFlux3SnapshotPath =
-    "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--black-forest-labs--flux-3-image-klein/snapshots/3b767ff9b5261d71645e2ec49d87d298d955238d"
+private let defaultFlux3SnapshotPath = originalsPath("flux3")
 
-private let defaultAnimaSnapshotPath =
-    "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--circlestone-labs--Anima/snapshots/6e0b2da2112573380abfb6a1435a60a994b254f2"
+private let defaultAnimaSnapshotPath = originalsPath("anima")
 
-private let defaultMossSnapshotPath =
-    "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--OpenMOSS-Team--MOSS-Image-SFT/snapshots/f972bd4b4b9e3852133cc5da954d87bc32cd8fb9"
+private let defaultMossSnapshotPath = originalsPath("moss")
 
 private func printUsage() {
     print(
@@ -181,7 +179,7 @@ private func runConvert(_ args: [String]) throws {
         case .qwen21: return ProcessInfo.processInfo.environment["QIS_QWEN21_SNAPSHOT"] ?? defaultQwen21SnapshotPath
         case .flux3: return ProcessInfo.processInfo.environment["QIS_FLUX3_SNAPSHOT"] ?? defaultFlux3SnapshotPath
         case .anima: return ProcessInfo.processInfo.environment["QIS_ANIMA_SNAPSHOT"] ?? defaultAnimaSnapshotPath
-        case .fibo2: return ProcessInfo.processInfo.environment["QIS_FIBO2_DEV_SNAPSHOT"] ?? "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--briaai--Fibo-2.0-dev/snapshots/b01e5a34a0a9540c65f585c2c281535deabac16d"
+        case .fibo2: return ProcessInfo.processInfo.environment["QIS_FIBO2_DEV_SNAPSHOT"] ?? originalsPath("fibo2/dev")
         case .moss: return ProcessInfo.processInfo.environment["QIS_MOSS_SNAPSHOT"] ?? defaultMossSnapshotPath
         case .ltx25: return ProcessInfo.processInfo.environment["QIS_LTX25_REF"] ?? ""  // never reached: `convert ltx25` has its own handler
         }

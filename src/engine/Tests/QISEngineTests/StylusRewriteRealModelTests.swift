@@ -1,13 +1,16 @@
 import Foundation
 import MLX
 import XCTest
+import QISTestSupport
 @testable import QISEngine
 
 /// The real Stylus 4B quant through the store-form job path (the files the app builds from a folder):
 /// one prose target and one JSON target, both passing `RewriteGuarantees` (the rewrite throws when both
 /// attempts fail) and the Ideogram caption verifier.
 final class StylusRewriteRealModelTests: XCTestCase {
-    static let stylusDirectory = "$QUANTUM_DEV_DATA/QuantumStylus/quants/Stylus-4B-q8"
+    /// `$QIS_STYLUS_DIR`, else the Stylus 4B q8 quant (the family is not published: a local folder).
+    static let stylusDirectory = ProcessInfo.processInfo.environment["QIS_STYLUS_DIR"].flatMap { $0.isEmpty ? nil : $0 }
+        ?? "$QUANTUM_DEV_DATA/QuantumStylus/quants/Stylus-4B-q8"
 
     /// The job files of a folder the way QISCore's `CustomRewriterFolder` maps them: `model/…` for config,
     /// weights, index and the `stylus.json` marker, `tokenizer/…` for the tokenizer files that are present.
@@ -29,10 +32,7 @@ final class StylusRewriteRealModelTests: XCTestCase {
     }
 
     func testStylusRewriteProseAndJsonTargets() async throws {
-        try XCTSkipUnless(
-            FileManager.default.fileExists(atPath: Self.stylusDirectory + "/stylus.json"),
-            "Stylus 4B weights not found at \(Self.stylusDirectory)"
-        )
+        try RealWeights.require("stylus", "Stylus 4B q8 quant (stylus.json)", URL(fileURLWithPath: Self.stylusDirectory + "/stylus.json"), variable: "QIS_STYLUS_DIR")
         let (prose, caption) = try await runBothRewrites()
         // The suite convention: heavy tests release their models and clear the cache before returning,
         // so the parity suites that follow run without the rewriter resident.

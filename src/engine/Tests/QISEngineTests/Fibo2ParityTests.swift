@@ -1,24 +1,13 @@
 import Foundation
 import MLX
 import XCTest
+import QISTestSupport
 @testable import QISEngine
 
 final class Fibo2ParityTests: XCTestCase {
-    private static let goldensDir = URL(
-        fileURLWithPath: ProcessInfo.processInfo.environment["QIS_FIBO2_GOLDENS"]
-            ?? "$QUANTUM_DEV_DATA/QIS/goldens/fibo2",
-        isDirectory: true
-    )
-    private static let devSnapshot = URL(
-        fileURLWithPath: ProcessInfo.processInfo.environment["QIS_FIBO2_DEV_SNAPSHOT"]
-            ?? "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--briaai--Fibo-2.0-dev/snapshots/b01e5a34a0a9540c65f585c2c281535deabac16d",
-        isDirectory: true
-    )
-    private static let turboSnapshot = URL(
-        fileURLWithPath: ProcessInfo.processInfo.environment["QIS_FIBO2_TURBO_SNAPSHOT"]
-            ?? "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--briaai--Fibo-2.0-edit-turbo/snapshots/f14db8d1c94a314a5cb803d2fafb9db5664e1ddc",
-        isDirectory: true
-    )
+    private static let goldensDir = RealWeights.goldensRoot.appendingPathComponent("fibo2", isDirectory: true)
+    private static let devSnapshot = RealWeights.originals(variable: "QIS_FIBO2_DEV_SNAPSHOT", subpath: "fibo2/dev")
+    private static let turboSnapshot = RealWeights.originals(variable: "QIS_FIBO2_TURBO_SNAPSHOT", subpath: "fibo2/edit-turbo")
     private static var paths: Fibo2ModelPaths {
         Fibo2ModelPaths(devRoot: devSnapshot, turboRoot: turboSnapshot)
     }
@@ -29,15 +18,9 @@ final class Fibo2ParityTests: XCTestCase {
     }
 
     private func requireGoldensAndWeights() throws {
-        let fm = FileManager.default
-        if !fm.fileExists(atPath: Self.goldensDir.appendingPathComponent("meta.json").path) {
-            throw XCTSkip("Fibo 2.0 goldens not found at \(Self.goldensDir.path)")
-        }
-        if !fm.fileExists(atPath: Self.devSnapshot.appendingPathComponent("transformer").path)
-            || !fm.fileExists(atPath: Self.turboSnapshot.appendingPathComponent("transformer").path)
-        {
-            throw XCTSkip("Fibo 2.0 snapshots not found")
-        }
+        try RealWeights.require("fibo2", "goldens (meta.json)", Self.goldensDir.appendingPathComponent("meta.json"), variable: "QIS_GOLDENS")
+        try RealWeights.require("fibo2", "dev snapshot (transformer)", Self.devSnapshot.appendingPathComponent("transformer"), variable: "QIS_FIBO2_DEV_SNAPSHOT")
+        try RealWeights.require("fibo2", "edit-turbo snapshot (transformer)", Self.turboSnapshot.appendingPathComponent("transformer"), variable: "QIS_FIBO2_TURBO_SNAPSHOT")
     }
 
     private func loadMeta() throws -> [String: Any] {
