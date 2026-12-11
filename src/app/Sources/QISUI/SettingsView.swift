@@ -54,6 +54,17 @@ public struct SettingsView: View {
                 }
             }
 
+            Section("Updates") {
+                Toggle("Tell me when a new version is available", isOn: Binding(get: { app.updates.isEnabled }, set: { app.updates.isEnabled = $0 }))
+                    .accessibilityIdentifier("settings.updateCheck")
+                Toggle("Include test versions (release candidates)", isOn: Binding(get: { app.updates.testVersions }, set: { app.updates.testVersions = $0 }))
+                    .disabled(!app.updates.isEnabled)
+                    .accessibilityIdentifier("settings.updateTestVersions")
+                Text("Once a day Quantum Image Studio asks GitHub for the latest release. Nothing else is sent; it never installs anything.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+
             Section("Engine") {
                 Stepper(
                     value: Binding(

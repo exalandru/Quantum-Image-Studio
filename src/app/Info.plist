@@ -10,6 +10,7 @@
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>3.1.0</string>
   <key>CFBundleVersion</key><string>__BUILD__</string>
+  <key>QuantumPrerelease</key><string>__PRERELEASE__</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSRequiresAquaSystemAppearance</key><false/>

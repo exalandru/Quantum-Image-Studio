@@ -3,6 +3,7 @@ import Foundation
 import QISCore
 import QuantumModels
 import QuantumStore
+import QuantumUpdates
 import SwiftUI
 
 /// Small in-memory thumbnail cache for project covers and feed tiles.
@@ -154,6 +155,8 @@ public final class AppModel {
     public var loadedModelID: String?
     /// The Models sheet (QuantumModels) is open; the row a composer action asked for is `models.focus`.
     public var showModels: Bool = false
+    /// The quiet "Update available" item of the status bar (QuantumUpdates: daily, background, silent offline).
+    public let updates = UpdateNotifier.standard(app: .qis)
 
     // Composer state
     public var prompt: String = "" {

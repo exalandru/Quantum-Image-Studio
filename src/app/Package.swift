@@ -37,6 +37,7 @@ let package = Package(
                 .product(name: "QuantumStore", package: "QuantumKit"),
                 .product(name: "QuantumModels", package: "QuantumKit"),
                 .product(name: "QuantumUI", package: "QuantumKit"),
+                .product(name: "QuantumUpdates", package: "QuantumKit"),
             ],
             path: "Sources/QISUI",
             swiftSettings: swift5

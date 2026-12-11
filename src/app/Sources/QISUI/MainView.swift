@@ -197,6 +197,7 @@ public struct MainView: View {
 
                 StatusBarView(app: app)
             }
+            .onAppear { app.updates.start() }
             .blur(radius: ModelsOverlay.blur(open: app.showModels))
 
             if app.showModels {

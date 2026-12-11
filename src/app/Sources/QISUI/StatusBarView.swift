@@ -1,6 +1,7 @@
 import QISCore
 import QuantumModels
 import QuantumStore
+import QuantumUpdates
 import SwiftUI
 
 struct StatusBarView: View {
@@ -59,6 +60,8 @@ struct StatusBarView: View {
 
             Spacer(minLength: Theme.s2)
 
+            if let update = app.updates.available { UpdateNotice(notifier: app.updates, update: update) }
+
             Text("Models \(abbreviatedPath(app.models.storePath)) · \(app.freeDiskGB) GB free")
                 .foregroundStyle(Theme.muted)
         }
@@ -101,5 +104,35 @@ struct StatusBarView: View {
             return "~" + path.dropFirst(home.count)
         }
         return path
+    }
+}
+
+/// "Update available": one small accent item, no window. Click opens Quantum Portal when installed, else the app's download page;
+/// right-click hides this release's notice.
+struct UpdateNotice: View {
+    let notifier: UpdateNotifier
+    let update: AvailableUpdate
+
+    var body: some View {
+        Button {
+            switch notifier.destination {
+            case .portal:
+                if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: QuantumPortal.bundleId) {
+                    NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+                }
+            case .downloadPage(let url): NSWorkspace.shared.open(url)
+            }
+        } label: {
+            HStack(spacing: Theme.s1) {
+                Image(systemName: "arrow.down.circle").font(.system(size: 11))
+                Text("Update available · \(update.version)")
+            }
+            .foregroundStyle(Theme.accent)
+        }
+        .buttonStyle(.qisPlain)
+        .help("Quantum Image Studio \(update.version) is available. Opens \(notifier.destination == .portal ? "Quantum Portal" : "the download page").")
+        .contextMenu { Button("Hide this notice") { notifier.dismiss() } }
+        .fixedSize().layoutPriority(2)   // never the part that gets truncated
+        .accessibilityIdentifier("status.update")
     }
 }
