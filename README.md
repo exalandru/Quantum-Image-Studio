@@ -66,8 +66,8 @@ QIS itself is Apache-2.0 (see [LICENSE](LICENSE)).
 ## Install
 
 1. Download `Quantum-Image-Studio-3.1.0.dmg`, open it and drag **QIS** onto **Applications**.
-2. The app is ad-hoc signed, not notarized. If macOS refuses to open it, clear the quarantine flag once with
-   `xattr -dr com.apple.quarantine "/Applications/Quantum Image Studio.app"`, or right-click the app and choose Open.
+2. The app is ad-hoc signed, not notarized. If macOS refuses to open it, go to **System Settings › Privacy & Security** and click **Open Anyway** (shown after the first launch attempt), or clear the quarantine flag once with
+   `xattr -dr com.apple.quarantine "/Applications/Quantum Image Studio.app"`.
 3. Launch QIS.
 
 ## First run: installing a model

@@ -30,7 +30,7 @@
     },
     {
       "modelId": "ideogram-4.6-dev",
-      "minRelease": 1,
+      "minRelease": 2,
       "defaultVariant": "q8",
       "optional": true,
       "section": "Image models",

@@ -156,7 +156,7 @@ final class StoreJobTests: XCTestCase {
         XCTAssertEqual(r.models.filter { $0.group == "H3-Image" }.map(\.modelId), ["minimax-h3-image", "qwen3-vl-32b-text-encoder"], "one Models row for H3-Image and its encoder")
         XCTAssertEqual(r.models.filter { $0.group == "Fibo 2" }.map(\.modelId), ["fibo-2-dev", "fibo-2-edit-turbo"], "one Models row for both Fibo models")
         let byId = Dictionary(uniqueKeysWithValues: r.models.map { ($0.modelId, $0) })
-        for id in ["krea-2-turbo", "qwen-image-2.1", "ideogram-4.6-dev", "anima", "fibo-2-dev", "fibo-2-edit-turbo"] { XCTAssertEqual(byId[id]?.minRelease, 1, id) }
+        for id in ["krea-2-turbo", "qwen-image-2.1", "ideogram-4.6-dev", "anima", "fibo-2-dev", "fibo-2-edit-turbo"] { XCTAssertEqual(byId[id]?.minRelease, id == "ideogram-4.6-dev" ? 2 : 1, id) }
         XCTAssertEqual(byId["moss-image-sft"]?.minRelease, 2)
         XCTAssertEqual(byId["stylus-4b"]?.minRelease, 1)
         XCTAssertEqual(byId["stylus-4b"]?.defaultVariant, .q8, "D14: the rewriter defaults to q8")
