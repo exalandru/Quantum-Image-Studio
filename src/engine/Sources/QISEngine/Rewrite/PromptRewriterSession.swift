@@ -3,6 +3,7 @@ import MLX
 import MLXHuggingFace
 import MLXLLM
 import MLXLMCommon
+import QuantumRewriting
 import Tokenizers
 
 public struct RawGenerationResult: Sendable {
@@ -70,83 +71,38 @@ public final class PromptRewriterSession: @unchecked Sendable {
     /// The logical paths of the store model the rewriter needs (`gemma-4-e4b-it`: `model/…` config + weights, `tokenizer/…`).
     public static let storeModelId = "gemma-4-e4b-it"
 
-    /// The model ids the rewriter slot of a `rewrite` job accepts: the store Gemma, and the developer's custom folder
-    /// (the app's Settings toggle builds a job with `custom-rewriter`; a published Stylus would carry `stylus-4b`).
-    public static let acceptedModelIds: [String] = [storeModelId, "custom-rewriter", "stylus-4b"]
+    /// The model ids the rewriter slot of a `rewrite` job accepts: the store Gemma, the developer's custom folder
+    /// (the app's Settings toggle builds a job with `custom-rewriter`) and a published Stylus (`stylus-4b`).
+    public static let acceptedModelIds: [String] = RewriterModelIds.accepted(storeModelId: storeModelId)
 
-    /// The format a set of rewriter files serves: the `stylus.json` marker (a job's `model/stylus.json`, a folder's
-    /// `stylus.json`) with the supported `promptFormat` selects the Stylus format; no marker is the Gemma path.
-    public static func promptFormat(markerURL: URL?) throws -> PromptFormat {
-        guard let marker = try StylusMarker.load(from: markerURL) else { return .gemma }
-        guard marker.promptFormat == StylusMarker.supportedPromptFormat else {
-            throw StylusMarkerError.unknownPromptFormat(marker.promptFormat)
-        }
-        return .stylus
+    /// Maps a shared-logic refusal to the engine's `weights` error.
+    private static func asWeightsError<T>(_ body: () throws -> T) throws -> T {
+        do { return try body() } catch let error as RewriterError { throw QISWeightsError(error.message) }
     }
+
+    /// The tensor names of a shard, from its header only.
+    private static func tensorNames(_ shard: URL) throws -> [String] { Array(try SafetensorsReader(url: shard).tensors.keys) }
 
     /// What the files of a store job must hold.
     public static func validate(_ files: ModelFiles) throws {
-        for f in ["model/config.json", "tokenizer/tokenizer.json", "tokenizer/tokenizer_config.json"] { _ = try files.url(f) }
-        _ = try files.requiredURLs(under: "model/", suffix: ".safetensors")
+        try asWeightsError { try RewriterFiles.validate(files.map) }
     }
 
     /// What the view directory holds: `model/*` and `tokenizer/*` flattened into one folder, each name linked to the job's file.
     public static func viewLinks(_ files: ModelFiles) throws -> [String: URL] {
-        var links: [String: URL] = [:]
-        for prefix in ["model/", "tokenizer/"] {
-            for (logical, url) in files.files(under: prefix) {
-                let name = String(logical.dropFirst(prefix.count))
-                guard links[name] == nil else {
-                    throw QISWeightsError("\(logical) collides with another file of the rewriter view (\(name))")
-                }
-                links[name] = url
-            }
-        }
-        return links
+        try asWeightsError { try RewriterFiles.viewLinks(files.map) }
     }
 
-    /// The checkpoint prefix of an MTP draft head (oMLX oQ `-mtp` builds: `language_model.mtp.*` in `model-mtp.safetensors`).
-    static let draftHeadPrefix = "language_model.mtp."
-
-    /// The rewriter decodes without speculation, and mlx-swift-lm's Gemma 4 refuses `mtp` keys, so draft-head shards are
-    /// dropped. The safetensors index then names a missing file, so it goes too: the loader falls back to the `model*` shards.
-    /// A shard mixing draft-head and backbone tensors is refused rather than half-loaded.
+    /// Draft-head shards (and the index that names them) are dropped; see `RewriterFiles.withoutDraftHead`.
     static func withoutDraftHead(_ links: [String: URL]) throws -> [String: URL] {
-        var kept = links
-        var dropped = false
-        for (name, url) in links where name.hasSuffix(".safetensors") {
-            let names = try SafetensorsReader(url: url).tensors.keys
-            let head = names.filter { $0.hasPrefix(draftHeadPrefix) }.count
-            if head == 0 { continue }
-            guard head == names.count else {
-                throw QISWeightsError("rewriter: \(name) mixes MTP draft-head and backbone tensors")
-            }
-            kept[name] = nil
-            dropped = true
-        }
-        if dropped { kept["model.safetensors.index.json"] = nil }
-        return kept
+        try asWeightsError { try RewriterFiles.withoutDraftHead(links, tensorNames: tensorNames) }
     }
 
     /// One `.scales` tensor and its `.weight` sibling, read from the safetensors headers only (no tensor is loaded).
     public static func verifyQuantizationHeaders(_ files: [URL], bits: Int, groupSize: Int) throws {
-        guard bits > 0 else { return }
-        for f in files {
-            let tensors = try SafetensorsReader(url: f).tensors
-            // a projection of a transformer layer (the embedding table may be quantized differently)
-            let candidates = tensors.keys
-                .filter { $0.hasSuffix(".scales") && $0.contains(".layers.") && tensors[String($0.dropLast(7)) + ".weight"] != nil }
-                .sorted()
-            guard let sc = candidates.first else { continue }
-            let scales = tensors[sc]!, packed = tensors[String(sc.dropLast(7)) + ".weight"]!
-            guard let sl = scales.shape.last, let pl = packed.shape.last, (pl * 32) % bits == 0, sl * groupSize == pl * 32 / bits else {
-                throw QISWeightsError(
-                    "rewriter: the job says \(bits)-bit, group \(groupSize), but \(sc.dropLast(7)) has packed \(packed.shape) and scales \(scales.shape)"
-                )
-            }
-            return
+        try asWeightsError {
+            try RewriterFiles.verifyQuantization(files, bits: bits, groupSize: groupSize) { try SafetensorsReader(url: $0).tensors.mapValues(\.shape) }
         }
-        throw QISWeightsError("rewriter: the job says \(bits)-bit, group \(groupSize), but the weights hold no quantized Linear")
     }
 
     /// Store form. mlx-swift-lm's `loadContainer(from:)` only takes a folder and reads config, tokenizer and every `*.safetensors` from
@@ -160,8 +116,8 @@ public final class PromptRewriterSession: @unchecked Sendable {
         viewRoot: URL = ViewDirectory.defaultRoot
     ) async throws -> PromptRewriterSession {
         try validate(files)
-        let format = try promptFormat(markerURL: files.map["model/" + StylusMarker.fileName])
-        let weights = try files.requiredURLs(under: "model/", suffix: ".safetensors")
+        let format = try PromptFormat.detect(markerURL: files.map[StylusMarker.logicalPath])
+        let weights = try asWeightsError { try RewriterFiles.weightFiles(files.map) }
         try verifyQuantizationHeaders(weights, bits: bits, groupSize: groupSize)
         let view = try ViewDirectory(key: viewName, links: try withoutDraftHead(try viewLinks(files)), root: viewRoot)
         do {
@@ -185,7 +141,7 @@ public final class PromptRewriterSession: @unchecked Sendable {
     /// Parity / CLI form: loads a local MLX-Swift-LM text-only model directory (e.g. `gemma-4-e4b-it-4bit`). A directory with an
     /// MTP draft head (oMLX `-mtp` build) is loaded through a view without it, like the store form.
     public static func load(from modelDirectory: URL, viewRoot: URL = ViewDirectory.defaultRoot) async throws -> PromptRewriterSession {
-        let format = try promptFormat(markerURL: modelDirectory.appendingPathComponent(StylusMarker.fileName))
+        let format = try PromptFormat.detect(markerURL: modelDirectory.appendingPathComponent(StylusMarker.fileName))
         let entries = try FileManager.default.contentsOfDirectory(at: modelDirectory, includingPropertiesForKeys: nil)
         let all = Dictionary(uniqueKeysWithValues: entries.map { ($0.lastPathComponent, $0) })
         let links = try withoutDraftHead(all)

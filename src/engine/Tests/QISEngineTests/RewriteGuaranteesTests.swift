@@ -3,26 +3,6 @@ import QISEngine
 import XCTest
 
 final class RewriteGuaranteesTests: XCTestCase {
-    // MARK: - Code Fence Stripping
-
-    func testStripSingleCodeFenceTable() {
-        let cases: [(input: String, expected: String)] = [
-            ("plain text prompt", "plain text prompt"),
-            ("  padded text  \n", "padded text"),
-            ("```json\n{\"a\":1}\n```", "{\"a\":1}"),
-            ("```\nA warm sunlit wooden table.\n```", "A warm sunlit wooden table."),
-            ("```JSON\r\n{\"high_level_description\":\"test\"}\r\n```", "{\"high_level_description\":\"test\"}"),
-            ("```json {\"a\":1}```", "{\"a\":1}"),
-        ]
-        for (idx, tc) in cases.enumerated() {
-            XCTAssertEqual(
-                RewriteGuarantees.stripSingleCodeFence(tc.input),
-                tc.expected,
-                "case \(idx) failed"
-            )
-        }
-    }
-
     // MARK: - Quoted Strings (Three Styles)
 
     func testExtractQuotedStringsThreeStylesTable() {

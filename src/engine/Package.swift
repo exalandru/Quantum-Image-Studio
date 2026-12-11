@@ -17,6 +17,8 @@ let package = Package(
         .package(url: "https://github.com/ml-explore/mlx-swift", exact: "0.33.0"),
         .package(url: "https://github.com/ml-explore/mlx-swift-lm", exact: "3.33.0"),
         .package(url: "https://github.com/huggingface/swift-transformers", exact: "1.4.0"),
+        // The rewriter logic the engine shares with Quantum Music Composer (Foundation only).
+        .package(path: "../../../QuantumKit"),
     ],
     targets: [
         .target(
@@ -31,6 +33,7 @@ let package = Package(
                 .product(name: "MLXHuggingFace", package: "mlx-swift-lm"),
                 .product(name: "Hub", package: "swift-transformers"),
                 .product(name: "Tokenizers", package: "swift-transformers"),
+                .product(name: "QuantumRewriting", package: "QuantumKit"),
             ],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
@@ -59,6 +62,7 @@ let package = Package(
                 .product(name: "MLXLMCommon", package: "mlx-swift-lm"),
                 .product(name: "MLXHuggingFace", package: "mlx-swift-lm"),
                 .product(name: "Tokenizers", package: "swift-transformers"),
+                .product(name: "QuantumRewriting", package: "QuantumKit"),
             ],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
@@ -71,6 +75,7 @@ let package = Package(
                 "QISTestSupport",
                 .product(name: "MLX", package: "mlx-swift"),
                 .product(name: "MLXLMCommon", package: "mlx-swift-lm"),
+                .product(name: "QuantumRewriting", package: "QuantumKit"),
             ],
             exclude: ["Fixtures"],
             swiftSettings: [.swiftLanguageMode(.v5)]

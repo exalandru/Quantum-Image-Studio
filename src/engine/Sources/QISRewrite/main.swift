@@ -2,6 +2,7 @@ import Foundation
 import MLX
 import MLXLMCommon
 import QISEngine
+import QuantumRewriting
 
 // MARK: - Protocol types (eval harness CLI)
 
@@ -99,7 +100,7 @@ func makeChatMessages(from req: RewriteEvalRequest) -> [Chat.Message] {
 }
 
 func verifyIdeogramCaption(_ rawText: String) -> (valid: Bool, errors: [String], normalized: String?) {
-    let cleaned = RewriteGuarantees.stripSingleCodeFence(rawText)
+    let cleaned = OutputSanitiser.stripSingleCodeFence(rawText)
     let errors = Ideogram46CaptionVerifier().verifyRaw(cleaned)
     if errors.isEmpty {
         return (true, [], RewriteGuarantees.ideogramCompactCaption(cleaned))

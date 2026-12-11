@@ -1,4 +1,5 @@
 import Foundation
+import QuantumRewriting
 
 /// The local prompt rewriter component (Gemma 4 E4B, Apache-2.0). It is a store model (`gemma-4-e4b-it`), not a model in
 /// the diffusion model picker; the Models sheet installs it, the engine's `rewrite` op reads it.
@@ -10,80 +11,30 @@ public enum Rewriter {
 // MARK: - Custom rewriter folder (developer setting)
 
 /// The developer's custom rewriter folder (Settings → "Use custom rewriter"): any local MLX text-model folder, turned
-/// into the same job shape the store produces. The engine detects the prompt format from the folder's `stylus.json`
-/// marker; the job's model id is `custom-rewriter`. The setting persists in UserDefaults (the keys below).
+/// into the same job shape the store produces. The folder rules (`QuantumRewriting.CustomRewriterFolder`) are shared with
+/// Quantum Music Composer; this type keeps the app's settings keys and maps the result to the engine job type. The engine
+/// detects the prompt format from the folder's `stylus.json` marker; the job's model id is `custom-rewriter`.
+/// The setting persists in UserDefaults (the keys below).
 public enum CustomRewriterFolder {
-    public static let modelId = "custom-rewriter"
+    public static let modelId = RewriterModelIds.custom
     /// UserDefaults key: the toggle is on (the store Gemma is not required while it is).
     public static let enabledKey = "qis.rewriter.customEnabled"
     /// UserDefaults key: the folder path (remembered while the toggle is off).
     public static let folderKey = "qis.rewriter.customFolder"
-
-    /// The tokenizer/template/generation files the job carries under `tokenizer/` (only the ones the folder has).
-    static let tokenizerFileNames = ["tokenizer.json", "tokenizer_config.json", "chat_template.jinja", "generation_config.json"]
-
-    /// The files that go under `model/` next to `config.json` and the weights.
-    static let extraModelFileNames = ["model.safetensors.index.json", "stylus.json"]
 
     /// The job's `weights` for the folder: `model/config.json`, every `*.safetensors`, the safetensors index and the
     /// `stylus.json` marker under `model/`; `tokenizer/…` for the tokenizer files present. The bits / groupSize are
     /// the folder `config.json`'s `quantization.bits` / `quantization.group_size` (0 / 0 when it carries none).
     /// A folder missing what loading needs throws a clear error.
     public static func engineWeights(folder: URL) throws -> EngineWeights {
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDirectory), isDirectory.boolValue else {
-            throw CustomRewriterFolderError.notAFolder(folder.path)
-        }
-        let names = try FileManager.default.contentsOfDirectory(atPath: folder.path)
-        guard names.contains("config.json") else {
-            throw CustomRewriterFolderError.missingFile("config.json", inFolder: folder.path)
-        }
-        let safetensors = names.filter { $0.hasSuffix(".safetensors") }.sorted()
-        guard !safetensors.isEmpty else {
-            throw CustomRewriterFolderError.missingFile("*.safetensors", inFolder: folder.path)
-        }
-        for required in ["tokenizer.json", "tokenizer_config.json"] where !names.contains(required) {
-            throw CustomRewriterFolderError.missingFile(required, inFolder: folder.path)
-        }
-
-        // The quantization facts come from the folder's config.json; a folder without one is not quantized.
-        var bits = 0
-        var groupSize = 0
-        if let configData = try? Data(contentsOf: folder.appendingPathComponent("config.json")),
-           let config = (try? JSONSerialization.jsonObject(with: configData)) as? [String: Any],
-           let quantization = config["quantization"] as? [String: Any]
-        {
-            bits = (quantization["bits"] as? Int) ?? 0
-            groupSize = (quantization["group_size"] as? Int) ?? 0
-        }
-
-        var files: [String: String] = ["model/config.json": folder.appendingPathComponent("config.json").path]
-        for name in safetensors + names.filter({ extraModelFileNames.contains($0) }) {
-            files["model/" + name] = folder.appendingPathComponent(name).path
-        }
-        for name in tokenizerFileNames where names.contains(name) {
-            files["tokenizer/" + name] = folder.appendingPathComponent(name).path
-        }
-
-        let variant = bits > 0 ? "q\(bits)" : "native"
+        let w = try QuantumRewriting.CustomRewriterFolder.weights(folder: folder)
         return EngineWeights(models: [EngineModelWeights(
-            modelId: modelId, variant: variant, bits: bits, groupSize: groupSize, files: files)])
+            modelId: w.modelId, variant: w.variant, bits: w.bits, groupSize: w.groupSize, files: w.files)])
     }
 }
 
-public enum CustomRewriterFolderError: Error, LocalizedError, Equatable {
-    case notAFolder(String)
-    case missingFile(String, inFolder: String)
-
-    public var errorDescription: String? {
-        switch self {
-        case .notAFolder(let path):
-            return "The custom rewriter folder is not a folder: \(path)"
-        case .missingFile(let name, let folder):
-            return "The custom rewriter folder has no \(name): \(folder)"
-        }
-    }
-}
+/// Why a custom rewriter folder cannot be used (the shared error of `QuantumRewriting`).
+public typealias CustomRewriterFolderError = QuantumRewriting.CustomRewriterFolderError
 
 // MARK: - Ideogram Caption Helpers (App-side detection & readable display)
 

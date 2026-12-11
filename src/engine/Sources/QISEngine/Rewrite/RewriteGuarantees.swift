@@ -1,4 +1,5 @@
 import Foundation
+import QuantumRewriting
 
 public struct EnglishLanguageCheck: Equatable, Sendable {
     public let isEnglish: Bool
@@ -41,12 +42,6 @@ public enum RewriteGuarantees {
     ]
 
     private static let alphaWordRegex = try! NSRegularExpression(pattern: #"[a-zA-ZÀ-ÿ]+"#)
-    private static let surroundingFenceRegex = try! NSRegularExpression(
-        pattern: #"^```[a-zA-Z0-9_-]*[ \t]*\r?\n([\s\S]*?)\r?\n```$"#
-    )
-    private static let inlineFenceRegex = try! NSRegularExpression(
-        pattern: #"^```[a-zA-Z0-9_-]*[ \t]+([\s\S]*?)[ \t]*```$"#
-    )
     private static let quotedStraightRegex = try! NSRegularExpression(pattern: #""([^"\r\n]+)""#)
     private static let quotedCurlyRegex = try! NSRegularExpression(pattern: #"\u201C([^\u201D\r\n]+)\u201D"#)
     private static let quotedGuillemetRegex = try! NSRegularExpression(pattern: #"«([^»\r\n]+)»"#)
@@ -63,25 +58,6 @@ public enum RewriteGuarantees {
         "enhanced prompt:",
         "output:",
     ]
-
-    /// Strips a single surrounding markdown code fence (` ```...``` `) if present, and trims whitespace.
-    public static func stripSingleCodeFence(_ raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        let fullRange = NSRange(trimmed.startIndex ..< trimmed.endIndex, in: trimmed)
-        if let m = surroundingFenceRegex.firstMatch(in: trimmed, range: fullRange),
-           m.numberOfRanges >= 2,
-           let innerRange = Range(m.range(at: 1), in: trimmed)
-        {
-            return String(trimmed[innerRange]).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        if let m = inlineFenceRegex.firstMatch(in: trimmed, range: fullRange),
-           m.numberOfRanges >= 2,
-           let innerRange = Range(m.range(at: 1), in: trimmed)
-        {
-            return String(trimmed[innerRange]).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        return trimmed
-    }
 
     /// Extracts every quoted string in `"…"`, `“…”`, and `«…»` from the user prompt (in order, deduplicated).
     public static func extractQuotedStrings(from userPrompt: String) -> [String] {
@@ -145,11 +121,8 @@ public enum RewriteGuarantees {
 
     /// Detects `<think>` tags, residual markdown code fences, or conversational preambles.
     public static func detectFenceOrPreamble(_ text: String) -> String? {
-        if text.contains("<think>") || text.contains("</think>") {
-            return "output contains <think> reasoning tags"
-        }
-        if text.contains("```") {
-            return "output contains markdown code fences"
+        if let leak = OutputSanitiser.leak(in: text) {
+            return leak
         }
         let lowered = text.lowercased()
         for prefix in preamblePrefixes {
@@ -248,7 +221,7 @@ public enum RewriteGuarantees {
         userPrompt: String,
         rawOutput: String
     ) -> RewriteVerificationResult {
-        let stripped = stripSingleCodeFence(rawOutput)
+        let stripped = OutputSanitiser.stripSingleCodeFence(rawOutput)
         guard !stripped.isEmpty else {
             return .invalid(reasons: ["rewriter produced empty output"])
         }

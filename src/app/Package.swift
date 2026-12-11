@@ -22,6 +22,7 @@ let package = Package(
             dependencies: [
                 .product(name: "QuantumStore", package: "QuantumKit"),
                 .product(name: "QuantumModels", package: "QuantumKit"),
+                .product(name: "QuantumRewriting", package: "QuantumKit"),
             ],
             path: "Sources/QISCore",
             resources: [

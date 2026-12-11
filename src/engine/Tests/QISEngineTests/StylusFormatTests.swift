@@ -1,5 +1,6 @@
 import Foundation
 import MLXLMCommon
+import QuantumRewriting
 import XCTest
 @testable import QISEngine
 
@@ -32,7 +33,7 @@ final class StylusFormatTests: XCTestCase {
         let messages = roleContents(StylusPrompts.messages(target: .flux3, prompt: "idea"))
         XCTAssertEqual(messages.count, 2)
         XCTAssertEqual(messages[0].role, "system")
-        XCTAssertEqual(messages[0].content, StylusPrompts.systemPrompt)
+        XCTAssertEqual(messages[0].content, StylusFormat.systemPrompt)
         XCTAssertEqual(messages[1].role, "user")
         XCTAssertEqual(messages[1].content, "Target: flux-3-klein\n\nidea")
     }
@@ -54,7 +55,7 @@ final class StylusFormatTests: XCTestCase {
         // image targets never carry a length
         XCTAssertEqual(StylusPrompts.userTurn(target: .krea2, prompt: "idea", durationSeconds: 5), "Target: krea-2\n\nidea")
         let messages = roleContents(StylusPrompts.messages(target: .ltx25, prompt: "a fox", durationSeconds: 5))
-        XCTAssertEqual(messages[0].content, StylusPrompts.systemPrompt)
+        XCTAssertEqual(messages[0].content, StylusFormat.systemPrompt)
         XCTAssertEqual(messages[1].content, "Target: ltx, 5 s\n\na fox")
         XCTAssertEqual(StylusPrompts.maxTokens(for: .ltx25), 1100)
     }
@@ -80,7 +81,7 @@ final class StylusFormatTests: XCTestCase {
 
     func testPromptFormatIsDetectedFromTheMarker() throws {
         // No marker: today's Gemma path.
-        XCTAssertEqual(try PromptRewriterSession.promptFormat(markerURL: nil), .gemma)
+        XCTAssertEqual(try PromptFormat.detect(markerURL: nil), .gemma)
 
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("stylus-format-tests-\(UUID().uuidString)", isDirectory: true)
@@ -89,15 +90,15 @@ final class StylusFormatTests: XCTestCase {
         let marker = dir.appendingPathComponent("stylus.json")
 
         try #"{"model":"stylus-4b","version":"1.5","promptFormat":1}"#.write(to: marker, atomically: true, encoding: .utf8)
-        XCTAssertEqual(try PromptRewriterSession.promptFormat(markerURL: marker), .stylus)
+        XCTAssertEqual(try PromptFormat.detect(markerURL: marker), .stylus)
 
         try #"{"model":"stylus-4b","version":"1.5","promptFormat":2}"#.write(to: marker, atomically: true, encoding: .utf8)
-        XCTAssertThrowsError(try PromptRewriterSession.promptFormat(markerURL: marker)) { error in
+        XCTAssertThrowsError(try PromptFormat.detect(markerURL: marker)) { error in
             XCTAssertEqual(error as? StylusMarkerError, .unknownPromptFormat(2))
         }
 
         try #"{"model":"stylus-4b"}"#.write(to: marker, atomically: true, encoding: .utf8)
-        XCTAssertThrowsError(try PromptRewriterSession.promptFormat(markerURL: marker)) { error in
+        XCTAssertThrowsError(try PromptFormat.detect(markerURL: marker)) { error in
             XCTAssertEqual(error as? StylusMarkerError, .invalid)
         }
     }
