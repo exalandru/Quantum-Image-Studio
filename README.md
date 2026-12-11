@@ -12,7 +12,7 @@ Silicon through MLX, inside a small engine process that ships in the app.
   (one app, one engine); QFM is retired.
 - **Gallery**: every picture of a project in justified rows that keep each image's own shape.
 - **Light Table**: one image on a stage, the project as a filmstrip, prompt, settings and actions alongside.
-- Reference images for editing and image-to-image on the models that support them, a local **Enhance** prompt rewriter,
+- Reference images for editing and image-to-image on the models that support them, a local **Enhance** prompt rewriter (Gemma 4 E4B by default; Settings can point it at another local rewriter folder, such as the Stylus weights),
   projects, a pausable generation queue. **Upscale in Quantum Upscaler** hands an image or a clip to Quantum Upscaler,
   the suite's upscaling app (QIS no longer upscales by itself).
 
@@ -65,12 +65,14 @@ QIS itself is Apache-2.0 (see [LICENSE](LICENSE)).
 
 ## Install
 
-1. Download `Quantum-Image-Studio-3.0.0.dmg`, open it and drag **QIS** onto **Applications**.
+1. Download `Quantum-Image-Studio-3.1.0.dmg`, open it and drag **QIS** onto **Applications**.
 2. The app is ad-hoc signed, not notarized. If macOS refuses to open it, clear the quarantine flag once with
    `xattr -dr com.apple.quarantine "/Applications/Quantum Image Studio.app"`, or right-click the app and choose Open.
 3. Launch QIS.
 
 ## First run: installing a model
+
+![The Models sheet: image models with their licences, precisions and sizes](assets/screenshots/models.png)
 
 QIS ships no model weights. Open **Models…** in the toolbar: the sheet lists the models QIS uses, shows each one's licence and
 size, and installs them into the shared Quantum model store (other Quantum apps use the same copy). Most models are published
