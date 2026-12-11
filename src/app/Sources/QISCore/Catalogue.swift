@@ -22,7 +22,7 @@ public enum ModelFamily: String, Codable, Equatable, Sendable, CaseIterable {
 public enum ModelStatus: String, Codable, Equatable, Sendable {
     /// Runnable by the native engine today.
     case available
-    /// Not runnable yet, shown as "coming soon" (history preserved). FLUX.3 klein waits for its publication in the store;
+    /// Not runnable yet, shown as "coming soon" (history preserved). No model is planned today (FLUX.3 klein was published to the store on 2026-12-11);
     /// H3-Image and Anima are converted on this Mac (`LocalConverter`), not planned.
     case planned
     /// Retired from QDS (history preserved, never runnable).
@@ -524,7 +524,7 @@ public enum Catalogue {
             label: "FLUX 3 Image Klein",
             subtitle: "Black Forest Labs · distilled text to image · 6B image model + 4B text encoder",
             family: .flux3,
-            status: .planned,
+            status: .available,
             capabilities: ModelCapabilities(
                 supportsNegativePrompt: false,
                 supportsGuidance: false,

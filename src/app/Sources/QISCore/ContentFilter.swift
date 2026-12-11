@@ -84,7 +84,7 @@ public enum ContentFilterPolicy {
 
     /// Models whose licence requires the filter (ADR 0008 Am. 3): Krea 2 Turbo and its style LoRAs, FLUX.3 klein, Ideogram 4.6.
     /// This is the app's own list, used whatever the published manifest says: the catalogue's `license.contentFilter` of
-    /// `ideogram-4.6-dev` still says `none` (QuantumPublish recipe), and FLUX.3 klein is not published yet. A test pins the list.
+    /// `ideogram-4.6-dev` still says `none` (QuantumPublish recipe). FLUX.3 klein's manifest says `required`. A test pins the list.
     public static let requiredModelIDs: Set<String> = ["krea-2-turbo", "krea-2-styles", "flux-3-image-klein", "ideogram-4.6-dev"]
     /// By family, so a job of those families is covered even for a model id this list does not know (a future variant, a LoRA).
     public static let requiredFamilies: Set<ModelFamily> = [.krea2, .flux3, .ideogram46]

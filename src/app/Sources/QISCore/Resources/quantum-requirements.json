@@ -38,6 +38,15 @@
       "role": "Typography and layout, text to image and reference-image edits · 9B image model + 8B text encoder"
     },
     {
+      "modelId": "flux-3-image-klein",
+      "minRelease": 1,
+      "defaultVariant": "q8",
+      "optional": true,
+      "section": "Image models",
+      "sectionHint": "install the ones you create with",
+      "role": "Text to image and reference-image edits · 6B image model + 4B text encoder"
+    },
+    {
       "modelId": "minimax-h3-image",
       "minRelease": 1,
       "defaultVariant": "q8",

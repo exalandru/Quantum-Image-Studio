@@ -144,26 +144,26 @@ final class StoreJobTests: XCTestCase {
         let r = ModelSource.bundledRequirements()
         XCTAssertEqual(r.schema, "quantum-requirements/1")
         XCTAssertEqual(r.models.map(\.modelId), [
-            "krea-2-turbo", "krea-2-styles", "qwen-image-2.1", "ideogram-4.6-dev", "minimax-h3-image", "qwen3-vl-32b-text-encoder", "anima", "fibo-2-dev", "fibo-2-edit-turbo", "moss-image-sft",
+            "krea-2-turbo", "krea-2-styles", "qwen-image-2.1", "ideogram-4.6-dev", "flux-3-image-klein", "minimax-h3-image", "qwen3-vl-32b-text-encoder", "anima", "fibo-2-dev", "fibo-2-edit-turbo", "moss-image-sft",
             "ltx-2.5-distilled", "wan-2.2-ti2v-5b", "wan-2.2-i2v-a14b", "content-filter-freepik", "stylus-4b",
         ])
         XCTAssertTrue(r.models.filter { $0.modelId != "content-filter-freepik" }.allSatisfy(\.optional), "every QIS model is optional but the content filter")
         let filter = try XCTUnwrap(r.models.first { $0.modelId == "content-filter-freepik" })
         XCTAssertFalse(filter.optional, "ADR 0008: the content filter installs with the app's models")
         XCTAssertEqual(filter.defaultVariant, .native)
-        XCTAssertEqual(r.models.map(\.section), Array(repeating: "Image models", count: 10) + ["Video models", "Video models", "Video models", "Content filter", "Enhance"])
-        XCTAssertEqual(r.models.filter { $0.section == "Image models" }.compactMap(\.sectionHint), Array(repeating: "install the ones you create with", count: 10))
+        XCTAssertEqual(r.models.map(\.section), Array(repeating: "Image models", count: 11) + ["Video models", "Video models", "Video models", "Content filter", "Enhance"])
+        XCTAssertEqual(r.models.filter { $0.section == "Image models" }.compactMap(\.sectionHint), Array(repeating: "install the ones you create with", count: 11))
         XCTAssertEqual(r.models.filter { $0.group == "H3-Image" }.map(\.modelId), ["minimax-h3-image", "qwen3-vl-32b-text-encoder"], "one Models row for H3-Image and its encoder")
         XCTAssertEqual(r.models.filter { $0.group == "Fibo 2" }.map(\.modelId), ["fibo-2-dev", "fibo-2-edit-turbo"], "one Models row for both Fibo models")
         let byId = Dictionary(uniqueKeysWithValues: r.models.map { ($0.modelId, $0) })
-        for id in ["krea-2-turbo", "qwen-image-2.1", "ideogram-4.6-dev", "anima", "fibo-2-dev", "fibo-2-edit-turbo"] { XCTAssertEqual(byId[id]?.minRelease, id == "ideogram-4.6-dev" ? 2 : 1, id) }
+        for id in ["krea-2-turbo", "qwen-image-2.1", "ideogram-4.6-dev", "flux-3-image-klein", "anima", "fibo-2-dev", "fibo-2-edit-turbo"] { XCTAssertEqual(byId[id]?.minRelease, id == "ideogram-4.6-dev" ? 2 : 1, id) }
         XCTAssertEqual(byId["moss-image-sft"]?.minRelease, 2)
         XCTAssertEqual(byId["stylus-4b"]?.minRelease, 1)
         XCTAssertEqual(byId["stylus-4b"]?.defaultVariant, .q8, "D14: the rewriter defaults to q8")
         XCTAssertFalse(r.models.contains { $0.modelId.contains("gemma") }, "the former default rewriter is not a requirement any more")
         XCTAssertNil(byId["realesrgan-x4plus"], "Image Studio no longer upscales: its Real-ESRGAN rows are gone")
         XCTAssertNil(byId["realesrgan-x4plus-anime-6b"])
-        XCTAssertNil(byId["flux-3-image-klein"], "FLUX is not in the live catalogue: adding its row is the only change when it is published")
+        XCTAssertEqual(byId["flux-3-image-klein"]?.defaultVariant, .q8, "FLUX.3 klein is published (2026-12-11, catalogue sequence 34)")
         XCTAssertEqual(byId["minimax-h3-image"]?.minRelease, 1, "H3-Image converts on this Mac (A1d)")
         XCTAssertEqual(byId["qwen3-vl-32b-text-encoder"]?.minRelease, 2, "the published encoder it takes its text_encoder from (release 2)")
         XCTAssertEqual(byId["anima"]?.defaultVariant, .q8)
@@ -177,7 +177,7 @@ final class StoreJobTests: XCTestCase {
         XCTAssertEqual(models.requirementKey, "com.exalandru.qis")
         XCTAssertEqual(models.sections.map(\.title), ["Image models", "Video models", "Content filter", "Enhance"])
         XCTAssertEqual(models.sections[0].hint, "install the ones you create with")
-        XCTAssertEqual(models.rows.map(\.id), ["krea-2-turbo", "krea-2-styles", "qwen-image-2.1", "ideogram-4.6-dev", "H3-Image", "anima", "Fibo 2", "moss-image-sft", "ltx-2.5-distilled", "wan-2.2-ti2v-5b", "wan-2.2-i2v-a14b", "content-filter-freepik", "stylus-4b"])
+        XCTAssertEqual(models.rows.map(\.id), ["krea-2-turbo", "krea-2-styles", "qwen-image-2.1", "ideogram-4.6-dev", "flux-3-image-klein", "H3-Image", "anima", "Fibo 2", "moss-image-sft", "ltx-2.5-distilled", "wan-2.2-ti2v-5b", "wan-2.2-i2v-a14b", "content-filter-freepik", "stylus-4b"])
         let fibo = try XCTUnwrap(models.row("Fibo 2"))
         XCTAssertEqual(fibo.modelIds, ["fibo-2-dev", "fibo-2-edit-turbo"])
         XCTAssertFalse(fibo.isRequired); XCTAssertEqual(fibo.variants, [.q8])
@@ -522,7 +522,7 @@ final class StoreJobTests: XCTestCase {
             XCTAssertEqual(error as? ModelSourceError, .notInstalled("H3"), "the H3-Image row exists (A1d) and is not installed")
         }
         do { _ = try await env.source.acquire(ModelNeed(modelIds: ["flux-3-image-klein"], title: "FLUX")); XCTFail("must throw") } catch {
-            XCTAssertEqual(error as? ModelSourceError, .notInCatalogue("FLUX"), "no Models row: not in the catalogue")
+            XCTAssertEqual(error as? ModelSourceError, .notInstalled("FLUX"), "the FLUX row exists (published) and is not installed")
         }
         let n = await storeLease(env); XCTAssertEqual(n, 0)
     }
