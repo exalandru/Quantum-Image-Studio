@@ -56,7 +56,7 @@ Each model keeps its own licence; QIS shows it in the Models sheet and asks you 
 | [Anima](https://huggingface.co/circlestone-labs/Anima) | Circlestone Labs | Anima |
 | [Fibo 2.0](https://huggingface.co/briaai/Fibo-2.0-dev) | Bria | CC BY-NC 4.0 (non-commercial) |
 | [MOSS-Image](https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT) | OpenMOSS | Apache-2.0 |
-| Enhance rewriter: Stylus 4B (`stylus-4b` in the model store; not published yet) | Exalandru (fine-tuned from Google's Gemma 4 E4B) | Apache-2.0 |
+| Enhance rewriter: Stylus 4B (`stylus-4b` in the model store) | Exalandru (fine-tuned from Google's Gemma 4 E4B) | Apache-2.0 |
 | Krea 2 styles (nine LoRAs, Style button next to the Krea 2 Turbo picker) | Krea | Krea 2 Community (a Derivative of Krea 2 Turbo: its content filter applies) |
 
 The style thumbnails in the composer are preview images by Krea, from the Krea 2 LoRA collection; they are shown only to pick a style.

@@ -323,7 +323,7 @@ extension QISStoreModel {
 // MARK: - View directories (folder-only third-party APIs, D9)
 
 /// A directory of symlinks named as a third-party loader expects, for the one API that only takes a folder (mlx-swift-lm's
-/// `loadContainer(from:)` for the Gemma rewriter). It lives under `<engine temp dir>/views/<key>/`, is created before the load, and
+/// `loadContainer(from:)` for the Stylus rewriter). It lives under `<engine temp dir>/views/<key>/`, is created before the load, and
 /// removed by `remove()` (unload) or `removeAll()` (engine exit). The engine's own weight loading never goes through it.
 public final class ViewDirectory: @unchecked Sendable {
     public let url: URL

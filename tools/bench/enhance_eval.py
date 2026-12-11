@@ -53,13 +53,6 @@ CANDIDATES = [
         "baseline": False,
     },
     {
-        "key": "gemma4-e4b",
-        "repo": "mlx-community/gemma-4-e4b-it-4bit",
-        "upstream": "google/gemma-4-E4B-it",
-        "license": "Apache-2.0 upstream (google/gemma-4-E4B-it: apache-2.0; mlx-community card tag: gemma)",
-        "baseline": False,
-    },
-    {
         "key": "ministral3-8b",
         "repo": "mlx-community/Ministral-3-8B-Instruct-2512-4bit",
         "upstream": "mistralai/Ministral-3-8B-Instruct-2512",
