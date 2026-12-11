@@ -15,7 +15,7 @@ src/app/                 SwiftPM package "QIS" (macOS 14+)
   Sources/QIS            @main app (App.swift)
   Sources/QISVerify      qis-verify: renders views to PNG for screenshots/visual checks
   Tests/                 QISCoreTests + FakeQISEngine (a scripted engine for host/queue tests)
-  Info.plist  Makefile   bundle metadata (version 3.1.0, build 3.1.0-rc.1) and the .app assembly
+  Info.plist  Makefile   bundle metadata (version 3.1.0; build = git commit count) and the .app assembly
 src/engine/              SwiftPM package: MLX engine
   Sources/QISEngine      model families (Krea2 (+LoRA), Qwen21, Flux3, Ideogram46 (+IdeogramShared), H3Image, Anima,
                          Fibo2, Moss), LTX25 (video + audio), VAE, text encoders, Rewrite (prompt rewriter session,
@@ -128,7 +128,9 @@ An unknown `promptFormat` is an error. `qis-rewrite --model <folder> --serve` de
 
 ## Release steps
 
-1. Set the version in `src/app/Info.plist` (`CFBundleShortVersionString`, `CFBundleVersion`).
+1. Set `CFBundleShortVersionString` in `src/app/Info.plist`. `CFBundleVersion` is not edited by hand: `make app` fills the
+   `__BUILD__` placeholder with `git rev-list --count HEAD` (override with `BUILD=<n>`). The RC marker lives only in the
+   tag `v<version>-rc.1` and the release name.
 2. `make build`, `make test`, `make lint`. Verify one real network install on a clean account.
 3. `make build-dmg` produces `dist/Quantum-Image-Studio-<version>.dmg` (reads the version from the built app). The
    background is committed (`assets/dmg/background*.png`); regenerate with `make dmg-background` and check it with

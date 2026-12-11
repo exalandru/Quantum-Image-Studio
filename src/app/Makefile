@@ -3,6 +3,8 @@ ROOT      := $(abspath ../..)
 DIST      := $(ROOT)/dist
 APP       ?= $(DIST)/Quantum Image Studio.app
 ENGINEDIR := $(ROOT)/src/engine
+# CFBundleVersion: one integer, the repo's commit count (monotonic on this branch). Override with BUILD=<n>.
+BUILD     ?= $(shell git -C "$(ROOT)" rev-list --count HEAD)
 INSTALL   := /Applications/Quantum Image Studio.app
 
 .PHONY: build test engine app install clean
@@ -38,7 +40,8 @@ app: engine
 	  ls "$(APP)/Contents/Resources" | grep -q 'swift-transformers_Hub.bundle' || { echo "ERROR: engine resource bundles not copied" >&2; exit 1; }
 	@# The QuantumKit packages' resources (QuantumModels: the suite icons; QuantumUI) are read through their SwiftPM resource bundles.
 	cp -R "$$(swift build -c release --show-bin-path)"/QuantumKit_*.bundle "$(APP)/Contents/Resources/"
-	cp Info.plist "$(APP)/Contents/Info.plist"
+	test -n "$(BUILD)" || { echo "BUILD is empty (git rev-list --count HEAD failed)" >&2; exit 1; }
+	sed -e 's/__BUILD__/$(BUILD)/g' Info.plist > "$(APP)/Contents/Info.plist"
 	cp "$(ROOT)/assets/icons/icon.icns" "$(APP)/Contents/Resources/AppIcon.icns"
 	cp Sources/QISCore/Resources/footprints.json Sources/QISCore/Resources/quantum-requirements.json "$(APP)/Contents/Resources/"
 	cp Sources/QISCore/Resources/krea-styles.json Sources/QISCore/Resources/krea-style-*.jpg "$(APP)/Contents/Resources/"
