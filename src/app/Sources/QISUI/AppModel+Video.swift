@@ -161,6 +161,7 @@ extension AppModel {
     }
 
     var videoContextRowHint: String {
+        if let blocker = videoBlocker, blocker.code != .lastWithoutFirst { return blocker.message }   // the frame hints below already say it
         let label = videoComposer.spec.label
         if !videoComposer.spec.supportsLastFrame {
             let spec = videoComposer.spec
@@ -179,7 +180,15 @@ extension AppModel {
     }
 
     var videoContextHintIsWarning: Bool {
-        videoComposer.firstFrame == nil && videoComposer.lastFrame != nil
+        videoBlocker != nil || (videoComposer.firstFrame == nil && videoComposer.lastFrame != nil)
+    }
+
+    /// What stops the clip request as the composer stands (the typed prompt and the Enhance state included); nil = ready.
+    var videoBlocker: VideoProblem? {
+        var request = videoComposer
+        request.prompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        request.enhance = composerEnhance
+        return request.blocker
     }
 
     /// Puts pictures into the frame slots in order: the empty slots first (first, then last), then the occupied ones.
@@ -232,10 +241,12 @@ extension AppModel {
             request.seed = parsed
         }
         if let problem = request.problems.first {
-            switch problem.code {
-            case .missingPrompt: flashGenerateError("Write a prompt first", prompt: true)
-            case .lastWithoutFirst: flashGenerateError("Add the first frame too")
-            default: flashGenerateError(problem.message)
+            // Problems never replace the Generate label: the button is disabled and the context row carries the note.
+            if problem.code == .missingPrompt {
+                promptError = true
+                showToast("Write a prompt first")
+            } else {
+                showToast(problem.message)
             }
             return
         }

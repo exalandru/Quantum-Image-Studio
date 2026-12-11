@@ -115,6 +115,10 @@ public struct VideoComposerState: Equatable, Sendable {
         return p
     }
 
+    /// The problem that keeps Generate disabled, with its note shown inline (never as the button's label). A missing prompt is not one:
+    /// the empty prompt field is outlined when Generate is pressed, as in the image composer.
+    public var blocker: VideoProblem? { problems.first { $0.code != .missingPrompt } }
+
     // MARK: From the library
 
     /// "Turn to video": the image becomes the first frame, its prompt (the one the user typed) the starting prompt, the canvas

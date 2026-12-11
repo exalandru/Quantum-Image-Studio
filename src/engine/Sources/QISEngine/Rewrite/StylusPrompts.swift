@@ -8,7 +8,7 @@ public enum StylusPrompts {
     /// The option part of the target line: the clip length of a video target, rounded to whole seconds (`5 s`);
     /// nil for the image targets or when the job carries no length.
     public static func options(target: RewriteTarget, durationSeconds: Double?) -> String? {
-        guard target == .ltx25, let durationSeconds, durationSeconds.isFinite else { return nil }
+        guard target.isVideo, let durationSeconds, durationSeconds.isFinite else { return nil }
         return "\(max(1, Int(durationSeconds.rounded()))) s"
     }
 
@@ -31,7 +31,7 @@ public enum StylusPrompts {
         switch target {
         case .qwen21, .ideogram46, .fibo2:
             return 1800
-        case .ltx25:
+        case .ltx25, .wan22:
             return 1100
         case .krea2, .flux3, .h3image, .anima, .moss:
             return 700

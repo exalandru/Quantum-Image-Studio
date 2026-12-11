@@ -43,13 +43,13 @@ final class VideoQueueTests: XCTestCase {
     }
 
     private func makeRig(
-        engine: [String: String] = [:], publishLTX: Bool = true, installLTX: Bool = true, installKrea: Bool = false,
+        engine: [String: String] = [:], publishLTX: Bool = true, installLTX: Bool = true, installKrea: Bool = false, includeWan: Bool = false,
         started: Bool = true
     ) async throws -> Rig {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("qis-vq-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let paths = Paths(root: root.appendingPathComponent("data", isDirectory: true))
-        let env = try await TestStoreEnv.make(includeLTX: publishLTX)
+        let env = try await TestStoreEnv.make(includeLTX: publishLTX, includeWan: includeWan)
         if installLTX && publishLTX { try await env.install(VideoCatalogue.ltx25StoreModelID) }
         if installKrea { try await env.install("krea-2-turbo") }
         let log = root.appendingPathComponent("requests.jsonl")
@@ -142,6 +142,29 @@ final class VideoQueueTests: XCTestCase {
         XCTAssertEqual(reqs[0]["prompt"] as? String, "A red fox in snow")
         let seconds = try XCTUnwrap(reqs[0]["durationSeconds"] as? Double, "the clip length goes to the rewriter")
         XCTAssertEqual(seconds, 5.0, accuracy: 0.1, "5 s on the 8k+1 frame grid (the engine rounds to whole seconds)")
+        XCTAssertEqual(reqs[1]["prompt"] as? String, done.rewrittenPrompt)
+    }
+
+    func testEnhancedWanClipJobSendsTheWanRewriteTarget() async throws {
+        let rig = try await makeRig(includeWan: true)
+        try await rig.env.install("stylus-4b")
+        try await rig.env.install("wan-2.2-i2v-a14b")
+        let frame = try makeFrame(rig)
+        var state = VideoComposerState(prompt: "A red fox in snow", firstFrame: frame, enhance: true)
+        state.select(model: "wan-2.2-i2v-a14b")
+        state.durationSeconds = 3
+        let gen = try state.makeGeneration(projectID: rig.project.id, id: "g-wan-enh", createdAt: 10)
+        try rig.queue.enqueue(gen)
+        await rig.queue.waitUntilIdle()
+
+        let done = try XCTUnwrap(rig.store.getGeneration(id: "g-wan-enh"))
+        XCTAssertEqual(done.status, .completed, done.error ?? "")
+        XCTAssertNil(done.rewriteError)
+        let reqs = try allRequests(rig)
+        XCTAssertEqual(reqs.compactMap { $0["cmd"] as? String }, ["rewrite", "generate"])
+        XCTAssertEqual(reqs[0]["target"] as? String, "wan22")
+        XCTAssertEqual(reqs[0]["prompt"] as? String, "A red fox in snow")
+        XCTAssertNotNil(reqs[0]["durationSeconds"] as? Double)
         XCTAssertEqual(reqs[1]["prompt"] as? String, done.rewrittenPrompt)
     }
 

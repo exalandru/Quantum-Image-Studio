@@ -127,12 +127,24 @@ final class WanVideoTests: XCTestCase {
         XCTAssertEqual(again.modelID, "wan-2.2-ti2v-5b"); XCTAssertEqual(again.durationSeconds, 3); XCTAssertEqual(again.fps, 24)
     }
 
-    func testEnhanceIsRefusedForWanWithAPlainMessageUntilItHasPrompts() {
-        var c = VideoComposerState(prompt: "A fox", firstFrame: "a.png", enhance: true)
-        c.select(model: "wan-2.2-ti2v-5b")
-        XCTAssertEqual(c.problems.map(\.code), [.enhanceUnsupported])
-        c.enhance = false
-        XCTAssertTrue(c.problems.isEmpty)
+    func testEnhanceIsSupportedForEveryWanSpecAndNeverBlocksGenerate() {
+        XCTAssertTrue(VideoCatalogue.wanTI2VSpec.supportsEnhance)
+        XCTAssertTrue(VideoCatalogue.wanI2VLightningSpec.supportsEnhance)
+        for id in ["wan-2.2-ti2v-5b", "wan-2.2-i2v-a14b"] {
+            var c = VideoComposerState(prompt: "A fox", firstFrame: "a.png", enhance: true)
+            c.select(model: id)
+            XCTAssertTrue(c.problems.isEmpty, id)
+            XCTAssertNil(c.blocker, id)
+        }
+    }
+
+    func testBlockerIsTheFirstProblemExceptAMissingPrompt() {
+        var c = VideoComposerState(prompt: "", firstFrame: nil)
+        c.select(model: "wan-2.2-i2v-a14b")
+        XCTAssertEqual(c.problems.map(\.code).first, .missingPrompt)
+        XCTAssertEqual(c.blocker?.code, .missingFirstFrame, "the note names what stops the clip, not the empty prompt")
+        c.prompt = "A fox"; c.firstFrame = "a.png"
+        XCTAssertNil(c.blocker)
     }
 
     func testStoreRequirementRowsAndNeeds() throws {

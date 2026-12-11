@@ -12,8 +12,13 @@ public enum RewriteTarget: String, CaseIterable, Codable, Equatable, Sendable {
     case moss = "moss"
     /// LTX-2.5 video (the `ltx25` family): the official LTX enhancer prompt, Stylus target `ltx`.
     case ltx25 = "ltx25"
+    /// Wan 2.2 video (the `wan22` family: TI2V-5B, I2V-A14B Lightning, T2V-A14B), Stylus target `wan`.
+    case wan22 = "wan22"
 
     public static let allNames: [String] = allCases.map(\.rawValue)
+
+    /// Video targets take the clip length as a Stylus option.
+    public var isVideo: Bool { self == .ltx25 || self == .wan22 }
 
     /// Template filename under `Resources/rewrite/` (without `.txt`).
     public var templateName: String {
@@ -30,6 +35,8 @@ public enum RewriteTarget: String, CaseIterable, Codable, Equatable, Sendable {
             return "fibo2"
         case .ltx25:
             return "ltx25"
+        case .wan22:
+            return "wan22"
         }
     }
 
@@ -54,6 +61,8 @@ public enum RewriteTarget: String, CaseIterable, Codable, Equatable, Sendable {
             return "moss-image"
         case .ltx25:
             return "ltx"
+        case .wan22:
+            return "wan"
         }
     }
 
@@ -62,7 +71,7 @@ public enum RewriteTarget: String, CaseIterable, Codable, Equatable, Sendable {
         switch self {
         case .krea2, .flux3, .h3image, .moss:
             return true
-        case .qwen21, .anima, .ideogram46, .fibo2, .ltx25:
+        case .qwen21, .anima, .ideogram46, .fibo2, .ltx25, .wan22:
             return false
         }
     }
@@ -80,6 +89,8 @@ public enum RewriteTarget: String, CaseIterable, Codable, Equatable, Sendable {
             return 768
         case .fibo2:
             return 900
+        case .wan22:
+            return 400 // the official Wan extender asks for 60-200 words
         case .ltx25:
             return 600 // max_new_tokens of the official LTX enhance helper (GEMMA4_ENHANCE_GENERATION_KWARGS in Lightricks/LTX-2)
         }
@@ -92,7 +103,7 @@ public enum RewriteTarget: String, CaseIterable, Codable, Equatable, Sendable {
             return 0.4
         case .ltx25:
             return 0 // the official enhancer is greedy (do_sample False)
-        case .krea2, .qwen21, .flux3, .h3image, .anima, .moss:
+        case .krea2, .qwen21, .flux3, .h3image, .anima, .moss, .wan22:
             return 0.6
         }
     }

@@ -207,7 +207,7 @@ struct ComposerView: View {
                     .accessibilityLabel("Enhance")
                     }
 
-                    // Generate button (never disabled; states what is missing)
+                    // Generate button (image: states what is missing; video: disabled while a problem stands, its note is in the context row)
                     Button {
                         app.submitGenerate()
                     } label: {
@@ -222,7 +222,7 @@ struct ComposerView: View {
                     }
                     .buttonStyle(QISButtonStyle(kind: .primary, size: .l))
                     .fixedSize(horizontal: true, vertical: false)
-                    .disabled(app.isWaitingForStyle && !isVideo)
+                    .disabled(isVideo ? app.videoBlocker != nil : app.isWaitingForStyle)
                     .accessibilityIdentifier("composer.generate")
                     .trackControlFrame("composer.generate")
                 }

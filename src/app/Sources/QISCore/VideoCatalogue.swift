@@ -104,7 +104,7 @@ public struct VideoFamilySpec: Sendable {
     public var lightning = false
     /// Wan 2.2 TI2V-5B: the denoise step count is the model's default, sent on the wire (LTX and Lightning schedules are fixed by the engine).
     public var sendsSteps = false
-    /// The local rewriter has prompts for LTX; Wan 2.2 has none yet (the engine's rewrite targets stop at `ltx25`).
+    /// The local rewriter has a target for every video family (`ltx25`, `wan22`; Stylus `ltx`, `wan`).
     public var supportsEnhance = true
     /// Context-row hints of the accepted mockup for models that take a first frame only (empty = the LTX first-and-last wording).
     public var hintWithoutFrame = ""
@@ -203,7 +203,6 @@ public enum VideoCatalogue {
         requiresFirstFrame: false,
         lightning: false,
         sendsSteps: true,
-        supportsEnhance: false,
         hintWithoutFrame: "TI2V-5B can also animate a first image",
         hintWithFrame: "TI2V-5B animates this image"
     )
@@ -226,7 +225,6 @@ public enum VideoCatalogue {
         requiresFirstFrame: true,
         lightning: true,
         sendsSteps: false,
-        supportsEnhance: false,
         hintWithoutFrame: "Needs a first image; the clip starts from it",
         hintWithFrame: "The clip starts from this image"
     )

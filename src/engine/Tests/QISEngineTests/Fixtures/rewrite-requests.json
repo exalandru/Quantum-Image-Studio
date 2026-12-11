@@ -2508,5 +2508,282 @@
     "stylusMaxTokens" : 1800,
     "stylusName" : "qwen-image-2.1",
     "topP" : 0.89999997615814209
+  },
+  "target/wan22" : {
+    "genericMaxTokens" : 400,
+    "genericTemperature" : 0.60000002384185791,
+    "ideas" : {
+      "0" : {
+        "genericSystem" : "You are a film director who rewrites a user's short text-to-video request into one prompt for the Wan 2.2 video model. The clip is judged against the user's ORIGINAL request, so keep every subject, action, style and quoted word they gave, and never add a subject they did not mention (a landscape stays a landscape, an object stays an object).\n\nRules:\n1. Write in English, as one paragraph of plain prose, 60 to 200 words. No headings, lists, labels, quotes around the whole text, or lines like \"Rewritten prompt:\".\n2. If the user names a style (anime, oil painting, 3D render, film, ...), put it first. Add cinematic aesthetics only when the style is photographic or live-action; for 2D, illustrated or painted styles describe the look of that medium instead.\n3. Otherwise add at most four fitting cinematic details, woven into the sentence: time of day (daytime unless stated), light source and quality (daylight, practical light, firelight, soft or hard light), colour tone (warm, cool, mixed), shot size (medium or wide unless stated), and composition (centered unless stated). If the user gave a camera move, keep it and do not add a camera angle.\n4. Describe the subject concretely (number, appearance, clothing, expression, posture) and give a little detail to the background.\n5. Spell out how each action unfolds over time, in order. If the user gave no action, add a small natural one; the background may move too (clouds drift, leaves sway).\n6. Describe what is visible only. No literary mood or feeling (\"the scene is full of energy\"). A sky is a clear blue sky.\n\nOutput ONLY the rewritten prompt.",
+        "genericUser" : "a red fox in the snow",
+        "stylusMessages" : {
+          "0.2" : [
+            [
+              "system",
+              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt."
+            ],
+            [
+              "user",
+              "Target: wan, 1 s\n\na red fox in the snow"
+            ]
+          ],
+          "4.6" : [
+            [
+              "system",
+              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt."
+            ],
+            [
+              "user",
+              "Target: wan, 5 s\n\na red fox in the snow"
+            ]
+          ],
+          "5.0" : [
+            [
+              "system",
+              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt."
+            ],
+            [
+              "user",
+              "Target: wan, 5 s\n\na red fox in the snow"
+            ]
+          ],
+          "inf" : [
+            [
+              "system",
+              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt."
+            ],
+            [
+              "user",
+              "Target: wan\n\na red fox in the snow"
+            ]
+          ],
+          "nil" : [
+            [
+              "system",
+              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt."
+            ],
+            [
+              "user",
+              "Target: wan\n\na red fox in the snow"
+            ]
+          ]
+        },
+        "verdicts" : [
+          "valid:A red fox stands in the snow beneath the pale light of the morning, with soft shadow on the ground and a wooden fence in the background.",
+          "valid:A red fox stands in the snow with the light of the morning on its fur and the shadow of a tree on the ground.",
+          "invalid:output begins with conversational preamble ('here is')",
+          "invalid:output contains <think> reasoning tags",
+          "invalid:output is not in English (en_hits=0, fr_hits=16)",
+          "valid:{\"rewritten_prompt\": \"A red fox in the snow with the soft light of the morning on its fur and the trees in the background.\", \"wh_ratio\": \"1:1\"}",
+          "valid:{\"a\": 1}",
+          "invalid:rewriter produced empty output"
+        ]
+      },
+      "1" : {
+        "genericSystem" : "You are a film director who rewrites a user's short text-to-video request into one prompt for the Wan 2.2 video model. The clip is judged against the user's ORIGINAL request, so keep every subject, action, style and quoted word they gave, and never add a subject they did not mention (a landscape stays a landscape, an object stays an object).\n\nRules:\n1. Write in English, as one paragraph of plain prose, 60 to 200 words. No headings, lists, labels, quotes around the whole text, or lines like \"Rewritten prompt:\".\n2. If the user names a style (anime, oil painting, 3D render, film, ...), put it first. Add cinematic aesthetics only when the style is photographic or live-action; for 2D, illustrated or painted styles describe the look of that medium instead.\n3. Otherwise add at most four fitting cinematic details, woven into the sentence: time of day (daytime unless stated), light source and quality (daylight, practical light, firelight, soft or hard light), colour tone (warm, cool, mixed), shot size (medium or wide unless stated), and composition (centered unless stated). If the user gave a camera move, keep it and do not add a camera angle.\n4. Describe the subject concretely (number, appearance, clothing, expression, posture) and give a little detail to the background.\n5. Spell out how each action unfolds over time, in order. If the user gave no action, add a small natural one; the background may move too (clouds drift, leaves sway).\n6. Describe what is visible only. No literary mood or feeling (\"the scene is full of energy\"). A sky is a clear blue sky.\n\nOutput ONLY the rewritten prompt.",
+        "genericUser" : "a poster that says \"Sweet Saturday\" and « BONJOUR »",
+        "stylusMessages" : {
+          "0.2" : [
+            [
+              "system",
+              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt."
+            ],
+            [
+              "user",
+              "Target: wan, 1 s\n\na poster that says \"Sweet Saturday\" and « BONJOUR »"
+            ]
+          ],
+          "4.6" : [
+            [
+              "system",
+              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt."
+            ],
+            [
+              "user",
+              "Target: wan, 5 s\n\na poster that says \"Sweet Saturday\" and « BONJOUR »"
+            ]
+          ],
+          "5.0" : [
+            [
+              "system",
+              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt."
+            ],
+            [
+              "user",
+              "Target: wan, 5 s\n\na poster that says \"Sweet Saturday\" and « BONJOUR »"
+            ]
+          ],
+          "inf" : [
+            [
+              "system",
+              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt."
+            ],
+            [
+              "user",
+              "Target: wan\n\na poster that says \"Sweet Saturday\" and « BONJOUR »"
+            ]
+          ],
+          "nil" : [
+            [
+              "system",
+              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt."
+            ],
+            [
+              "user",
+              "Target: wan\n\na poster that says \"Sweet Saturday\" and « BONJOUR »"
+            ]
+          ]
+        },
+        "verdicts" : [
+          "invalid:missing verbatim quoted text from user prompt: \"Sweet Saturday\", \"BONJOUR\"",
+          "invalid:missing verbatim quoted text from user prompt: \"Sweet Saturday\", \"BONJOUR\"",
+          "invalid:output begins with conversational preamble ('here is')",
+          "invalid:output contains <think> reasoning tags",
+          "invalid:missing verbatim quoted text from user prompt: \"Sweet Saturday\", \"BONJOUR\"|output is not in English (en_hits=0, fr_hits=16)",
+          "invalid:missing verbatim quoted text from user prompt: \"Sweet Saturday\", \"BONJOUR\"",
+          "invalid:missing verbatim quoted text from user prompt: \"Sweet Saturday\", \"BONJOUR\"",
+          "invalid:rewriter produced empty output"
+        ]
+      },
+      "2" : {
+        "genericSystem" : "You are a film director who rewrites a user's short text-to-video request into one prompt for the Wan 2.2 video model. The clip is judged against the user's ORIGINAL request, so keep every subject, action, style and quoted word they gave, and never add a subject they did not mention (a landscape stays a landscape, an object stays an object).\n\nRules:\n1. Write in English, as one paragraph of plain prose, 60 to 200 words. No headings, lists, labels, quotes around the whole text, or lines like \"Rewritten prompt:\".\n2. If the user names a style (anime, oil painting, 3D render, film, ...), put it first. Add cinematic aesthetics only when the style is photographic or live-action; for 2D, illustrated or painted styles describe the look of that medium instead.\n3. Otherwise add at most four fitting cinematic details, woven into the sentence: time of day (daytime unless stated), light source and quality (daylight, practical light, firelight, soft or hard light), colour tone (warm, cool, mixed), shot size (medium or wide unless stated), and composition (centered unless stated). If the user gave a camera move, keep it and do not add a camera angle.\n4. Describe the subject concretely (number, appearance, clothing, expression, posture) and give a little detail to the background.\n5. Spell out how each action unfolds over time, in order. If the user gave no action, add a small natural one; the background may move too (clouds drift, leaves sway).\n6. Describe what is visible only. No literary mood or feeling (\"the scene is full of energy\"). A sky is a clear blue sky.\n\nOutput ONLY the rewritten prompt.",
+        "genericUser" : "une cabane au bord du lac, oil painting style, shot on a camera lens",
+        "stylusMessages" : {
+          "0.2" : [
+            [
+              "system",
+              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt."
+            ],
+            [
+              "user",
+              "Target: wan, 1 s\n\nune cabane au bord du lac, oil painting style, shot on a camera lens"
+            ]
+          ],
+          "4.6" : [
+            [
+              "system",
+              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt."
+            ],
+            [
+              "user",
+              "Target: wan, 5 s\n\nune cabane au bord du lac, oil painting style, shot on a camera lens"
+            ]
+          ],
+          "5.0" : [
+            [
+              "system",
+              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt."
+            ],
+            [
+              "user",
+              "Target: wan, 5 s\n\nune cabane au bord du lac, oil painting style, shot on a camera lens"
+            ]
+          ],
+          "inf" : [
+            [
+              "system",
+              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt."
+            ],
+            [
+              "user",
+              "Target: wan\n\nune cabane au bord du lac, oil painting style, shot on a camera lens"
+            ]
+          ],
+          "nil" : [
+            [
+              "system",
+              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt."
+            ],
+            [
+              "user",
+              "Target: wan\n\nune cabane au bord du lac, oil painting style, shot on a camera lens"
+            ]
+          ]
+        },
+        "verdicts" : [
+          "valid:A red fox stands in the snow beneath the pale light of the morning, with soft shadow on the ground and a wooden fence in the background.",
+          "valid:A red fox stands in the snow with the light of the morning on its fur and the shadow of a tree on the ground.",
+          "invalid:output begins with conversational preamble ('here is')",
+          "invalid:output contains <think> reasoning tags",
+          "invalid:output is not in English (en_hits=0, fr_hits=16)",
+          "valid:{\"rewritten_prompt\": \"A red fox in the snow with the soft light of the morning on its fur and the trees in the background.\", \"wh_ratio\": \"1:1\"}",
+          "valid:{\"a\": 1}",
+          "invalid:rewriter produced empty output"
+        ]
+      },
+      "3" : {
+        "genericSystem" : "You are a film director who rewrites a user's short text-to-video request into one prompt for the Wan 2.2 video model. The clip is judged against the user's ORIGINAL request, so keep every subject, action, style and quoted word they gave, and never add a subject they did not mention (a landscape stays a landscape, an object stays an object).\n\nRules:\n1. Write in English, as one paragraph of plain prose, 60 to 200 words. No headings, lists, labels, quotes around the whole text, or lines like \"Rewritten prompt:\".\n2. If the user names a style (anime, oil painting, 3D render, film, ...), put it first. Add cinematic aesthetics only when the style is photographic or live-action; for 2D, illustrated or painted styles describe the look of that medium instead.\n3. Otherwise add at most four fitting cinematic details, woven into the sentence: time of day (daytime unless stated), light source and quality (daylight, practical light, firelight, soft or hard light), colour tone (warm, cool, mixed), shot size (medium or wide unless stated), and composition (centered unless stated). If the user gave a camera move, keep it and do not add a camera angle.\n4. Describe the subject concretely (number, appearance, clothing, expression, posture) and give a little detail to the background.\n5. Spell out how each action unfolds over time, in order. If the user gave no action, add a small natural one; the background may move too (clouds drift, leaves sway).\n6. Describe what is visible only. No literary mood or feeling (\"the scene is full of energy\"). A sky is a clear blue sky.\n\nOutput ONLY the rewritten prompt.",
+        "genericUser" : "",
+        "stylusMessages" : {
+          "0.2" : [
+            [
+              "system",
+              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt."
+            ],
+            [
+              "user",
+              "Target: wan, 1 s\n\n"
+            ]
+          ],
+          "4.6" : [
+            [
+              "system",
+              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt."
+            ],
+            [
+              "user",
+              "Target: wan, 5 s\n\n"
+            ]
+          ],
+          "5.0" : [
+            [
+              "system",
+              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt."
+            ],
+            [
+              "user",
+              "Target: wan, 5 s\n\n"
+            ]
+          ],
+          "inf" : [
+            [
+              "system",
+              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt."
+            ],
+            [
+              "user",
+              "Target: wan\n\n"
+            ]
+          ],
+          "nil" : [
+            [
+              "system",
+              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt."
+            ],
+            [
+              "user",
+              "Target: wan\n\n"
+            ]
+          ]
+        },
+        "verdicts" : [
+          "valid:A red fox stands in the snow beneath the pale light of the morning, with soft shadow on the ground and a wooden fence in the background.",
+          "valid:A red fox stands in the snow with the light of the morning on its fur and the shadow of a tree on the ground.",
+          "invalid:output begins with conversational preamble ('here is')",
+          "invalid:output contains <think> reasoning tags",
+          "invalid:output is not in English (en_hits=0, fr_hits=16)",
+          "valid:{\"rewritten_prompt\": \"A red fox in the snow with the soft light of the morning on its fur and the trees in the background.\", \"wh_ratio\": \"1:1\"}",
+          "valid:{\"a\": 1}",
+          "invalid:rewriter produced empty output"
+        ]
+      }
+    },
+    "retryMessage" : "Your output failed validation with these errors:\n- first reason\n- second reason\n\nOutput ONLY the corrected expanded prompt in English, preserving any quoted text from the user prompt verbatim, with no markdown code fences, no preamble, and no commentary.",
+    "retrySeed" : 43,
+    "retryTemperature" : 0.20000000298023224,
+    "seed" : 42,
+    "stylusMaxTokens" : 1100,
+    "stylusName" : "wan",
+    "topP" : 0.89999997615814209
   }
 }

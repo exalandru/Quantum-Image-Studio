@@ -22,6 +22,7 @@ final class StylusFormatTests: XCTestCase {
             .fibo2: "fibo-2",
             .moss: "moss-image",
             .ltx25: "ltx",
+            .wan22: "wan",
         ]
         XCTAssertEqual(Set(expected.keys), Set(RewriteTarget.allCases), "the table must cover every target")
         for target in RewriteTarget.allCases {
@@ -58,6 +59,17 @@ final class StylusFormatTests: XCTestCase {
         XCTAssertEqual(messages[0].content, StylusFormat.systemPrompt)
         XCTAssertEqual(messages[1].content, "Target: ltx, 5 s\n\na fox")
         XCTAssertEqual(StylusPrompts.maxTokens(for: .ltx25), 1100)
+    }
+
+    func testWanTurnCarriesTheClipLengthAndTheVideoBudget() throws {
+        XCTAssertEqual(StylusPrompts.userTurn(target: .wan22, prompt: "a fox", durationSeconds: 5), "Target: wan, 5 s\n\na fox")
+        XCTAssertEqual(StylusPrompts.userTurn(target: .wan22, prompt: "a fox"), "Target: wan\n\na fox")
+        XCTAssertEqual(StylusPrompts.maxTokens(for: .wan22), 1100)
+        XCTAssertEqual(RewriteTarget(rawValue: "wan22"), .wan22)
+        XCTAssertEqual(RewriteTarget.wan22.templateName, "wan22")
+        let text = try RewritePrompts.buildSystemPrompt(target: .wan22, userPrompt: "a red fox, photographic")
+        XCTAssertTrue(text.contains("Wan 2.2"))
+        XCTAssertFalse(text.contains("The user named the medium themselves"), "no register rule on video")
     }
 
     func testLTXGenericTemplateIsTheOfficialSystemPrompt() throws {
