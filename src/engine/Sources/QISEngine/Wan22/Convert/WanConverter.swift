@@ -49,6 +49,8 @@ public struct WanConvertedFile: Codable, Sendable, Equatable {
 /// sha256 and its outputs, which makes the stream resumable and gives the publication facts.
 public enum WanConverter {
     static let shardBytes = 2 << 30
+    /// MLX affine widths written (group 64 for all): q8, q6, q4. Same predicate for every width (the same tensors are quantized).
+    public static let supportedBits = [8, 6, 4]
 
     public struct Options {
         public var source: URL
@@ -62,7 +64,7 @@ public enum WanConverter {
     /// Converts one file. Writes `<outDir>/model-%05d.safetensors` and appends the ledger line; returns it.
     @discardableResult
     public static func convertFile(_ o: Options, log: (String) -> Void = { _ in }, isCancelled: () -> Bool = { false }) throws -> WanConvertedFile {
-        guard o.bits == 8 else { throw WanError.message("Wan converter supports 8 bits only, got \(o.bits)") }
+        guard WanConverter.supportedBits.contains(o.bits) else { throw WanError.message("Wan converter supports \(WanConverter.supportedBits) bits, got \(o.bits)") }
         let fm = FileManager.default
         try fm.createDirectory(at: o.outDir, withIntermediateDirectories: true)
         let file = try LTXConverter.open(o.source)
@@ -132,6 +134,7 @@ extension WanConverter {
     @discardableResult
     public static func writeManifest(modelDir: URL, modelId: String, sourceRepo: String, sourceRevision: String) throws -> QISModelManifest {
         let fm = FileManager.default
+        var modelBits = 8
         var components: [String: QISComponentManifest] = [:]
         for name in try fm.contentsOfDirectory(atPath: modelDir.path).sorted() {
             let dir = modelDir.appendingPathComponent(name, isDirectory: true)
@@ -139,16 +142,21 @@ extension WanConverter {
             guard fm.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue else { continue }
             var files: [QISManifestFile] = []
             var quantized = false
+            var compBits = 8
             for f in try fm.contentsOfDirectory(atPath: dir.path).sorted() where !f.hasPrefix(".") && f != "ledger.jsonl" {
                 let u = dir.appendingPathComponent(f)
                 let (bytes, sha) = try sha256OfFile(at: u)
                 files.append(QISManifestFile(path: "\(name)/\(f)", bytes: bytes, sha256: sha))
-                if u.pathExtension == "safetensors", (try SafetensorsReader(url: u)).metadata["qis_bits"] != nil { quantized = true }
+                if u.pathExtension == "safetensors", let b = (try SafetensorsReader(url: u)).metadata["qis_bits"] {
+                    guard let n = Int(b), supportedBits.contains(n) else { throw WanError.message("\(name)/\(f): qis_bits \(b) is not one of \(supportedBits)") }
+                    if quantized, n != compBits { throw WanError.message("\(name): shards of different widths (\(compBits) and \(n))") }
+                    quantized = true; compBits = n; modelBits = n
+                }
             }
-            components[name] = QISComponentManifest(quantized: quantized, bits: quantized ? 8 : nil, groupSize: quantized ? WanQuantPredicate.groupSize : nil,
+            components[name] = QISComponentManifest(quantized: quantized, bits: quantized ? compBits : nil, groupSize: quantized ? WanQuantPredicate.groupSize : nil,
                                                     files: files, totalBytes: files.reduce(0) { $0 + $1.bytes })
         }
-        let manifest = QISModelManifest(family: .wan22, modelId: modelId, sourceRepo: sourceRepo, sourceRevision: sourceRevision, bits: 8,
+        let manifest = QISModelManifest(family: .wan22, modelId: modelId, sourceRepo: sourceRepo, sourceRevision: sourceRevision, bits: modelBits,
                                         groupSize: WanQuantPredicate.groupSize, predicateVersion: WanQuantPredicate.version, components: components)
         try manifest.write(to: modelDir)
         return manifest

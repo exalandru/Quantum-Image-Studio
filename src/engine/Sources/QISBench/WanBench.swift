@@ -4,7 +4,7 @@ import QISEngine
 
 // qis-bench convert wan: the streaming converter of the Wan 2.2 family (one source file per call; the caller deletes the source).
 
-/// `qis-bench convert wan --source <file.safetensors> --component transformer|text_encoder|vae --out <component dir> [--first-shard N]`
+/// `qis-bench convert wan --source <file.safetensors> --component transformer|text_encoder|vae --out <component dir> [--first-shard N] [--bits 8|6|4]`
 func runConvertWan(_ args: [String]) throws {
     func opt(_ n: String) -> String? { args.firstIndex(of: n).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } }
     if let dir = opt("--finalize") {
@@ -17,11 +17,12 @@ func runConvertWan(_ args: [String]) throws {
         return
     }
     guard let src = opt("--source"), let comp = opt("--component"), let out = opt("--out") else {
-        fputs("Usage: qis-bench convert wan --source <file.safetensors> --component transformer|text_encoder|vae --out <component dir> [--first-shard N]\n", stderr)
+        fputs("Usage: qis-bench convert wan --source <file.safetensors> --component transformer|text_encoder|vae --out <component dir> [--first-shard N] [--bits 8|6|4]\n", stderr)
         exit(2)
     }
     var o = WanConverter.Options(source: URL(fileURLWithPath: src), component: comp, outDir: URL(fileURLWithPath: out, isDirectory: true))
     o.firstShard = Int(opt("--first-shard") ?? "1") ?? 1
+    o.bits = Int(opt("--bits") ?? "8") ?? 8
     let t0 = Date()
     let r = try WanConverter.convertFile(o, log: { FileHandle.standardError.write(Data(($0 + "\n").utf8)) })
     print("source sha256 \(r.sourceSHA256)")
