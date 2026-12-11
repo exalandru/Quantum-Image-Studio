@@ -189,7 +189,6 @@ public final class AppModel {
         didSet {
             if promptError && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 promptError = false
-                generateErrorLabel = nil
             }
         }
     }
@@ -204,8 +203,8 @@ public final class AppModel {
     /// Screenshots only (`qis-verify`): scrolls the Prompts feed to this entry (a generation group id).
     public var forceScrollGroupID: String? = nil
     public var forceExpandEnhancedPromptGroupID: String? = nil
+    /// The empty prompt is outlined after Generate was pressed without one (cleared once the prompt has text).
     var promptError: Bool = false
-    var generateErrorLabel: String?
     public var selectedModelID: String = "krea-2-turbo"
 
     // Video in the composer (the Image | Video selector). The prompt text is shared by both media (`prompt`).
@@ -284,7 +283,6 @@ public final class AppModel {
     /// shows this message in an alert instead of crashing.
     public var launchError: String?
     private var toastTask: Task<Void, Never>?
-    private var errorLabelTask: Task<Void, Never>?
 
     // Settings window import report
     var lastImportReport: String?
@@ -1329,6 +1327,7 @@ public final class AppModel {
 
     public var contextRowHint: String {
         if composerMedium == .video { return videoContextRowHint }
+        if let blocker = imageBlocker { return blocker }
         let model = selectedModel
         let count = composerReferenceFilenames.count
         guard count == 0 else { return Catalogue.referenceImageHint(for: model, count: count) }
@@ -1461,10 +1460,9 @@ public final class AppModel {
         }
     }
 
+    /// The Generate label states only the next step ("Get …", "Waiting for styles…", "Download styles") or "Generate".
+    /// Problems never replace it: they show in the context row (`contextRowHint`) and disable the button.
     public var generateButtonTitle: String {
-        if let err = generateErrorLabel {
-            return err
-        }
         if composerMedium == .video { return videoGenerateButtonTitle }
         let state = installState(for: selectedModel)
         if state == .notDownloaded {
@@ -1476,30 +1474,22 @@ public final class AppModel {
         if needsStyleDownload {
             return "Download styles"
         }
-        if !composerReferenceFilenames.isEmpty {
-            switch Catalogue.referenceImageBehavior(for: selectedModel) {
-            case .edit(let maxImages) where composerReferenceFilenames.count > maxImages:
-                return "Max \(maxImages) reference images"
-            case .unsupported:
-                return "Ignores reference images"
-            default:
-                break
-            }
-        }
         return "Generate"
     }
 
-    /// Makes the Generate button state what is wrong for 1.8 s (and outlines the prompt when it is the prompt).
-    func flashGenerateError(_ text: String, prompt promptField: Bool = false) {
-        if promptField { promptError = true }
-        generateErrorLabel = text
-        errorLabelTask?.cancel()
-        errorLabelTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 1_800_000_000)
-            if !Task.isCancelled {
-                self?.generateErrorLabel = nil
-            }
-        }
+    /// What stops the image request as the composer stands (too many reference images for the model); nil = ready.
+    /// A missing prompt is not one: Generate stays enabled and a click outlines the field.
+    var imageBlocker: String? {
+        guard case .edit(let maxImages) = Catalogue.referenceImageBehavior(for: selectedModel),
+              composerReferenceFilenames.count > maxImages else { return nil }
+        return "Max \(maxImages) reference images"
+    }
+
+    /// Generate is disabled while a problem stands or styles are still arriving. "Get …" stays clickable (it opens Models).
+    var imageGenerateDisabled: Bool {
+        if isWaitingForStyle { return true }
+        if installState(for: selectedModel) == .notDownloaded { return false }
+        return imageBlocker != nil
     }
 
     func adjustImageCount(_ delta: Int) {
@@ -1523,35 +1513,21 @@ public final class AppModel {
             return
         }
 
-        let behavior = Catalogue.referenceImageBehavior(for: model)
-        if case .edit(let maxImages) = behavior, composerReferenceFilenames.count > maxImages {
-            generateErrorLabel = "Max \(maxImages) reference images"
-            errorLabelTask?.cancel()
-            errorLabelTask = Task { [weak self] in
-                try? await Task.sleep(nanoseconds: 1_800_000_000)
-                if !Task.isCancelled {
-                    self?.generateErrorLabel = nil
-                }
-            }
+        // Problems: the button is disabled and the context row carries the note; a click that gets here still says so.
+        if let blocker = imageBlocker {
+            showToast(blocker)
             return
         }
 
+        let behavior = Catalogue.referenceImageBehavior(for: model)
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             promptError = true
-            generateErrorLabel = "Write a prompt first"
-            errorLabelTask?.cancel()
-            errorLabelTask = Task { [weak self] in
-                try? await Task.sleep(nanoseconds: 1_800_000_000)
-                if !Task.isCancelled {
-                    self?.generateErrorLabel = nil
-                }
-            }
+            showToast("Write a prompt first")
             return
         }
 
         promptError = false
-        generateErrorLabel = nil
 
         // If Enhance is on, prompt to install the rewriter component first if it is not yet on disk.
         if isEnhanceEffectiveOn && !rewriterInstalled && !InputGuard.isRefused(trimmed) {

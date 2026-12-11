@@ -207,7 +207,7 @@ struct ComposerView: View {
                     .accessibilityLabel("Enhance")
                     }
 
-                    // Generate button (image: states what is missing; video: disabled while a problem stands, its note is in the context row)
+                    // Generate button: never shows a problem; it is disabled while one stands and the context row carries the note
                     Button {
                         app.submitGenerate()
                     } label: {
@@ -222,7 +222,7 @@ struct ComposerView: View {
                     }
                     .buttonStyle(QISButtonStyle(kind: .primary, size: .l))
                     .fixedSize(horizontal: true, vertical: false)
-                    .disabled(isVideo ? app.videoBlocker != nil : app.isWaitingForStyle)
+                    .disabled(isVideo ? app.videoBlocker != nil : app.imageGenerateDisabled)
                     .accessibilityIdentifier("composer.generate")
                     .trackControlFrame("composer.generate")
                 }
@@ -344,12 +344,11 @@ struct ComposerView: View {
         .trackControlFrame("composer.contextRow")
     }
 
-    /// ⌘↩ hint on Generate while Generate means "Generate" (not an error, a download or a refusal).
+    /// ⌘↩ hint on Generate while Generate means "Generate" (not a download, a wait or a problem).
     private var showsReturnBadge: Bool {
-        if app.generateErrorLabel != nil || app.installState(for: model) == .notDownloaded { return false }
-        if isVideo { return true }
-        return !app.needsStyleDownload && !app.isWaitingForStyle
-            && !(Catalogue.referenceImageBehavior(for: model) == .unsupported && !app.composerReferenceFilenames.isEmpty)
+        if app.installState(for: model) == .notDownloaded { return false }
+        if isVideo { return app.videoBlocker == nil }
+        return !app.imageGenerateDisabled && !app.needsStyleDownload
     }
 
     private func chipLabel(index: Int, behavior: ReferenceImageBehavior) -> String {
@@ -365,6 +364,7 @@ struct ComposerView: View {
 
     private func hintColor(behavior: ReferenceImageBehavior) -> Color {
         if isVideo { return app.videoContextHintIsWarning ? Theme.warn : Theme.faint }
+        if app.imageBlocker != nil { return Theme.warn }
         guard !app.composerReferenceFilenames.isEmpty else { return Theme.faint }
         switch behavior {
         case .edit(let maxImages):

@@ -42,7 +42,6 @@ extension AppModel {
         showSettingsPopover = false
         showStylePopover = false
         showRefPicker = false
-        generateErrorLabel = nil
         promptError = false
     }
 
@@ -264,11 +263,10 @@ extension AppModel {
             return
         }
         if request.spec.engineFamily == .ltx25 && !videoDecoderAvailable(request.decoder) {
-            flashGenerateError("\(request.decoder.label) decoder needs the LTX-2.5 update in Models")
+            showToast("\(request.decoder.label) decoder needs the LTX-2.5 update in Models")
             return
         }
         promptError = false
-        generateErrorLabel = nil
         do {
             let gen = try request.makeGeneration(projectID: projectID)
             _ = try queue.enqueue(gen)

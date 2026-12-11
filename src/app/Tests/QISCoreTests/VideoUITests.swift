@@ -207,7 +207,6 @@ final class VideoUITests: XCTestCase {
 
         app.prompt = " "
         app.submitGenerate()
-        XCTAssertNil(app.generateErrorLabel, "a problem never replaces the Generate label")
         XCTAssertEqual(app.generateButtonTitle, "Generate")
         XCTAssertEqual(app.toast, "Write a prompt first")
         XCTAssertTrue(app.promptError)
@@ -215,8 +214,7 @@ final class VideoUITests: XCTestCase {
         app.prompt = "A red fox in snow"
         app.videoComposer.lastFrame = "x.png"
         app.submitGenerate()
-        XCTAssertNil(app.generateErrorLabel, "a problem never replaces the Generate label")
-        XCTAssertEqual(app.generateButtonTitle, "Generate")
+        XCTAssertEqual(app.generateButtonTitle, "Generate", "a problem never replaces the Generate label")
         XCTAssertEqual(app.videoBlocker?.code, .lastWithoutFirst, "the button is disabled, the hint row carries the note")
         XCTAssertTrue(try app.store.listActiveGenerations().isEmpty)
         app.videoComposer.lastFrame = nil
