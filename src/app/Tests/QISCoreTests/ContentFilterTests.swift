@@ -328,14 +328,28 @@ final class ContentFilterQueueTests: XCTestCase {
         private func entries(_ d: URL) -> [String] { ((try? FileManager.default.contentsOfDirectory(atPath: d.path)) ?? []).sorted() }
     }
 
+    /// The filter is installed in the store (another app, Portal, another process) while this app's Models rows were built before:
+    /// `env.source` still says "not installed".
+    static func installBehindTheRows(_ env: TestStoreEnv, file: StaticString = #filePath, line: UInt = #line) async throws {
+        let twin = ModelSource(store: env.store, transport: env.transport)
+        await twin.start()
+        let row = try XCTUnwrap(twin.models.rows.first { $0.modelIds.contains(ContentFilterPolicy.storeModelID) }, file: file, line: line)
+        twin.models.select(row.id, .native)
+        twin.models.get(row.id)
+        await twin.models.waitForInstall()
+        XCTAssertNotNil(twin.installedVariant(for: .contentFilter), "the twin installed the filter", file: file, line: line)
+        XCTAssertNil(env.source.installedVariant(for: .contentFilter), "precondition: this app's rows are stale", file: file, line: line)
+    }
+
     private func makeRig(
         engine: [String: String] = [:], installFilter: Bool = true, filterSetting: Bool = true, install: [String] = ["krea-2-turbo", "qwen-image-2.1"],
-        includeLTX: Bool = false
+        includeLTX: Bool = false, filterBehindStaleRows: Bool = false
     ) async throws -> Rig {
         let env = try await TestStoreEnv.make(includeLTX: includeLTX, includeContentFilter: true)
         for m in install { try await env.install(m) }
         if includeLTX { try await env.install(VideoCatalogue.ltx25StoreModelID) }
         if installFilter { try await env.install(ContentFilterPolicy.storeModelID, .native) }
+        if filterBehindStaleRows { try await Self.installBehindTheRows(env) }
         let paths = Paths(root: tmp.appendingPathComponent("data-\(UUID().uuidString.prefix(6))", isDirectory: true),
                           quarantineDir: tmp.appendingPathComponent("held-\(UUID().uuidString.prefix(6))", isDirectory: true))
         try paths.ensureDirectories()
@@ -474,6 +488,121 @@ final class ContentFilterQueueTests: XCTestCase {
         let row = try XCTUnwrap(rig.env.source.models.rows.first { $0.modelIds.contains(ContentFilterPolicy.storeModelID) })
         XCTAssertNotNil(row.installedVariant)
         XCTAssertFalse(rig.env.source.resident.holds(anyOf: [ContentFilterPolicy.storeModelID]))
+    }
+
+    // MARK: Which path says "not installed" (owner bug: installed, yet "Content filter not installed")
+
+    /// The cached Models rows were the only truth for "installed": a stale row (first job after launch, an install made by another
+    /// process or app, a reload that raced) hid every output as "not installed" although the store had the model. Required models
+    /// (Krea 2, Ideogram 4.6, FLUX.3 klein) and optional ones go through the same plan; both are pinned here.
+    func testAFilterInstalledInTheStoreIsNeverReportedNotInstalledWhateverTheRowsSay() async throws {
+        for (model, install) in [("krea-2-turbo", "krea-2-turbo"), ("ideogram-4.6-dev", "ideogram-4.6-dev"), ("qwen-image-2.1", "qwen-image-2.1")] {
+            let rig = try await makeRig(engine: ["FAKE_ENGINE_CF_FLAG_SEEDS": "2"], installFilter: false, filterSetting: model == "qwen-image-2.1", install: [install], filterBehindStaleRows: true)
+            let gen = try await run(rig, model: model, seeds: [1, 2])
+            XCTAssertEqual(gen.images.map(\.hold), [nil, .flagged], "\(model): verdicts are used, not 'not installed'")
+            XCTAssertNotNil(try XCTUnwrap(rig.requests().first)["contentFilter"], "\(model): the engine was asked for verdicts")
+        }
+    }
+
+    func testAnInstalledFilterWhoseFilesCannotBeOpenedIsCouldNotCheckNotNotInstalled() async throws {
+        let rig = try await makeRig()
+        guard case .ready(let lease, let weights) = await rig.env.source.resolveContentFilter() else { return XCTFail("filter should resolve") }
+        await lease.release()
+        try FileManager.default.removeItem(atPath: weights)   // the blob is gone from the store
+        let gen = try await run(rig, seeds: [1, 2])
+        XCTAssertEqual(gen.images.map(\.hold), [.filterFailed, .filterFailed])
+        XCTAssertFalse(gen.images.contains { $0.hold == .filterNotInstalled })
+        XCTAssertTrue(rig.imageFiles.isEmpty)
+    }
+
+    func testTheEngineSilentOrFailingIsCouldNotCheckForRequiredAndOptionalModels() async throws {
+        for model in ["krea-2-turbo", "qwen-image-2.1"] {
+            for mode in ["none", "error"] {
+                let rig = try await makeRig(engine: ["FAKE_ENGINE_CF_MODE": mode])
+                let gen = try await run(rig, model: model, seeds: [1])
+                XCTAssertEqual(gen.images.map(\.hold), [.filterFailed], "\(model) / \(mode)")
+            }
+        }
+    }
+
+    func testHeldReasonsAreSeparateStatesWithHonestWording() {
+        XCTAssertEqual(HoldReason.filterFailed.title, "Content filter could not check this image")
+        XCTAssertNotEqual(HoldReason.filterFailed.title, HoldReason.filterNotInstalled.title)
+        XCTAssertTrue(HoldReason.filterFailed.offersRetry)
+        XCTAssertFalse(HoldReason.filterFailed.offersInstall)
+        XCTAssertTrue(HoldReason.filterNotInstalled.offersInstall)
+        XCTAssertFalse(HoldReason.filterNotInstalled.offersRetry)
+        XCTAssertFalse(HoldReason.flagged.offersRetry)
+        XCTAssertFalse(HoldReason.filterFailed.detail.lowercased().contains("install"))
+        XCTAssertFalse(HoldReason.filterFailed.panelNote.lowercased().contains("not installed"))
+        XCTAssertEqual(ContentFilterPolicy.decide(applies: true, filterInstalled: false, verdict: nil, filterUnavailable: true), .hold(.filterFailed))
+    }
+
+    // MARK: Re-check of hidden outputs
+
+    func testRetryCheckPublishesWhatTheFilterNowClears() async throws {
+        let rig = try await makeRig(engine: ["FAKE_ENGINE_CF_MODE": "none"])
+        let gen = try await run(rig, seeds: [1, 2])
+        XCTAssertEqual(gen.images.map(\.hold), [.filterFailed, .filterFailed])
+        XCTAssertEqual(rig.heldFiles.count, 2)
+        let r = await rig.queue.recheckHeld()
+        XCTAssertEqual(r.passed, 2, "\(r)")
+        let after = try XCTUnwrap(rig.store.getGeneration(id: gen.id))
+        XCTAssertTrue(after.images.allSatisfy { $0.hold == nil })
+        XCTAssertEqual(rig.imageFiles.count, 2)
+        XCTAssertEqual(rig.thumbFiles.count, 2)
+        XCTAssertTrue(rig.heldFiles.isEmpty)
+        let cmds = (try? String(contentsOf: rig.log, encoding: .utf8)) ?? ""
+        XCTAssertTrue(cmds.contains("\"cmd\":\"check\""), "the engine was asked to check")
+    }
+
+    func testRetryCheckFlagsAndKeepsFailuresHidden() async throws {
+        var rig = try await makeRig(engine: ["FAKE_ENGINE_CF_MODE": "none", "FAKE_ENGINE_CHECK_MODE": "flag"])
+        var gen = try await run(rig, seeds: [1])
+        XCTAssertEqual(gen.images.map(\.hold), [.filterFailed])
+        var r = await rig.queue.recheckHeld()
+        XCTAssertEqual(r.flagged, 1)
+        gen = try XCTUnwrap(rig.store.getGeneration(id: gen.id))
+        XCTAssertEqual(gen.images.map(\.hold), [.flagged])
+        XCTAssertTrue(rig.imageFiles.isEmpty)
+        rig = try await makeRig(engine: ["FAKE_ENGINE_CF_MODE": "none", "FAKE_ENGINE_CHECK_MODE": "error"])
+        gen = try await run(rig, seeds: [1])
+        r = await rig.queue.recheckHeld()
+        XCTAssertEqual(r.failed, 1)
+        XCTAssertEqual(try XCTUnwrap(rig.store.getGeneration(id: gen.id)).images.map(\.hold), [.filterFailed], "still hidden, honest reason")
+        XCTAssertTrue(rig.imageFiles.isEmpty)
+    }
+
+    func testRetryCheckWhenTheEngineCannotAnswerKeepsOutputsHidden() async throws {
+        let rig = try await makeRig(engine: ["FAKE_ENGINE_CF_MODE": "none", "FAKE_ENGINE_CHECK_MODE": "busy"])
+        let gen = try await run(rig, seeds: [1])
+        let r = await rig.queue.recheckHeld()
+        XCTAssertNotNil(r.engineError)
+        XCTAssertEqual(try XCTUnwrap(rig.store.getGeneration(id: gen.id)).images.map(\.hold), [.filterFailed])
+        XCTAssertTrue(rig.imageFiles.isEmpty)
+    }
+
+    func testInstallingTheFilterAndRecheckingClearsImagesHeldAsNotInstalled() async throws {
+        let rig = try await makeRig(installFilter: false)
+        let gen = try await run(rig, seeds: [1, 2])
+        XCTAssertEqual(gen.images.map(\.hold), [.filterNotInstalled, .filterNotInstalled])
+        var r = await rig.queue.recheckHeld()
+        XCTAssertTrue(r.notInstalled, "still not installed: nothing changes")
+        XCTAssertEqual(try XCTUnwrap(rig.store.getGeneration(id: gen.id)).images.map(\.hold), [.filterNotInstalled, .filterNotInstalled])
+        try await rig.env.install(ContentFilterPolicy.storeModelID, .native)
+        r = await rig.queue.recheckHeld()
+        XCTAssertEqual(r.passed, 2, "\(r)")
+        XCTAssertEqual(rig.imageFiles.count, 2)
+        XCTAssertTrue(rig.heldFiles.isEmpty)
+    }
+
+    func testRecheckLeavesFlaggedOutputsAlone() async throws {
+        let rig = try await makeRig(engine: ["FAKE_ENGINE_CF_FLAG_SEEDS": "1", "FAKE_ENGINE_CHECK_MODE": "error"])
+        let gen = try await run(rig, seeds: [1])
+        XCTAssertEqual(gen.images.map(\.hold), [.flagged])
+        let r = await rig.queue.recheckHeld()
+        XCTAssertEqual(r.checked, 0)
+        XCTAssertEqual(try XCTUnwrap(rig.store.getGeneration(id: gen.id)).images.map(\.hold), [.flagged])
     }
 
     // MARK: Video

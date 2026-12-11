@@ -41,6 +41,7 @@ enum WorkItem {
     case generate(GenerateRequest)
     case convert(ConvertRequest)
     case rewrite(RewriteRequest)
+    case check(CheckRequest)
     case unload
     /// System memory pressure while idle: release every resident model, announce `resident`; no terminal event, no `unloaded`.
     case pressure
@@ -254,6 +255,28 @@ Thread.detachNewThread {
                 writer.emitError(id: reqId, code: .invalid, message: "\(error)")
             }
 
+        case "check":
+            do {
+                let req = try RequestValidator.parseAndValidateCheck(obj)
+                condition.lock()
+                if busy {
+                    condition.unlock()
+                    writer.emitError(id: req.id, code: .busy, message: "engine is busy")
+                } else {
+                    busy = true
+                    activeRequestId = req.id
+                    cancelRequested = false
+                    pendingWork = .check(req)
+                    lastActivity = Date()
+                    condition.broadcast()
+                    condition.unlock()
+                }
+            } catch let err as RequestValidationError {
+                writer.emitError(id: err.id, code: err.code, message: err.message)
+            } catch {
+                writer.emitError(id: obj["id"] as? String, code: .invalid, message: "\(error)")
+            }
+
         case "cancel":
             guard let targetId = obj["id"] as? String, !targetId.isEmpty else {
                 writer.emitError(id: nil, code: .invalid, message: "cancel requires a non-empty string field 'id'")
@@ -368,6 +391,8 @@ while true {
             condition.unlock()
             return cancelled
         }
+    case .check(let req):
+        runner.runCheck(req)
     case .unload:
         runner.unload()
         writer.emitUnloaded()

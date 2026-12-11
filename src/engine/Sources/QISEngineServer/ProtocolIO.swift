@@ -116,6 +116,14 @@ struct RewriteRequest {
     let durationSeconds: Double?
 }
 
+/// Validated `check` request: score files that already exist (the app re-checks outputs it held), no generation.
+struct CheckRequest {
+    struct Item { let path: String; let frames: Int?; let fps: Int? }
+    let id: String
+    let spec: ContentFilterSpec
+    let items: [Item]
+}
+
 /// Validation failure mapped to a protocol `error` event.
 struct RequestValidationError: Error {
     let id: String?
@@ -215,6 +223,14 @@ final class EventWriter {
             "bytes": NSNumber(value: bytes),
             "seconds": seconds,
             "peakMemoryGB": peakMemoryGB,
+        ])
+    }
+
+    func emitChecked(id: String, results: [(path: String, verdict: ContentFilterVerdict)]) {
+        emit([
+            "event": "checked",
+            "id": id,
+            "results": results.map { ["path": $0.path, "contentFilter": $0.verdict.json] as [String: Any] },
         ])
     }
 
@@ -399,6 +415,27 @@ enum RequestValidator {
         var req = try parseAndValidateGenerateFamily(obj)
         req.contentFilter = filter
         return req
+    }
+
+    /// `check`: `{"cmd":"check","id":…,"contentFilter":{weights,threshold?},"files":[{"path":abs,"frames":n?,"fps":n?}]}`.
+    /// A file with `frames` is a clip (sampled frames), otherwise an image.
+    static func parseAndValidateCheck(_ obj: [String: Any]) throws -> CheckRequest {
+        guard let id = obj["id"] as? String, !id.isEmpty else {
+            throw RequestValidationError(id: nil, code: .invalid, message: "check requires a non-empty string field 'id'")
+        }
+        guard let spec = try parseContentFilter(obj, id: id) else {
+            throw RequestValidationError(id: id, code: .invalid, message: "check requires a 'contentFilter' object")
+        }
+        guard let raw = obj["files"] as? [[String: Any]], !raw.isEmpty else {
+            throw RequestValidationError(id: id, code: .invalid, message: "check requires a non-empty 'files' array")
+        }
+        let items: [CheckRequest.Item] = try raw.map { f in
+            guard let p = f["path"] as? String, p.hasPrefix("/") else {
+                throw RequestValidationError(id: id, code: .invalid, message: "check files[].path must be an absolute path")
+            }
+            return CheckRequest.Item(path: p, frames: (f["frames"] as? NSNumber)?.intValue, fps: (f["fps"] as? NSNumber)?.intValue)
+        }
+        return CheckRequest(id: id, spec: spec, items: items)
     }
 
     /// `contentFilter`: `{"weights": "<abs path>", "threshold": 0.5?}` (optional; absent = the app did not ask for a verdict).

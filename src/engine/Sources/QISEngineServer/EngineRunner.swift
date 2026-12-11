@@ -93,6 +93,20 @@ final class EngineRunner {
         }
     }
 
+    /// `check`: scores files that already exist with the content filter and answers with one `checked` event. Failures are
+    /// per-file verdicts (`error`), never a missing answer: the app tells "could not check" from "not installed" by them.
+    func runCheck(_ req: CheckRequest) {
+        let results: [(path: String, verdict: ContentFilterVerdict)] = req.items.map { item in
+            let url = URL(fileURLWithPath: item.path)
+            guard FileManager.default.fileExists(atPath: item.path) else { return (item.path, .failed("The file is gone.")) }
+            if let frames = item.frames {
+                return (item.path, contentFilter.verdict(forClipAt: url, frameCount: frames, fps: item.fps ?? 24, spec: req.spec))
+            }
+            return (item.path, contentFilter.verdict(forImageAt: url, spec: req.spec))
+        }
+        writer.emitChecked(id: req.id, results: results)
+    }
+
     func runRewrite(_ req: RewriteRequest, shouldCancel: @escaping () -> Bool) {
         let reqStart = CFAbsoluteTimeGetCurrent()
         Memory.peakMemory = 0

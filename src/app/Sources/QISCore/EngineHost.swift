@@ -49,6 +49,21 @@ public enum EngineErrorCode: String, Codable, Equatable, Sendable {
     case `internal` = "internal"
 }
 
+/// One file's verdict in a `checked` event (the answer to `check`: re-scoring outputs the app held).
+public struct EngineCheckResult: Equatable, Sendable {
+    public var path: String
+    public var verdict: EngineFilterVerdict
+    public init(path: String, verdict: EngineFilterVerdict) { self.path = path; self.verdict = verdict }
+}
+
+/// A file for `check`: an image, or a clip when `frames` is set.
+public struct EngineCheckFile: Equatable, Sendable {
+    public var path: String
+    public var frames: Int?
+    public var fps: Int?
+    public init(path: String, frames: Int? = nil, fps: Int? = nil) { self.path = path; self.frames = frames; self.fps = fps }
+}
+
 /// Every event defined by `src/engine/PROTOCOL.md`.
 public enum EngineEvent: Equatable, Sendable {
     case ready(protocolVersion: Int, pid: Int32, families: [String])
@@ -70,6 +85,8 @@ public enum EngineEvent: Equatable, Sendable {
         generationTokens: Int,
         retried: Bool
     )
+    /// `check` answer: one verdict per file asked, in order.
+    case checked(id: String, results: [EngineCheckResult])
     case convertProgress(id: String, component: String, tensor: Int, tensors: Int, bytesWritten: Int64)
     case converted(id: String, out: String, bytes: Int64, seconds: Double, peakMemoryGB: Double)
     case cancelled(id: String, completed: [Int])
@@ -103,6 +120,14 @@ public enum EngineEventParser {
         }
 
         switch eventName {
+        case "checked":
+            guard let id = obj["id"] as? String, let raw = obj["results"] as? [[String: Any]] else { return nil }
+            let results = raw.compactMap { r -> EngineCheckResult? in
+                guard let path = r["path"] as? String, let v = EngineFilterVerdict.parse(r["contentFilter"]) else { return nil }
+                return EngineCheckResult(path: path, verdict: v)
+            }
+            return .checked(id: id, results: results)
+
         case "ready":
             guard let proto = intValue(obj["protocol"]),
                   let pid = intValue(obj["pid"]),
@@ -869,6 +894,65 @@ public final class EngineHost: @unchecked Sendable {
         }
     }
 
+    private final class CheckBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: [EngineCheckResult]?
+        func set(_ v: [EngineCheckResult]) { lock.withLock { value = v } }
+        func get() -> [EngineCheckResult]? { lock.withLock { value } }
+    }
+
+    /// Asks the engine to score files that already exist (`check`): the content filter's re-check of held outputs. Needs the engine
+    /// idle (`EngineHostError.busy` otherwise) and shares the rewrite slot. One verdict per file, in order; a file the engine could not
+    /// score gets `.failed`. Throws when the engine could not answer at all.
+    public func checkContent(id: String, weights: String, threshold: Double? = nil, files: [EngineCheckFile]) async throws -> [EngineCheckResult] {
+        try await startIfNeeded()
+        var filter: [String: Any] = ["weights": weights]
+        if let threshold { filter["threshold"] = threshold }
+        let wire: [String: Any] = [
+            "cmd": "check", "id": id, "contentFilter": filter,
+            "files": files.map { f -> [String: Any] in
+                var o: [String: Any] = ["path": f.path]
+                if let n = f.frames { o["frames"] = n }
+                if let n = f.fps { o["fps"] = n }
+                return o
+            },
+        ]
+        let wireData = try JSONSerialization.data(withJSONObject: wire, options: [.sortedKeys])
+        let box = CheckBox()
+        let outcome: EngineRewriteOutcome = try await withCheckedThrowingContinuation { cont in
+            let fdResult: Result<Int32, Error> = lock.withLock {
+                guard let activeSession = session, activeSession.isReady else {
+                    return .failure(EngineHostError.writeFailed(message: "Engine is not running"))
+                }
+                guard activeGenerate == nil, activeConvert == nil, activeRewrite == nil, activeUnload == nil else {
+                    return .failure(EngineHostError.busy)
+                }
+                lastUse = clock()
+                activeRewrite = ActiveRewrite(id: id, onEvent: { event in
+                    if case .checked(_, let r) = event { box.set(r) }
+                }) { outcome in cont.resume(returning: outcome) }
+                return .success(activeSession.stdinFD)
+            }
+            switch fdResult {
+            case .failure(let err):
+                cont.resume(throwing: err)
+            case .success(let fd):
+                if !writeLine(wireData, to: fd) {
+                    let pending: ActiveRewrite? = lock.withLock { let p = activeRewrite; activeRewrite = nil; lastUse = clock(); return p }
+                    pending?.finish(.died(message: "Failed to write check request to engine stdin", exitCode: -1, signal: nil))
+                }
+            }
+        }
+        switch outcome {
+        case .done:
+            guard let results = box.get() else { throw EngineHostError.protocolError("check answered without results") }
+            return results
+        case .cancelled: throw EngineHostError.protocolError("check cancelled")
+        case .error(let code, let message): throw EngineHostError.protocolError("\(code.rawValue): \(message)")
+        case .died(let message, _, _): throw EngineHostError.protocolError(message)
+        }
+    }
+
     /// Sends one `rewrite` request and awaits its terminal outcome (`done`, `cancelled`, `error`, or `died`).
     public func rewrite(
         _ request: EngineRewriteRequest,
@@ -1384,6 +1468,18 @@ public final class EngineHost: @unchecked Sendable {
             } else {
                 lock.unlock()
             }
+
+        case .checked(let id, _):
+            lock.lock()
+            guard session === sourceSession, let pending = activeRewrite, pending.id == id else {
+                lock.unlock()
+                return
+            }
+            activeRewrite = nil
+            lastUse = clock()
+            lock.unlock()
+            pending.onEvent?(event)
+            pending.finish(.done(text: "", seconds: 0, peakMemoryGB: 0, promptTokens: 0, generationTokens: 0, retried: false))
 
         case .rewriteDone(let id, let prompt, let caption, let seconds, let peakMemoryGB, let promptTokens, let generationTokens, let retried):
             lock.lock()

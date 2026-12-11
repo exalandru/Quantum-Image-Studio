@@ -316,6 +316,45 @@ public final class ModelSource {
         }
     }
 
+    /// What the content filter's model is, resolved for one job or re-check. Does NOT trust the cached Models rows alone: a row
+    /// that is stale or not built yet (first job after launch, an install made by another process, a reload that raced) used to
+    /// read as "not installed". The store is asked directly; only its own "not installed / not required" answer counts as such,
+    /// and any other failure is `unavailable` (installed, but not usable right now).
+    public enum ContentFilterResolution: Sendable {
+        case ready(JobLease, weights: String)
+        case notInstalled
+        case unavailable(String)
+    }
+
+    public func resolveContentFilter() async -> ContentFilterResolution {
+        let need = ModelNeed.contentFilter
+        var lastFailure = "the content filter model could not be opened"
+        for attempt in 0..<2 {
+            if attempt == 1 { await models.reload(); try? await Task.sleep(nanoseconds: 150_000_000) }
+            var variants: [Variant] = []
+            for v in [installedVariant(for: need), Variant.native] { if let v, !variants.contains(v) { variants.append(v) } }
+            var definitelyMissing = true
+            for v in variants {
+                let lease: ModelLease
+                do { lease = try await models.acquire(modelIds: need.modelIds, variant: v) }
+                catch is ModelAcquireError { continue }
+                catch { definitelyMissing = false; lastFailure = describe(error); continue }
+                let job = JobLease(need: need, lease: lease, variant: v)
+                do {
+                    let weights = try job.engineWeights().models.first?.files.first(where: { $0.key.hasSuffix("model.safetensors") })?.value
+                    if let weights, FileManager.default.fileExists(atPath: weights) { return .ready(job, weights: weights) }
+                    lastFailure = "the content filter's weights file is missing from the store"
+                } catch { lastFailure = describe(error) }
+                definitelyMissing = false
+                await job.release()
+            }
+            if definitelyMissing && attempt == 1 { return .notInstalled }
+        }
+        return .unavailable(lastFailure)
+    }
+
+    private func describe(_ error: Error) -> String { (error as? LocalizedError)?.errorDescription ?? String(describing: error) }
+
     /// The logical paths of the installed manifest of `need`'s first model (the composer's Decoder row asks which video
     /// decoder files the installed model has); nil when the need is not installed or its manifest cannot be read.
     public func installedFilePaths(for need: ModelNeed) async -> Set<String>? {

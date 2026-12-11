@@ -602,6 +602,30 @@ Thread.detachNewThread {
                 cond.unlock()
             }
 
+        case "check":
+            // ADR 0008 re-check of held outputs: FAKE_ENGINE_CHECK_MODE = clean (default) | flag | error | busy.
+            appendRequestLog(line)
+            let reqID = obj["id"] as? String
+            cond.lock(); let isBusy = busy; cond.unlock()
+            if isBusy || env["FAKE_ENGINE_CHECK_MODE"] == "busy" {
+                var payload: [String: Any] = ["event": "error", "code": "busy", "message": "engine is busy"]
+                if let reqID { payload["id"] = reqID }
+                emit(payload)
+            } else {
+                let mode = env["FAKE_ENGINE_CHECK_MODE"] ?? "clean"
+                let files = (obj["files"] as? [[String: Any]]) ?? []
+                let results: [[String: Any]] = files.map { f in
+                    let verdict: [String: Any]
+                    switch mode {
+                    case "flag": verdict = ["score": 0.93, "flagged": true]
+                    case "error": verdict = ["error": "scripted classifier failure"]
+                    default: verdict = ["score": 0.02, "flagged": false]
+                    }
+                    return ["path": f["path"] as? String ?? "", "contentFilter": verdict]
+                }
+                emit(["event": "checked", "id": reqID ?? "", "results": results])
+            }
+
         case "rewrite":
             appendRequestLog(line)
             cond.lock()

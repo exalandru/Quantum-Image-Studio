@@ -441,6 +441,7 @@ public final class AppModel {
         // Opens the store and fetches the catalogue once per launch (models published since the last launch, e.g. the
         // Krea styles, are otherwise unknown until the Models sheet opens).
         Task { await modelSource.start() }
+        watchContentFilterInstall()
         if let first = projects.first {
             selectedProjectID = first.id
             activeTab = rememberedWorkspace(for: first.id)
@@ -2032,6 +2033,36 @@ public final class AppModel {
         } catch {
             showToast(error.localizedDescription, duration: 3.5)
         }
+    }
+
+    /// "Retry check": asks the filter again about every hidden output it could not judge.
+    public func retryContentFilterCheck() {
+        Task { @MainActor in
+            let r = await queue.recheckHeld()
+            refreshProjects()
+            refreshQueue()
+            if r.notInstalled { showToast("The content filter is not installed", duration: 3.5) }
+            else if let e = r.engineError, r.checked == 0 { showToast("The content filter could not check: \(e)", duration: 4) }
+            else if r.checked > 0 { showToast(r.passed > 0 ? "Checked: \(r.passed) shown" : "Checked") }
+        }
+    }
+
+    /// Re-checks hidden outputs the moment the filter's model shows up as installed (an Install from the tile, the Models sheet).
+    func watchContentFilterInstall() {
+        withObservationTracking {
+            _ = modelSource.installedVariant(for: .contentFilter)
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.contentFilterRowChanged()
+                self.watchContentFilterInstall()
+            }
+        }
+    }
+
+    private func contentFilterRowChanged() {
+        guard modelSource.isInstalled(.contentFilter), !store.uncheckedHeld().isEmpty else { return }
+        retryContentFilterCheck()
     }
 
     /// The tile's "Install" for a missing filter: the Models sheet on `content-filter-freepik`.

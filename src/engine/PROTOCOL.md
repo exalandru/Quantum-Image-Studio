@@ -182,6 +182,10 @@ Guarantees enforced in Swift before returning `done` (each failure triggers at m
 - Verbatim text: every quoted string (`"…"`, `“…”`, `«…»`) in the user prompt appears verbatim in the output.
 - Language: output is in English (stop-word ratio check matching `tools/bench/enhance_eval.py`).
 
+### `check`: re-score existing files (ADR 0008)
+
+`{"cmd":"check","id":…,"contentFilter":{"weights":…,"threshold":0.5?},"files":[{"path":"/abs/file","frames":n?,"fps":n?}]}`. The app asks it to re-check outputs it hid because the filter was not installed or gave no verdict. A file with `frames` is a clip (sampled frames as in `contentFilter`), otherwise an image. Answer: one `checked` event, `{"event":"checked","id":…,"results":[{"path":…,"contentFilter":{"score","flagged"} | {"error"}}]}`, in request order; a file or classifier that cannot be read gives an `error` verdict for that file. `busy` while another request runs. No generation, no residency change beyond the classifier.
+
 ## `weights`: the job contract
 
 Every request that loads model files (`generate` for every family including img2img, edit and references,

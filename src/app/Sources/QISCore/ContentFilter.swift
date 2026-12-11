@@ -18,7 +18,9 @@ public enum HoldReason: String, Codable, Equatable, Sendable {
     case flagged
     /// The filter applies but its model (`content-filter-freepik`) is not installed: nothing can be checked, so nothing is shown.
     case filterNotInstalled
-    /// The filter applies and is installed but gave no usable verdict (it failed, or the engine did not answer).
+    /// The filter applies and its model IS installed, but the check did not produce a verdict: the classifier errored, the engine
+    /// did not answer, or the model's files could not be opened this time. Distinct from `filterNotInstalled` on purpose: it must
+    /// never say "not installed" about an installed filter. "Retry check" asks again.
     case filterFailed
 
     /// The line on the blurred tile / stage (mockup `qis-content-filter.html`).
@@ -26,7 +28,7 @@ public enum HoldReason: String, Codable, Equatable, Sendable {
         switch self {
         case .flagged: return "May contain nudity"
         case .filterNotInstalled: return "Content filter not installed"
-        case .filterFailed: return "Could not be checked"
+        case .filterFailed: return "Content filter could not check this image"
         }
     }
 
@@ -35,7 +37,7 @@ public enum HoldReason: String, Codable, Equatable, Sendable {
         switch self {
         case .flagged: return "Checked by the content filter. Not saved until you show it."
         case .filterNotInstalled: return "Install the content filter to check images. Not saved until you show it."
-        case .filterFailed: return "The content filter could not check it. Not saved until you show it."
+        case .filterFailed: return "Content filter could not check this image. Not saved until you show it."
         }
     }
 
@@ -44,12 +46,14 @@ public enum HoldReason: String, Codable, Equatable, Sendable {
         switch self {
         case .flagged: return "Hidden by the content filter, so not saved yet. “Show anyway” displays and saves it."
         case .filterNotInstalled: return "Hidden because the content filter is not installed, so not saved yet. Install it from Models…, or “Show anyway” to display and save it."
-        case .filterFailed: return "Hidden because the content filter could not check it, so not saved yet. “Show anyway” displays and saves it."
+        case .filterFailed: return "Hidden because the content filter could not check this image, so not saved yet. “Retry check” asks again; “Show anyway” displays and saves it."
         }
     }
 
     /// True when the tile offers the Models sheet.
     public var offersInstall: Bool { self == .filterNotInstalled }
+    /// True when the tile offers "Retry check" (the filter is installed but gave no verdict).
+    public var offersRetry: Bool { self == .filterFailed }
 }
 
 /// The verdict the engine attached to an `image` / `clip` event (`contentFilter` object); nil when the event had none.
@@ -113,9 +117,11 @@ public enum ContentFilterPolicy {
     }
 
     /// The one decision. `filterInstalled`: the classifier's model is in the store. `verdict`: what the engine said for this output.
-    public static func decide(applies: Bool, filterInstalled: Bool, verdict: EngineFilterVerdict?) -> OutputDecision {
+    /// `filterUnavailable`: the model is installed but could not be opened for this job (lease or weights file failed): then the
+    /// output is hidden as "could not be checked", never as "not installed".
+    public static func decide(applies: Bool, filterInstalled: Bool, verdict: EngineFilterVerdict?, filterUnavailable: Bool = false) -> OutputDecision {
         guard applies else { return .publish }
-        guard filterInstalled else { return .hold(.filterNotInstalled) }
+        guard filterInstalled else { return .hold(filterUnavailable ? .filterFailed : .filterNotInstalled) }
         switch verdict {
         case .clean?: return .publish
         case .flagged?: return .hold(.flagged)

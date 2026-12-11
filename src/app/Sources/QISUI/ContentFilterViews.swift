@@ -12,6 +12,23 @@ struct HeldOverlay: View {
     let reason: HoldReason
     let onShow: () -> Void
     var onInstall: (() -> Void)?
+    var onRetry: (() -> Void)?
+
+    @ViewBuilder private var buttons: some View {
+        Button(action: onShow) { Text("Show anyway").lineLimit(1).fixedSize() }
+            .buttonStyle(QISButtonStyle(kind: .normal, size: style == .stage ? .l : .s))
+            .accessibilityIdentifier(style == .stage ? "lt.held.show" : "tile.held.show")
+        if reason.offersInstall, let onInstall {
+            Button(action: onInstall) { Text("Install").lineLimit(1).fixedSize() }
+                .buttonStyle(QISButtonStyle(kind: .primary, size: style == .stage ? .l : .s))
+                .accessibilityIdentifier(style == .stage ? "lt.held.install" : "tile.held.install")
+        }
+        if reason.offersRetry, let onRetry {
+            Button(action: onRetry) { Text("Retry check").lineLimit(1).fixedSize() }
+                .buttonStyle(QISButtonStyle(kind: .primary, size: style == .stage ? .l : .s))
+                .accessibilityIdentifier(style == .stage ? "lt.held.retry" : "tile.held.retry")
+        }
+    }
 
     var body: some View {
         VStack(spacing: 8) {
@@ -33,15 +50,10 @@ struct HeldOverlay: View {
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 260)
             }
-            HStack(spacing: 6) {
-                Button("Show anyway", action: onShow)
-                    .buttonStyle(QISButtonStyle(kind: .normal, size: style == .stage ? .l : .s))
-                    .accessibilityIdentifier(style == .stage ? "lt.held.show" : "tile.held.show")
-                if reason.offersInstall, let onInstall {
-                    Button("Install", action: onInstall)
-                        .buttonStyle(QISButtonStyle(kind: .primary, size: style == .stage ? .l : .s))
-                        .accessibilityIdentifier(style == .stage ? "lt.held.install" : "tile.held.install")
-                }
+            // Side by side when they fit, stacked on a narrow tile: a label is never cut ("Show a…").
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) { buttons }
+                VStack(spacing: 6) { buttons }
             }
             .padding(.top, 4)
         }
@@ -90,7 +102,8 @@ struct HeldImageTile: View {
             HeldOverlay(
                 style: .tile, reason: reason,
                 onShow: { app.revealHeld(image: item) },
-                onInstall: { app.installContentFilter() })
+                onInstall: { app.installContentFilter() },
+                onRetry: { app.retryContentFilterCheck() })
         }
         .frame(width: width, height: height)
         .clipShape(RoundedRectangle(cornerRadius: Theme.radius))

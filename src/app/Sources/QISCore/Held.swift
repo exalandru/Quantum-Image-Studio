@@ -27,6 +27,9 @@ public final class HeldOutputs: @unchecked Sendable {
     func image(generationID: String, position: Int) -> StoredImage? { lock.withLock { images[generationID]?[position] } }
     func clip(generationID: String, position: Int) -> StoredClip? { lock.withLock { clips[generationID]?[position] } }
 
+    func images(generationID: String) -> [StoredImage] { lock.withLock { Array(images[generationID]?.values ?? [:].values) } }
+    func clips(generationID: String) -> [StoredClip] { lock.withLock { Array(clips[generationID]?.values ?? [:].values) } }
+
     func take(imageGeneration g: String, position: Int) -> StoredImage? {
         lock.withLock {
             let v = images[g]?.removeValue(forKey: position)
@@ -165,6 +168,31 @@ extension Store {
         }
         _ = held.take(imageGeneration: generationID, position: position)
         return stored
+    }
+
+    /// A held output's reason changed (a re-check flagged it, or could not check it): same file, same registry slot.
+    func updateHold(generationID: String, position: Int, to reason: HoldReason, clip: Bool) {
+        if clip {
+            guard var c = held.clip(generationID: generationID, position: position) else { return }
+            c.hold = reason; held.put(c)
+        } else {
+            guard var i = held.image(generationID: generationID, position: position) else { return }
+            i.hold = reason; held.put(i)
+        }
+    }
+
+    /// Every hidden output the filter could not judge (not installed / no verdict): what a re-check looks at.
+    public func uncheckedHeld() -> [(generationID: String, position: Int, isClip: Bool, filename: String, frames: Int?, fps: Int?)] {
+        var out: [(generationID: String, position: Int, isClip: Bool, filename: String, frames: Int?, fps: Int?)] = []
+        for g in held.generationIDs {
+            for i in held.images(generationID: g) where i.hold == .filterNotInstalled || i.hold == .filterFailed {
+                out.append((g, i.position, false, i.filename, nil, nil))
+            }
+            for c in held.clips(generationID: g) where c.hold == .filterNotInstalled || c.hold == .filterFailed {
+                out.append((g, c.position, true, c.filename, c.frames, c.fps))
+            }
+        }
+        return out.sorted { ($0.generationID, $0.position) < ($1.generationID, $1.position) }
     }
 
     /// Moves an output that PASSED from quarantine into the library (the engine wrote it to `from`, a quarantine path).

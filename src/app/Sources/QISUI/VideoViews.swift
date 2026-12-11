@@ -267,7 +267,8 @@ struct ClipTileView: View {
                 HeldOverlay(
                     style: .tile, reason: reason,
                     onShow: { app.revealHeld(clip: item) },
-                    onInstall: { app.installContentFilter() })
+                    onInstall: { app.installContentFilter() },
+                    onRetry: { app.retryContentFilterCheck() })
             }
             .frame(width: width, height: height)
             .clipShape(RoundedRectangle(cornerRadius: Theme.radius))
@@ -497,7 +498,8 @@ struct ClipStageContent: View {
                 HeldOverlay(
                     style: .stage, reason: reason,
                     onShow: { app.revealHeld(clip: item) },
-                    onInstall: { app.installContentFilter() })
+                    onInstall: { app.installContentFilter() },
+                    onRetry: { app.retryContentFilterCheck() })
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .accessibilityIdentifier("lt.stage.held")

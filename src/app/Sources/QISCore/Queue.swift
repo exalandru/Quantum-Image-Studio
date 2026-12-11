@@ -189,6 +189,8 @@ public final class GenerationQueue: @unchecked Sendable {
         var applies: Bool
         /// The classifier's model is installed and leased: the engine can be asked for verdicts.
         var installed: Bool
+        /// The model IS installed but could not be opened for this job: outputs are hidden as "could not be checked".
+        var unavailable: Bool = false
         var lease: JobLease?
         /// Absolute `model.safetensors` of the classifier, when `installed`.
         var weights: String?
@@ -198,8 +200,9 @@ public final class GenerationQueue: @unchecked Sendable {
         var request: EngineContentFilterRequest? { weights.map { EngineContentFilterRequest(weights: $0) } }
     }
 
-    /// Decides whether the filter applies and, if so, leases the classifier. A missing or unreadable classifier does not stop the
-    /// job: its outputs are all hidden (`HoldReason.filterNotInstalled`), never shown unchecked.
+    /// Decides whether the filter applies and, if so, leases the classifier (`ModelSource.resolveContentFilter`: the store, not
+    /// only the cached rows). A missing or unusable classifier does not stop the job: its outputs are all hidden, never shown
+    /// unchecked: as "not installed" only when the store says so, otherwise as "could not be checked".
     private func makeContentFilterPlan(modelID: String, family: ModelFamily, manifestRequires: Bool) async -> ContentFilterPlan {
         let settings = settingsProvider?() ?? ((try? Settings.load(from: paths.settingsURL)) ?? Settings())
         let required = ContentFilterPolicy.isRequired(modelID: modelID, family: family, manifestRequires: manifestRequires)
@@ -207,16 +210,103 @@ public final class GenerationQueue: @unchecked Sendable {
             return .off
         }
         var plan = ContentFilterPlan(applies: true, installed: false, lease: nil, weights: nil)
-        guard await models.isInstalled(.contentFilter), let lease = try? await models.acquire(.contentFilter) else { return plan }
-        if let weights = try? lease.engineWeights().models.first?.files.first(where: { $0.key.hasSuffix("model.safetensors") })?.value,
-           FileManager.default.fileExists(atPath: weights) {
-            plan.installed = true
-            plan.lease = lease
-            plan.weights = weights
-        } else {
-            await lease.release()
+        switch await models.resolveContentFilter() {
+        case .ready(let lease, let weights):
+            plan.installed = true; plan.lease = lease; plan.weights = weights
+        case .notInstalled:
+            break
+        case .unavailable:
+            plan.unavailable = true
         }
         return plan
+    }
+
+    // MARK: Re-check of hidden outputs
+
+    /// What a re-check did.
+    public struct RecheckResult: Equatable, Sendable {
+        public var checked = 0, passed = 0, flagged = 0, failed = 0
+        /// The filter model is not installed (nothing could be checked).
+        public var notInstalled = false
+        /// The engine could not be asked (busy, died): outputs keep their state.
+        public var engineError: String?
+    }
+
+    private let recheckLock = NSLock()
+    private var rechecking = false
+
+    /// Asks the content filter again about every hidden output that had no verdict (filter not installed / could not check).
+    /// Called by "Retry check" and automatically when the filter becomes installed. Clean ones go into the library exactly like
+    /// a passed output; flagged ones become "May contain nudity"; the rest stay hidden with the honest reason. Waits for the GPU
+    /// slot, so it never runs inside a generation.
+    @discardableResult
+    public func recheckHeld() async -> RecheckResult {
+        var result = RecheckResult()
+        let already: Bool = recheckLock.withLock { let r = rechecking; rechecking = true; return r }
+        if already { return result }
+        defer { recheckLock.withLock { rechecking = false } }
+        func pending() -> [(generationID: String, position: Int, isClip: Bool, filename: String, frames: Int?, fps: Int?)] { store.uncheckedHeld() }
+        guard !pending().isEmpty else { return result }
+
+        await engine.acquireGPUSlot()
+        defer { engine.releaseGPUSlot() }
+        let items = pending()   // read again: the wait may have changed it
+        guard !items.isEmpty else { return result }
+        var touched = Set<String>()
+        func apply(_ reason: HoldReason) {
+            for it in items { store.updateHold(generationID: it.generationID, position: it.position, to: reason, clip: it.isClip); touched.insert(it.generationID) }
+        }
+        let resolution = await models.resolveContentFilter()
+        let lease: JobLease, weights: String
+        switch resolution {
+        case .notInstalled:
+            result.notInstalled = true
+            apply(.filterNotInstalled)
+            for id in touched { if let g = try? store.getGeneration(id: id) { notifyGeneration(g) } }
+            return result
+        case .unavailable(let why):
+            result.failed = items.count; result.engineError = why
+            apply(.filterFailed)
+            for id in touched { if let g = try? store.getGeneration(id: id) { notifyGeneration(g) } }
+            return result
+        case .ready(let l, let w):
+            lease = l; weights = w
+        }
+        defer { Task { await lease.release() } }
+
+        let files = items.map { EngineCheckFile(path: paths.quarantineURL($0.filename).path, frames: $0.isClip ? $0.frames : nil, fps: $0.isClip ? $0.fps : nil) }
+        let answers: [EngineCheckResult]
+        do {
+            answers = try await engine.checkContent(id: "recheck-\(UUID().uuidString)", weights: weights, files: files)
+        } catch {
+            result.engineError = error.localizedDescription
+            result.failed = items.count
+            apply(.filterFailed)
+            for id in touched { if let g = try? store.getGeneration(id: id) { notifyGeneration(g) } }
+            return result
+        }
+        let byPath = Dictionary(answers.map { ($0.path, $0.verdict) }, uniquingKeysWith: { a, _ in a })
+        for (item, file) in zip(items, files) {
+            result.checked += 1
+            touched.insert(item.generationID)
+            let verdict = byPath[file.path]
+            switch ContentFilterPolicy.decide(applies: true, filterInstalled: true, verdict: verdict) {
+            case .publish:
+                do {
+                    if item.isClip { _ = try store.revealClip(generationID: item.generationID, position: item.position) }
+                    else { _ = try store.revealImage(generationID: item.generationID, position: item.position) }
+                    result.passed += 1
+                } catch {
+                    store.updateHold(generationID: item.generationID, position: item.position, to: .filterFailed, clip: item.isClip)
+                    result.failed += 1
+                }
+            case .hold(let reason):
+                store.updateHold(generationID: item.generationID, position: item.position, to: reason, clip: item.isClip)
+                if reason == .flagged { result.flagged += 1 } else { result.failed += 1 }
+            }
+        }
+        for id in touched { if let g = try? store.getGeneration(id: id) { notifyGeneration(g) } }
+        return result
     }
 
     /// The engine's `out` for a file of a job that is filtered: the same name in quarantine (a private temp folder), not in the library.
@@ -1209,7 +1299,7 @@ public final class GenerationQueue: @unchecked Sendable {
             let filename = outURL.lastPathComponent
             let seed64 = Int64(bitPattern: seed)
             // The one decision (ADR 0008): publish into the library, or keep hidden. No verdict while the filter applies = hidden.
-            var decision = ContentFilterPolicy.decide(applies: filter.applies, filterInstalled: filter.installed, verdict: verdict)
+            var decision = ContentFilterPolicy.decide(applies: filter.applies, filterInstalled: filter.installed, verdict: verdict, filterUnavailable: filter.unavailable)
             if filter.applies, case .publish = decision {
                 // Passed: move it out of quarantine into the library, with its thumbnail and row.
                 do {
@@ -1234,7 +1324,7 @@ public final class GenerationQueue: @unchecked Sendable {
                 notifyGeneration(refreshed)
             }
 
-        case .ready, .done, .rewriteDone, .convertProgress, .converted, .cancelled, .error, .unloaded,
+        case .ready, .done, .rewriteDone, .checked, .convertProgress, .converted, .cancelled, .error, .unloaded,
              .clipStage, .clipStep, .clipPreview, .clip, .videoDone, .resident:
             break
         }
@@ -1440,7 +1530,7 @@ private final class ClipRecorder: @unchecked Sendable {
         let fm = FileManager.default
 
         // ADR 0008: the one decision. A clip whose outputs are in quarantine only leaves it when it passed.
-        let decision = ContentFilterPolicy.decide(applies: filter.applies, filterInstalled: filter.installed, verdict: verdict)
+        let decision = ContentFilterPolicy.decide(applies: filter.applies, filterInstalled: filter.installed, verdict: verdict, filterUnavailable: filter.unavailable)
         if case .hold(let reason) = decision {
             let hOut = outURL, hPoster = posterURL
             let hold: @Sendable () -> Void = { [self] in

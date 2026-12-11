@@ -166,7 +166,8 @@ struct LightTableWorkspaceView: View {
                 HeldOverlay(
                     style: .stage, reason: reason,
                     onShow: { app.revealHeld(image: item) },
-                    onInstall: { app.installContentFilter() })
+                    onInstall: { app.installContentFilter() },
+                    onRetry: { app.retryContentFilterCheck() })
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .accessibilityIdentifier("lt.stage.held")
