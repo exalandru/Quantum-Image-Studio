@@ -5,9 +5,9 @@ import MLXNN
 /// Per-channel latent statistics of the video VAE (`per_channel_statistics`), used around the upsampler.
 public struct VideoLatentStats {
     let mean: MLXArray, std: MLXArray
-    public init(vaeStore: LTXWeights) {
-        mean = vaeStore["per_channel_statistics.mean-of-means"]
-        std = vaeStore["per_channel_statistics.std-of-means"]
+    public init(vaeStore: LTXWeights) throws {
+        mean = try vaeStore["per_channel_statistics.mean-of-means"]
+        std = try vaeStore["per_channel_statistics.std-of-means"]
     }
     /// x: (1, C, F, H, W)
     func unNormalize(_ x: MLXArray) -> MLXArray {
@@ -22,10 +22,10 @@ public struct VideoLatentStats {
 public final class LatentUpsampler {
     struct Res {
         let c1: ConvW, c2: ConvW, n1w: MLXArray, n1b: MLXArray, n2w: MLXArray, n2b: MLXArray
-        init(_ s: LTXWeights, _ p: String) {
-            c1 = ConvW(s, "\(p).conv1"); c2 = ConvW(s, "\(p).conv2")
-            n1w = s["\(p).norm1.weight"]; n1b = s["\(p).norm1.bias"]
-            n2w = s["\(p).norm2.weight"]; n2b = s["\(p).norm2.bias"]
+        init(_ s: LTXWeights, _ p: String) throws {
+            c1 = try ConvW(s, "\(p).conv1"); c2 = try ConvW(s, "\(p).conv2")
+            n1w = try s["\(p).norm1.weight"]; n1b = try s["\(p).norm1.bias"]
+            n2w = try s["\(p).norm2.weight"]; n2b = try s["\(p).norm2.bias"]
         }
         func callAsFunction(_ x: MLXArray) -> MLXArray {
             var h = c1.conv3d(x)
@@ -40,12 +40,12 @@ public final class LatentUpsampler {
     let up: ConvW, final: ConvW
     let stats: VideoLatentStats
 
-    public init(upsamplerStore s: LTXWeights, vaeStore: LTXWeights, blocks: Int = 4) {
-        initial = ConvW(s, "initial_conv"); initW = s["initial_norm.weight"]; initB = s["initial_norm.bias"]
-        res = (0 ..< blocks).map { Res(s, "res_blocks.\($0)") }
-        post = (0 ..< blocks).map { Res(s, "post_upsample_res_blocks.\($0)") }
-        up = ConvW(s, "upsampler.0"); final = ConvW(s, "final_conv")
-        stats = VideoLatentStats(vaeStore: vaeStore)
+    public init(upsamplerStore s: LTXWeights, vaeStore: LTXWeights, blocks: Int = 4) throws {
+        initial = try ConvW(s, "initial_conv"); initW = try s["initial_norm.weight"]; initB = try s["initial_norm.bias"]
+        res = try (0 ..< blocks).map { try Res(s, "res_blocks.\($0)") }
+        post = try (0 ..< blocks).map { try Res(s, "post_upsample_res_blocks.\($0)") }
+        up = try ConvW(s, "upsampler.0"); final = try ConvW(s, "final_conv")
+        stats = try VideoLatentStats(vaeStore: vaeStore)
     }
 
     /// `upsample_video`: un-normalize -> upsampler -> normalize. latent (1, 128, F, H, W) -> (1, 128, F, 2H, 2W).

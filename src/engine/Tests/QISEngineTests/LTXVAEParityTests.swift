@@ -13,14 +13,14 @@ final class LTXVAEParityTests: XCTestCase {
     func testSpatialUpsampler() throws {
         let up = try LTXWeights.load(url: LTXTestPaths.require(LTXTestPaths.spatialUpscaler))
         let vae = try LTXWeights.load(url: LTXTestPaths.require(LTXTestPaths.videoVAEConv))
-        let m = LatentUpsampler(upsamplerStore: up, vaeStore: vae)
+        let m = try LatentUpsampler(upsamplerStore: up, vaeStore: vae)
         let out = m(try g("up_in"))
         parity("spatial upsampler x2 (fp32)", out, try g("up_out"), rel: 1e-5)
     }
 
     func testConvVideoDecoder() throws {
         let vae = try LTXWeights.load(url: LTXTestPaths.require(LTXTestPaths.videoVAEConv))
-        let dec = VideoDecoder(vaeStore: vae)
+        let dec = try VideoDecoder(vaeStore: vae)
         let lat = try g("vdec_in")
         let out = dec(lat)
         eval(out)
@@ -34,10 +34,10 @@ final class LTXVAEParityTests: XCTestCase {
 
     func testAudioVAEAndVocoder() throws {
         let file = try LTXTestPaths.require(LTXTestPaths.audioVAE)
-        let dec = AudioVAEDecoder(store: try LTXWeights.load(url: file, prefix: "audio_vae."))
+        let dec = try AudioVAEDecoder(store: try LTXWeights.load(url: file, prefix: "audio_vae."))
         let mel = dec(try g("adec_in"))
         parity("audio VAE decoder mel (fp32)", mel, try g("adec_mel"), rel: 1e-6)
-        let voc = Vocoder(store: try LTXWeights.load(url: file, prefix: "vocoder."))
+        let voc = try Vocoder(store: try LTXWeights.load(url: file, prefix: "vocoder."))
         let wave = voc(try g("adec_mel"))  // fed the GOLDEN mel: isolates the vocoder
         parity("vocoder + BWE waveform (golden mel in)", wave, try g("voc_wave")[0], rel: 3e-5)
     }
@@ -48,7 +48,7 @@ final class LTXVAEParityTests: XCTestCase {
     /// (80-frame tiles, 24-frame overlap, blended) is an approximation of the same kind.
     func testChunkedDecodeLongClip() throws {
         let vae = try LTXWeights.load(url: LTXTestPaths.require(LTXTestPaths.videoVAEConv))
-        let dec = VideoDecoder(vaeStore: vae)
+        let dec = try VideoDecoder(vaeStore: vae)
         let lat = MLXRandom.normal([1, 128, 12, 4, 4], key: MLXRandom.key(7))
         let whole = dec(lat)
         eval(whole)
@@ -77,7 +77,7 @@ final class LTXVAEParityTests: XCTestCase {
     /// The whole decoder, fused vs unfused, on the golden latent: identical frames.
     func testDecoderFusedEqualsUnfusedOnTheGoldenLatent() throws {
         let vae = try LTXWeights.load(url: LTXTestPaths.require(LTXTestPaths.videoVAEConv))
-        let dec = VideoDecoder(vaeStore: vae)
+        let dec = try VideoDecoder(vaeStore: vae)
         let lat = try g("vdec_in")
         let saved = VideoDecoder.fuse
         defer { VideoDecoder.fuse = saved }

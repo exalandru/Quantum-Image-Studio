@@ -19,7 +19,7 @@ final class LTXDiTParityTests: XCTestCase {
             if k.hasPrefix("transformer_blocks.") { return k.hasPrefix("transformer_blocks.0.") || k.hasPrefix("transformer_blocks.47.") }
             return !k.contains("_embeddings_connector.")
         })
-        return LTXDiT(store: store, computeDtype: dtype, blockIndices: [0, 47])
+        return try LTXDiT(store: store, computeDtype: dtype, blockIndices: [0, 47])
     }
 
     func modalities(sigma: Float) throws -> (LTXModality, LTXModality) {

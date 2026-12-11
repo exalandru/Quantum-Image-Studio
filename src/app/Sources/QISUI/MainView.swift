@@ -223,6 +223,18 @@ public struct MainView: View {
             app.refreshWeightsAndDisk()
         }
         .alert(
+            "Library could not be opened",
+            isPresented: Binding(
+                get: { app.launchError != nil },
+                set: { if !$0 { app.launchError = nil } }
+            ),
+            presenting: app.launchError
+        ) { _ in
+            Button("OK", role: .cancel) { app.launchError = nil }
+        } message: { message in
+            Text(verbatim: message)
+        }
+        .alert(
             "Delete project?",
             isPresented: Binding(
                 get: { app.projectPendingDelete != nil },

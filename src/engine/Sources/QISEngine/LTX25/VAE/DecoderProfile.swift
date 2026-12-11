@@ -7,7 +7,7 @@ import MLXRandom
 /// timings of one middle window, all with `eval` barriers. Used by `qis-bench --profile-decode`.
 public enum DecoderProfile {
     public static func run(vaeFile: URL, width: Int, height: Int, frames: Int, chunk: Int = 2, context: Int = 3, log: (String) -> Void) throws {
-        let dec = VideoDecoder(vaeStore: try LTXWeights.load(url: vaeFile))
+        let dec = try VideoDecoder(vaeStore: try LTXWeights.load(url: vaeFile))
         let fl = (frames - 1) / 8 + 1
         let lat = MLXRandom.normal([1, 128, fl, height / 32, width / 32], dtype: .bfloat16, key: MLXRandom.key(5))
         eval(lat)
@@ -52,7 +52,7 @@ public enum DecoderProfile {
     public static func micro(vaeFile: URL, f: Int, h: Int, w: Int, c: Int, log: (String) -> Void) throws {
         let store = try LTXWeights.load(url: vaeFile)
         let name = c == 128 ? "decoder.up_blocks.8.res_blocks.0.conv1.conv" : (c == 256 ? "decoder.up_blocks.6.res_blocks.0.conv1.conv" : "decoder.up_blocks.4.res_blocks.0.conv1.conv")
-        let cw = ConvW(store, name)
+        let cw = try ConvW(store, name)
         let x = MLXRandom.normal([1, f, h, w, c], dtype: .bfloat16, key: MLXRandom.key(1))
         eval(x, cw.w)
         func time(_ label: String, _ n: Int = 3, _ body: () -> MLXArray) {
@@ -78,7 +78,7 @@ public enum DecoderProfile {
     /// R = whole clip, Winograd off, unfused (the parity-test configuration); A = the old production setup (Winograd on, unfused, chunk 2 / ctx 3);
     /// B = the new setup (given chunk, Winograd off, fused). Prints relL2 / maxAbs of A-R, B-R, A-B on the bf16 -> [0, 1] frames.
     public static func compare(vaeFile: URL, width: Int, height: Int, frames: Int, newChunk: Int, context: Int = 3, log: (String) -> Void) throws {
-        let dec = VideoDecoder(vaeStore: try LTXWeights.load(url: vaeFile))
+        let dec = try VideoDecoder(vaeStore: try LTXWeights.load(url: vaeFile))
         let fl = (frames - 1) / 8 + 1
         let lat = MLXRandom.normal([1, 128, fl, height / 32, width / 32], dtype: .bfloat16, key: MLXRandom.key(7))
         eval(lat)

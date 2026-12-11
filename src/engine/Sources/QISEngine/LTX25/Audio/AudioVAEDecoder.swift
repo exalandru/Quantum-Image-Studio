@@ -7,9 +7,9 @@ import MLXNN
 public final class AudioVAEDecoder {
     struct Res {
         let c1: ConvW, c2: ConvW, shortcut: ConvW?
-        init(_ s: LTXWeights, _ p: String) {
-            c1 = ConvW(s, "\(p).conv1.conv"); c2 = ConvW(s, "\(p).conv2.conv")
-            shortcut = s.has("\(p).nin_shortcut.conv.weight") ? ConvW(s, "\(p).nin_shortcut.conv") : nil
+        init(_ s: LTXWeights, _ p: String) throws {
+            c1 = try ConvW(s, "\(p).conv1.conv"); c2 = try ConvW(s, "\(p).conv2.conv")
+            shortcut = s.has("\(p).nin_shortcut.conv.weight") ? try ConvW(s, "\(p).nin_shortcut.conv") : nil
         }
         func callAsFunction(_ x: MLXArray) -> MLXArray {
             var h = silu(VAEOps.pixelNorm(x, eps: 1e-6))
@@ -25,18 +25,18 @@ public final class AudioVAEDecoder {
     let mean: MLXArray, std: MLXArray
 
     /// `store`: audio-VAE checkpoint with prefix `audio_vae.`
-    public init(store s: LTXWeights) {
-        convIn = ConvW(s, "decoder.conv_in.conv"); convOut = ConvW(s, "decoder.conv_out.conv")
-        mid = (Res(s, "decoder.mid.block_1"), Res(s, "decoder.mid.block_2"))
+    public init(store s: LTXWeights) throws {
+        convIn = try ConvW(s, "decoder.conv_in.conv"); convOut = try ConvW(s, "decoder.conv_out.conv")
+        mid = (try Res(s, "decoder.mid.block_1"), try Res(s, "decoder.mid.block_2"))
         var lv: [(blocks: [Res], up: ConvW?)] = []
         for l in 0 ..< 3 {
             var bs: [Res] = []
             var j = 0
-            while s.has("decoder.up.\(l).block.\(j).conv1.conv.weight") { bs.append(Res(s, "decoder.up.\(l).block.\(j)")); j += 1 }
-            lv.append((bs, s.has("decoder.up.\(l).upsample.conv.conv.weight") ? ConvW(s, "decoder.up.\(l).upsample.conv.conv") : nil))
+            while s.has("decoder.up.\(l).block.\(j).conv1.conv.weight") { bs.append(try Res(s, "decoder.up.\(l).block.\(j)")); j += 1 }
+            lv.append((bs, s.has("decoder.up.\(l).upsample.conv.conv.weight") ? try ConvW(s, "decoder.up.\(l).upsample.conv.conv") : nil))
         }
         levels = lv
-        mean = s["per_channel_statistics.mean-of-means"]; std = s["per_channel_statistics.std-of-means"]
+        mean = try s["per_channel_statistics.mean-of-means"]; std = try s["per_channel_statistics.std-of-means"]
     }
 
     /// `CausalConv2d(causality_axis=HEIGHT)`: pad time by (k-1) in front, mel symmetric (k-1)/2.

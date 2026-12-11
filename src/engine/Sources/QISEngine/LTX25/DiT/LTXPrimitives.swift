@@ -17,9 +17,9 @@ struct LTXLinear {
     nonisolated(unsafe) static var recorder: ((String, MLXArray) -> Void)?
     static let groupSize = 64
 
-    init(_ s: LTXWeights, _ name: String) {
+    init(_ s: LTXWeights, _ name: String) throws {
         self.name = s.prefix + name
-        w = s["\(name).weight"]
+        w = try s["\(name).weight"]
         b = s.optional("\(name).bias")
         if let sc = s.optional("\(name).scales"), let bi = s.optional("\(name).biases") {
             // bit width from shapes: packed.cols * 32 / (scales.cols * group)
@@ -52,8 +52,8 @@ public enum LinearRecorder {
 struct LTXRMS {
     let w: MLXArray
     let eps: Float
-    init(_ s: LTXWeights, _ name: String, eps: Float = 1e-6) {
-        w = s["\(name).weight"]
+    init(_ s: LTXWeights, _ name: String, eps: Float = 1e-6) throws {
+        w = try s["\(name).weight"]
         self.eps = eps
     }
     func callAsFunction(_ x: MLXArray) -> MLXArray {

@@ -76,10 +76,10 @@ struct StreamArgs {
 /// `AdaLayerNormSingle`: sinusoid -> Linear -> SiLU -> Linear (embedded), then SiLU -> Linear (modulation).
 struct AdaLN {
     let l1: LTXLinear, l2: LTXLinear, out: LTXLinear
-    init(_ s: LTXWeights, _ name: String) {
-        l1 = LTXLinear(s, "\(name).emb.timestep_embedder.linear_1")
-        l2 = LTXLinear(s, "\(name).emb.timestep_embedder.linear_2")
-        out = LTXLinear(s, "\(name).linear")
+    init(_ s: LTXWeights, _ name: String) throws {
+        l1 = try LTXLinear(s, "\(name).emb.timestep_embedder.linear_1")
+        l2 = try LTXLinear(s, "\(name).emb.timestep_embedder.linear_2")
+        out = try LTXLinear(s, "\(name).linear")
     }
     /// `t`: (K,) already scaled. Returns (modulation (K, coef*dim), embedded (K, dim)).
     func callAsFunction(_ t: MLXArray, dtype: DType) -> (MLXArray, MLXArray) {
@@ -95,11 +95,11 @@ struct LTXAttention {
     let qn: LTXRMS, kn: LTXRMS
     let heads: Int, dimHead: Int
 
-    init(_ s: LTXWeights, _ name: String, heads: Int, dimHead: Int) {
-        q = LTXLinear(s, "\(name).to_q"); k = LTXLinear(s, "\(name).to_k"); v = LTXLinear(s, "\(name).to_v")
-        o = LTXLinear(s, "\(name).to_out.0")
-        gate = s.has("\(name).to_gate_logits.weight") ? LTXLinear(s, "\(name).to_gate_logits") : nil
-        qn = LTXRMS(s, "\(name).q_norm"); kn = LTXRMS(s, "\(name).k_norm")
+    init(_ s: LTXWeights, _ name: String, heads: Int, dimHead: Int) throws {
+        q = try LTXLinear(s, "\(name).to_q"); k = try LTXLinear(s, "\(name).to_k"); v = try LTXLinear(s, "\(name).to_v")
+        o = try LTXLinear(s, "\(name).to_out.0")
+        gate = s.has("\(name).to_gate_logits.weight") ? try LTXLinear(s, "\(name).to_gate_logits") : nil
+        qn = try LTXRMS(s, "\(name).q_norm"); kn = try LTXRMS(s, "\(name).k_norm")
         self.heads = heads
         self.dimHead = dimHead
     }
@@ -131,8 +131,8 @@ struct LTXAttention {
 
 struct LTXFeedForward {
     let up: LTXLinear, down: LTXLinear
-    init(_ s: LTXWeights, _ name: String) {
-        up = LTXLinear(s, "\(name).net.0.proj"); down = LTXLinear(s, "\(name).net.2")
+    init(_ s: LTXWeights, _ name: String) throws {
+        up = try LTXLinear(s, "\(name).net.0.proj"); down = try LTXLinear(s, "\(name).net.2")
     }
     func callAsFunction(_ x: MLXArray) -> MLXArray { down(geluTanh(up(x))) }
 }
@@ -146,17 +146,17 @@ public final class LTXBlock {
     let caV: MLXArray, caA: MLXArray
     let eps: Float
 
-    init(_ s: LTXWeights, config c: LTXConfig) {
-        attn1 = LTXAttention(s, "attn1", heads: c.videoHeads, dimHead: c.videoHeadDim)
-        attn2 = LTXAttention(s, "attn2", heads: c.videoHeads, dimHead: c.videoHeadDim)
-        aAttn1 = LTXAttention(s, "audio_attn1", heads: c.audioHeads, dimHead: c.audioHeadDim)
-        aAttn2 = LTXAttention(s, "audio_attn2", heads: c.audioHeads, dimHead: c.audioHeadDim)
-        a2v = LTXAttention(s, "audio_to_video_attn", heads: c.audioHeads, dimHead: c.audioHeadDim)
-        v2a = LTXAttention(s, "video_to_audio_attn", heads: c.audioHeads, dimHead: c.audioHeadDim)
-        ff = LTXFeedForward(s, "ff"); aFF = LTXFeedForward(s, "audio_ff")
-        sst = s["scale_shift_table"]; aSST = s["audio_scale_shift_table"]
-        promptSST = s["prompt_scale_shift_table"]; aPromptSST = s["audio_prompt_scale_shift_table"]
-        caV = s["scale_shift_table_a2v_ca_video"]; caA = s["scale_shift_table_a2v_ca_audio"]
+    init(_ s: LTXWeights, config c: LTXConfig) throws {
+        attn1 = try LTXAttention(s, "attn1", heads: c.videoHeads, dimHead: c.videoHeadDim)
+        attn2 = try LTXAttention(s, "attn2", heads: c.videoHeads, dimHead: c.videoHeadDim)
+        aAttn1 = try LTXAttention(s, "audio_attn1", heads: c.audioHeads, dimHead: c.audioHeadDim)
+        aAttn2 = try LTXAttention(s, "audio_attn2", heads: c.audioHeads, dimHead: c.audioHeadDim)
+        a2v = try LTXAttention(s, "audio_to_video_attn", heads: c.audioHeads, dimHead: c.audioHeadDim)
+        v2a = try LTXAttention(s, "video_to_audio_attn", heads: c.audioHeads, dimHead: c.audioHeadDim)
+        ff = try LTXFeedForward(s, "ff"); aFF = try LTXFeedForward(s, "audio_ff")
+        sst = try s["scale_shift_table"]; aSST = try s["audio_scale_shift_table"]
+        promptSST = try s["prompt_scale_shift_table"]; aPromptSST = try s["audio_prompt_scale_shift_table"]
+        caV = try s["scale_shift_table_a2v_ca_video"]; caA = try s["scale_shift_table_a2v_ca_audio"]
         eps = c.normEps
     }
 
@@ -251,20 +251,20 @@ public final class LTXDiT {
     public var evalEveryBlock = true
 
     /// `blockIndices`: which transformer blocks to materialise (nil = all). Tests use [0, 47] with nothing else.
-    public init(store: LTXWeights, config: LTXConfig = LTXConfig(), computeDtype: DType, blockIndices: [Int]? = nil) {
+    public init(store: LTXWeights, config: LTXConfig = LTXConfig(), computeDtype: DType, blockIndices: [Int]? = nil) throws {
         self.config = config
         self.computeDtype = computeDtype
         let s = store
-        patchify = LTXLinear(s, "patchify_proj"); aPatchify = LTXLinear(s, "audio_patchify_proj")
-        projOut = LTXLinear(s, "proj_out"); aProjOut = LTXLinear(s, "audio_proj_out")
-        adaln = AdaLN(s, "adaln_single"); aAdaln = AdaLN(s, "audio_adaln_single")
-        promptAdaln = AdaLN(s, "prompt_adaln_single"); aPromptAdaln = AdaLN(s, "audio_prompt_adaln_single")
-        caVss = AdaLN(s, "av_ca_video_scale_shift_adaln_single"); caAss = AdaLN(s, "av_ca_audio_scale_shift_adaln_single")
-        caVgate = AdaLN(s, "av_ca_a2v_gate_adaln_single"); caAgate = AdaLN(s, "av_ca_v2a_gate_adaln_single")
-        outSST = s["scale_shift_table"]; aOutSST = s["audio_scale_shift_table"]
+        patchify = try LTXLinear(s, "patchify_proj"); aPatchify = try LTXLinear(s, "audio_patchify_proj")
+        projOut = try LTXLinear(s, "proj_out"); aProjOut = try LTXLinear(s, "audio_proj_out")
+        adaln = try AdaLN(s, "adaln_single"); aAdaln = try AdaLN(s, "audio_adaln_single")
+        promptAdaln = try AdaLN(s, "prompt_adaln_single"); aPromptAdaln = try AdaLN(s, "audio_prompt_adaln_single")
+        caVss = try AdaLN(s, "av_ca_video_scale_shift_adaln_single"); caAss = try AdaLN(s, "av_ca_audio_scale_shift_adaln_single")
+        caVgate = try AdaLN(s, "av_ca_a2v_gate_adaln_single"); caAgate = try AdaLN(s, "av_ca_v2a_gate_adaln_single")
+        outSST = try s["scale_shift_table"]; aOutSST = try s["audio_scale_shift_table"]
         keyframesEmbedding = s.optional("keyframes_abs_pos_embedding")
         let idx = blockIndices ?? Array(0 ..< config.numLayers)
-        blocks = idx.map { LTXBlock(s.sub("transformer_blocks.\($0)."), config: config) }
+        blocks = try idx.map { try LTXBlock(s.sub("transformer_blocks.\($0)."), config: config) }
     }
 
     /// `TransformerArgsPreprocessor.prepare` + `MultiModalTransformerArgsPreprocessor.prepare` for one stream.

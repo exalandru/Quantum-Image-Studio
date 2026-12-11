@@ -5,8 +5,8 @@ import MLXNN
 /// Conv weight converted from torch layout (O, I, k...) to MLX channels-last (O, k..., I).
 struct ConvW {
     let w: MLXArray, b: MLXArray?
-    init(_ s: LTXWeights, _ name: String) {
-        let t = s["\(name).weight"]
+    init(_ s: LTXWeights, _ name: String) throws {
+        let t = try s["\(name).weight"]
         w = t.ndim == 5 ? t.transposed(0, 2, 3, 4, 1) : t.transposed(0, 2, 3, 1)
         b = s.optional("\(name).bias")
     }

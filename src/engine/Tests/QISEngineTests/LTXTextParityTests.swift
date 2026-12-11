@@ -30,7 +30,7 @@ final class LTXTextParityTests: XCTestCase {
         let ditStore = try LTXWeights.load(
             url: dit, prefix: "model.diffusion_model.",
             keep: { $0.contains("_embeddings_connector.") })
-        let cond = TextConditioner(textStore: textStore, ditStore: ditStore, computeDtype: .float32)
+        let cond = try TextConditioner(textStore: textStore, ditStore: ditStore, computeDtype: .float32)
         // features / contexts from the GOLDEN hidden states are not available beyond 5 layers: use our own states
         let (fv, fa) = cond.features(states, mask: mask)
         parity("feature extractor video", fv[0], try LTXTestSupport.golden("text_fp32/fox_feat_video"), rel: 5e-3)

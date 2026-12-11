@@ -251,6 +251,9 @@ public final class AppModel {
     /// What the Upscale control asks of the desktop; `qis-verify` and the tests replace it.
     @ObservationIgnored public var suiteLauncher: SuiteAppLauncher = WorkspaceSuiteLauncher()
     public var toast: String?
+    /// Set when the library could not be opened at launch: the app runs on an empty temporary library and the main window
+    /// shows this message in an alert instead of crashing.
+    public var launchError: String?
     private var toastTask: Task<Void, Never>?
     private var errorLabelTask: Task<Void, Never>?
 
@@ -268,6 +271,23 @@ public final class AppModel {
     public static let aspectOptions = ["Auto", "1:1", "4:3", "3:2", "16:9", "21:9"]
     public static let resolutionOptions: [Double] = [0.25, 1.0, 2.0, 4.0]
 
+    /// Opens the library at `paths`; when that fails, opens an empty one in a temporary folder and returns the reason so the UI
+    /// can show it (the user's library is left untouched).
+    static func openStoreOrFallback(paths: Paths) -> (store: Store, error: String?) {
+        do {
+            return (try Store(paths: paths), nil)
+        } catch {
+            let message = "Could not open the library at \(paths.databaseURL.path): \(error). Quantum Image Studio is running on an empty temporary library; nothing you create now is kept."
+            let tmp = FileManager.default.temporaryDirectory
+                .appendingPathComponent("qis-fallback-\(UUID().uuidString)", isDirectory: true)
+            do {
+                return (try Store(paths: Paths(root: tmp)), message)
+            } catch {
+                fatalError("Could not open any library (\(message)) nor a temporary one: \(error)")
+            }
+        }
+    }
+
     public init(paths: Paths = Paths.standard(), modelSource: ModelSource? = nil) {
         self.paths = paths
         let modelSource = modelSource ?? ModelSource.standard()
@@ -280,11 +300,9 @@ public final class AppModel {
             loadedSettings.sidebarWidth ?? QISCore.Settings.defaultSidebarWidth
         ))
 
-        do {
-            self.store = try Store(paths: paths)
-        } catch {
-            fatalError("Failed to open QIS store at \(paths.databaseURL.path): \(error)")
-        }
+        let opened = Self.openStoreOrFallback(paths: paths)
+        self.store = opened.store
+        self.launchError = opened.error
 
         let engineURL = Self.resolveEngineURL()
         var engineConfig = EngineHost.Config(

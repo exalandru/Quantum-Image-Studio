@@ -27,7 +27,7 @@ final class LTXConditioningParityTests: XCTestCase {
 
     func testEncodedStillLatents() throws {
         let vae = try LTXWeights.load(url: LTXTestPaths.require(LTXTestPaths.videoVAEConv))
-        let enc = VideoEncoder(vaeStore: vae)
+        let enc = try VideoEncoder(vaeStore: vae)
         let first = enc(try png("first").tensor(height: 128, width: 192)), last = enc(try png("last").tensor(height: 128, width: 192))
         eval(first, last)
         parity("encoded first-frame latent (PNG -> latent)", first, try c("crf0_first_latent"), rel: 2e-5)
@@ -91,7 +91,7 @@ final class LTXConditioningParityTests: XCTestCase {
                 if k.hasPrefix("transformer_blocks.") { return k.hasPrefix("transformer_blocks.0.") || k.hasPrefix("transformer_blocks.47.") }
                 return !k.contains("_embeddings_connector.")
             })
-            dit = LTXDiT(store: store, computeDtype: .float32, blockIndices: [0, 47])
+            dit = try LTXDiT(store: store, computeDtype: .float32, blockIndices: [0, 47])
             Self.dit = dit
         }
         let sigma: Float = 1.0

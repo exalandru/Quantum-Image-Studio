@@ -8,8 +8,8 @@ public final class Vocoder {
     // ---- 1D building blocks -------------------------------------------------------------------------------
     struct Conv1 {
         let w: MLXArray, b: MLXArray?, dilation: Int, pad: Int
-        init(_ s: LTXWeights, _ n: String, dilation: Int = 1, padding: Int) {
-            w = s["\(n).weight"].transposed(0, 2, 1).asType(.float32)  // (O, K, I)
+        init(_ s: LTXWeights, _ n: String, dilation: Int = 1, padding: Int) throws {
+            w = try s["\(n).weight"].transposed(0, 2, 1).asType(.float32)  // (O, K, I)
             b = s.optional("\(n).bias")?.asType(.float32)
             self.dilation = dilation; pad = padding
         }
@@ -22,10 +22,10 @@ public final class Vocoder {
     /// Depthwise filter pair of `Activation1d` (checkpoint buffers).
     struct Act1d {
         let alpha: MLXArray, beta: MLXArray, up: MLXArray, down: MLXArray  // up/down: (K,)
-        init(_ s: LTXWeights, _ n: String) {
-            alpha = exp(s["\(n).act.alpha"].asType(.float32)); beta = exp(s["\(n).act.beta"].asType(.float32))
-            up = s["\(n).upsample.filter"].asType(.float32).reshaped(-1)
-            down = s["\(n).downsample.lowpass.filter"].asType(.float32).reshaped(-1)
+        init(_ s: LTXWeights, _ n: String) throws {
+            alpha = exp(try s["\(n).act.alpha"].asType(.float32)); beta = exp(try s["\(n).act.beta"].asType(.float32))
+            up = try s["\(n).upsample.filter"].asType(.float32).reshaped(-1)
+            down = try s["\(n).downsample.lowpass.filter"].asType(.float32).reshaped(-1)
         }
         func callAsFunction(_ x: MLXArray) -> MLXArray {
             var y = Vocoder.upsample(x, filter: up, ratio: 2, pad: 5, padLeft: 5 * 2 + (12 - 2) / 2, padRight: 5 * 2 + (12 - 2 + 1) / 2)
@@ -60,12 +60,12 @@ public final class Vocoder {
 
     struct AMP {
         let c1: [Conv1], c2: [Conv1], a1: [Act1d], a2: [Act1d]
-        init(_ s: LTXWeights, _ n: String, kernel: Int, dilations: [Int]) {
+        init(_ s: LTXWeights, _ n: String, kernel: Int, dilations: [Int]) throws {
             func gp(_ k: Int, _ d: Int) -> Int { (k * d - d) / 2 }
-            c1 = (0 ..< 3).map { Conv1(s, "\(n).convs1.\($0)", dilation: dilations[$0], padding: gp(kernel, dilations[$0])) }
-            c2 = (0 ..< 3).map { Conv1(s, "\(n).convs2.\($0)", dilation: 1, padding: gp(kernel, 1)) }
-            a1 = (0 ..< 3).map { Act1d(s, "\(n).acts1.\($0)") }
-            a2 = (0 ..< 3).map { Act1d(s, "\(n).acts2.\($0)") }
+            c1 = try (0 ..< 3).map { try Conv1(s, "\(n).convs1.\($0)", dilation: dilations[$0], padding: gp(kernel, dilations[$0])) }
+            c2 = try (0 ..< 3).map { try Conv1(s, "\(n).convs2.\($0)", dilation: 1, padding: gp(kernel, 1)) }
+            a1 = try (0 ..< 3).map { try Act1d(s, "\(n).acts1.\($0)") }
+            a2 = try (0 ..< 3).map { try Act1d(s, "\(n).acts2.\($0)") }
         }
         func callAsFunction(_ x0: MLXArray) -> MLXArray {
             var x = x0
@@ -82,16 +82,16 @@ public final class Vocoder {
         let kernels = [3, 7, 11]
         let finalClamp: Bool
 
-        init(_ s: LTXWeights, rates: [Int], kernelsUp: [Int], finalClamp: Bool) {
-            pre = Conv1(s, "conv_pre", padding: 3)
-            post = Conv1(s, "conv_post", padding: 3)
-            ups = rates.indices.map {
-                (s["ups.\($0).weight"].transposed(1, 2, 0).asType(.float32), s["ups.\($0).bias"].asType(.float32), rates[$0], kernelsUp[$0])
+        init(_ s: LTXWeights, rates: [Int], kernelsUp: [Int], finalClamp: Bool) throws {
+            pre = try Conv1(s, "conv_pre", padding: 3)
+            post = try Conv1(s, "conv_post", padding: 3)
+            ups = try rates.indices.map {
+                (try s["ups.\($0).weight"].transposed(1, 2, 0).asType(.float32), try s["ups.\($0).bias"].asType(.float32), rates[$0], kernelsUp[$0])
             }
             var bl: [AMP] = []
-            for i in rates.indices { for (j, k) in [3, 7, 11].enumerated() { bl.append(AMP(s, "resblocks.\(i * 3 + j)", kernel: k, dilations: [1, 3, 5])) } }
+            for i in rates.indices { for (j, k) in [3, 7, 11].enumerated() { bl.append(try AMP(s, "resblocks.\(i * 3 + j)", kernel: k, dilations: [1, 3, 5])) } }
             blocks = bl
-            actPost = Act1d(s, "act_post")
+            actPost = try Act1d(s, "act_post")
             self.finalClamp = finalClamp
         }
 
@@ -122,11 +122,11 @@ public final class Vocoder {
     public let outputRate = 48000
 
     /// `store`: audio-VAE checkpoint with prefix `vocoder.`
-    public init(store s: LTXWeights) {
-        main = Generator(s.sub("vocoder."), rates: [5, 2, 2, 2, 2, 2], kernelsUp: [11, 4, 4, 4, 4, 4], finalClamp: true)
-        bwe = Generator(s.sub("bwe_generator."), rates: [6, 5, 2, 2, 2], kernelsUp: [12, 11, 4, 4, 4], finalClamp: false)
-        basis = s["mel_stft.stft_fn.forward_basis"].asType(.float32).reshaped(514, 512).T
-        melBasis = s["mel_stft.mel_basis"].asType(.float32)
+    public init(store s: LTXWeights) throws {
+        main = try Generator(s.sub("vocoder."), rates: [5, 2, 2, 2, 2, 2], kernelsUp: [11, 4, 4, 4, 4, 4], finalClamp: true)
+        bwe = try Generator(s.sub("bwe_generator."), rates: [6, 5, 2, 2, 2], kernelsUp: [12, 11, 4, 4, 4], finalClamp: false)
+        basis = try s["mel_stft.stft_fn.forward_basis"].asType(.float32).reshaped(514, 512).T
+        melBasis = try s["mel_stft.mel_basis"].asType(.float32)
         // hann-window resampler (ratio 3): torch.sinc(t) * cos^2(clamp(t) * pi / 12) * rolloff / ratio
         let ratio = 3.0, width = 7.0, rolloff = 0.99, lw = 6.0
         let k = Int(2 * width * ratio + 1)

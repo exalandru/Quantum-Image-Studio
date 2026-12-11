@@ -19,7 +19,7 @@ enum LTXQuantMeasure {
     static func dit(root: URL, out: String) throws {
         let paths = LTXModelPaths(root: root, tokenizerDir: root)
         let store = try LTXWeights.load(url: paths.transformer, prefix: "model.diffusion_model.", keep: { !$0.contains("_embeddings_connector.") })
-        let dit = LTXDiT(store: store, computeDtype: .bfloat16)
+        let dit = try LTXDiT(store: store, computeDtype: .bfloat16)
         let g = { (k: String) throws -> MLXArray in try LTXGoldens.load("e2e_small/\(k)") }
         let t = try LTXGoldens.load("text_bf16/fox_ctx_video").asType(.bfloat16).expandedDimensions(axis: 0)
         let ta = try LTXGoldens.load("text_bf16/fox_ctx_audio").asType(.bfloat16).expandedDimensions(axis: 0)
@@ -94,8 +94,8 @@ enum LTXQuantMeasure {
              LTXModality(latent: ain.asType(dt), sigma: sigma, timesteps: TokenTimesteps(values: MLXArray([sigma])), context: ctxA.asType(dt),
                       mids: LTXRoPE.audioMids(tokens: ain.dim(1))))
         }
-        func velocity(_ tensors: [String: MLXArray], _ dt: DType) -> (MLXArray, MLXArray) {
-            let d = LTXDiT(store: LTXWeights(tensors: tensors, prefix: store.prefix), computeDtype: dt)
+        func velocity(_ tensors: [String: MLXArray], _ dt: DType) throws -> (MLXArray, MLXArray) {
+            let d = try LTXDiT(store: LTXWeights(tensors: tensors, prefix: store.prefix), computeDtype: dt)
             let (v, a) = mods(dt)
             let r = d.velocities(video: v, audio: a)
             let rv = r.video.asType(.float32), ra = r.audio.asType(.float32)
@@ -103,8 +103,8 @@ enum LTXQuantMeasure {
             return (rv, ra)
         }
         let t0 = Date()
-        let (anchorV, anchorA) = velocity(store.tensors, .float32)
-        let (bfV, bfA) = velocity(store.tensors, .bfloat16)
+        let (anchorV, anchorA) = try velocity(store.tensors, .float32)
+        let (bfV, bfA) = try velocity(store.tensors, .bfloat16)
         let dBfV = Double(relL2(bfV, anchorV)), dBfA = Double(relL2(bfA, anchorA))
         print(String(format: "anchor ready (%.0f s). bf16 reference distance: video %.4e audio %.4e", Date().timeIntervalSince(t0), dBfV, dBfA))
         // eligible Linear kinds (block Linears with in % 64 == 0)
@@ -127,7 +127,7 @@ enum LTXQuantMeasure {
         for k in list {
             let keys = k == "ALL" ? kinds.values.flatMap { $0 } : kinds[k]!
             for bits in [8, 6] {
-                let (v, a) = velocity(withQuant(keys, bits: bits), .float32)
+                let (v, a) = try velocity(withQuant(keys, bits: bits), .float32)
                 let dv = Double(relL2(v, anchorV)), da = Double(relL2(a, anchorA))
                 print(String(format: "%@ q%d: video %.4e (x%.2f) audio %.4e (x%.2f)  [%.0f s]", k as NSString, bits, dv, dv / dBfV, da, da / dBfA, Date().timeIntervalSince(t0)))
                 rows.append(["kind": k, "bits": bits, "video": dv, "audio": da, "tensors": keys.count])
@@ -160,8 +160,8 @@ enum LTXQuantMeasure {
         let sigma = try g("s1_t0_sigma").asArray(Float.self)[0]
         let ctxV = try LTXGoldens.load("text_bf16/fox_ctx_video").expandedDimensions(axis: 0), ctxA = try LTXGoldens.load("text_bf16/fox_ctx_audio").expandedDimensions(axis: 0)
         let vin = try g("s1_t0_video_in").expandedDimensions(axis: 0), ain = try g("s1_t0_audio_in").expandedDimensions(axis: 0)
-        func run(_ store: LTXWeights, _ dt: DType) -> (MLXArray, MLXArray) {
-            let d = LTXDiT(store: store, computeDtype: dt)
+        func run(_ store: LTXWeights, _ dt: DType) throws -> (MLXArray, MLXArray) {
+            let d = try LTXDiT(store: store, computeDtype: dt)
             let v = LTXModality(latent: vin.asType(dt), sigma: sigma, timesteps: TokenTimesteps(values: MLXArray([sigma])), context: ctxV.asType(dt),
                              mids: LTXRoPE.videoMids(frames: 5, height: 4, width: 6, fps: 24), keyframeTokens: 24)
             let a = LTXModality(latent: ain.asType(dt), sigma: sigma, timesteps: TokenTimesteps(values: MLXArray([sigma])), context: ctxA.asType(dt),
@@ -174,13 +174,13 @@ enum LTXQuantMeasure {
         let keep: (String) -> Bool = { !$0.contains("_embeddings_connector.") }
         var rows: [(String, Double, Double, Double, Double)] = []
         let bf = try LTXWeights.load(url: paths.transformer, prefix: "model.diffusion_model.", keep: keep)
-        let anchor = run(bf, .float32), ref = run(bf, .bfloat16)
+        let anchor = try run(bf, .float32), ref = try run(bf, .bfloat16)
         rows.append(("bf16 (official) vs fp32 anchor", Double(relL2(ref.0, anchor.0)), Double(relL2(ref.1, anchor.1)), 0, 0))
         for (label, dir) in variants {
             let src = try ltx25SourceFromConvertedDirectory(dir)
             let st = try src.transformerStore(keep: keep)
-            let r = run(st, .bfloat16)
-            let r32 = run(st, .float32)
+            let r = try run(st, .bfloat16)
+            let r32 = try run(st, .float32)
             rows.append(("\(label) converted vs bf16 (both bf16 compute)", Double(relL2(r.0, ref.0)), Double(relL2(r.1, ref.1)), Double(relL2(r32.0, anchor.0)), Double(relL2(r32.1, anchor.1))))
             Memory.clearCache()
         }
@@ -198,7 +198,7 @@ enum LTXQuantMeasure {
         let wantV = try LTXGoldens.load("text_fp32/fox_ctx_video"), wantA = try LTXGoldens.load("text_fp32/fox_ctx_audio")
         let textStore = try LTXWeights.load(url: paths.textEncoder, keep: { $0.hasPrefix("text_embedding_projection.") })
         let ditStore = try LTXWeights.load(url: paths.transformer, prefix: "model.diffusion_model.", keep: { $0.contains("_embeddings_connector.") })
-        let cond = TextConditioner(textStore: textStore, ditStore: ditStore, computeDtype: .float32)
+        let cond = try TextConditioner(textStore: textStore, ditStore: ditStore, computeDtype: .float32)
         let kinds = ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj", "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"]
         func run(_ label: String, bits: Int, pick: @escaping (String) -> Bool) throws -> (Double, Double) {
             var enc: GemmaEncoder? = try GemmaEncoder(textEncoderURL: paths.textEncoder, dtype: .bfloat16, quantizeAtLoad: { pick($0) ? bits : nil })
@@ -227,7 +227,7 @@ enum LTXQuantMeasure {
                 let base = String(k.dropLast(".weight".count))
                 t[k] = wq; t["\(base).scales"] = sc; t["\(base).biases"] = bi!
             }
-            let c2 = TextConditioner(textStore: textStore, ditStore: LTXWeights(tensors: t, prefix: ditStore.prefix), computeDtype: .float32)
+            let c2 = try TextConditioner(textStore: textStore, ditStore: LTXWeights(tensors: t, prefix: ditStore.prefix), computeDtype: .float32)
             var enc: GemmaEncoder? = try GemmaEncoder(textEncoderURL: paths.textEncoder, dtype: .bfloat16)
             let states = enc!.allHiddenStates(tokenIds: ids, attentionMask: mask)
             enc = nil

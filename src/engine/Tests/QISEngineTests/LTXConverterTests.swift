@@ -133,12 +133,12 @@ final class LTXConverterTests: XCTestCase {
             if k.hasPrefix("transformer_blocks.") { return k.hasPrefix("transformer_blocks.0.") || k.hasPrefix("transformer_blocks.47.") }
             return !k.contains("_embeddings_connector.")
         })
-        let wq = store["transformer_blocks.0.attn1.to_q.weight"]
-        XCTAssertEqual(wq.dtype, .uint32); XCTAssertEqual(store["transformer_blocks.0.attn1.to_q.scales"].dtype, .bfloat16)
-        let lin = LTXLinear(store.sub("transformer_blocks.0."), "attn1.to_q")
+        let wq = try store["transformer_blocks.0.attn1.to_q.weight"]
+        XCTAssertEqual(wq.dtype, .uint32); XCTAssertEqual(try store["transformer_blocks.0.attn1.to_q.scales"].dtype, .bfloat16)
+        let lin = try LTXLinear(store.sub("transformer_blocks.0."), "attn1.to_q")
         XCTAssertEqual(lin.q?.bits, 8, "bit width follows from the stored shapes"); XCTAssertEqual(lin.q?.groupSize, 64)
-        XCTAssertEqual(store["scale_shift_table"].dtype, try official(LTXTestPaths.transformer).readTensor("model.diffusion_model.scale_shift_table").dtype, "tables keep their official dtype")
-        let dit = LTXDiT(store: store, computeDtype: .float32, blockIndices: [0, 47])
+        XCTAssertEqual(try store["scale_shift_table"].dtype, try official(LTXTestPaths.transformer).readTensor("model.diffusion_model.scale_shift_table").dtype, "tables keep their official dtype")
+        let dit = try LTXDiT(store: store, computeDtype: .float32, blockIndices: [0, 47])
         let g = { (k: String) throws -> MLXArray in try LTXTestSupport.golden("dit/\(k)") }
         let vl = try g("in_video_latent"), al = try g("in_audio_latent")
         let v = LTXModality(latent: vl.transposed(0, 2, 3, 4, 1).reshaped(1, 300, 128), sigma: 0.725, timesteps: TokenTimesteps(values: MLXArray([Float(0.725)])),
@@ -167,7 +167,7 @@ final class LTXConverterTests: XCTestCase {
         let enc = try GemmaEncoder(files: src.textEncoderFiles, dtype: .bfloat16)
         let states = enc.allHiddenStates(tokenIds: ids, attentionMask: mask)
         parity("q8-converted gemma hidden[48] (valid tokens) vs fp32 reference", states[48][0, (t - valid)..., 0...], try LTXTestSupport.golden("text_fp32/fox_hidden_48")[(t - valid)..., 0...], rel: Self.gemmaBound)
-        let cond = TextConditioner(textStore: try src.textProjectionStore(), ditStore: try src.transformerStore(keep: { $0.contains("_embeddings_connector.") }), computeDtype: .float32)
+        let cond = try TextConditioner(textStore: try src.textProjectionStore(), ditStore: try src.transformerStore(keep: { $0.contains("_embeddings_connector.") }), computeDtype: .float32)
         let (cv, ca) = cond.contexts(states, mask: mask)
         parity("q8-converted video context vs fp32 reference", cv[0], try LTXTestSupport.golden("text_fp32/fox_ctx_video"), rel: Self.ctxVideoBound)
         parity("q8-converted audio context vs fp32 reference", ca[0], try LTXTestSupport.golden("text_fp32/fox_ctx_audio"), rel: Self.ctxAudioBound)

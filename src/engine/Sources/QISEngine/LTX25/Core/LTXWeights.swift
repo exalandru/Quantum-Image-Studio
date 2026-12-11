@@ -48,10 +48,12 @@ public final class LTXWeights {
     /// Every tensor of the underlying store (not narrowed by the view prefix).
     public var tensors: [String: MLXArray] { store.tensors }
 
-    /// The tensor `prefix + key`. A missing weight is a programming/packaging error (the job's files were checked before), so it
-    /// stops the process.
+    /// The tensor `prefix + key`. A missing tensor (a truncated or wrong checkpoint) throws `LTXError.missingWeight` naming the
+    /// full key; the job fails with the `weights` error code instead of the engine process stopping.
     public subscript(_ key: String) -> MLXArray {
-        do { return try store.take(prefix + key) } catch { fatalError("missing weight: \(prefix + key)") }
+        get throws {
+            do { return try store.take(prefix + key) } catch { throw LTXError.missingWeight(prefix + key) }
+        }
     }
 
     public func has(_ key: String) -> Bool { store.tensors[prefix + key] != nil }

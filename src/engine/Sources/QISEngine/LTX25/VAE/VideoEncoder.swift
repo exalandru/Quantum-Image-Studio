@@ -22,10 +22,10 @@ public final class VideoEncoder {
         ("down", (2, 2, 2)), ("res", (0, 0, 0)), ("down", (2, 2, 2)), ("res", (0, 0, 0)),
     ]
 
-    public init(vaeStore s: LTXWeights) {
-        convIn = ConvW(s, "encoder.conv_in.conv")
-        convOut = ConvW(s, "encoder.conv_out.conv")
-        stats = VideoLatentStats(vaeStore: s)
+    public init(vaeStore s: LTXWeights) throws {
+        convIn = try ConvW(s, "encoder.conv_in.conv")
+        convOut = try ConvW(s, "encoder.conv_out.conv")
+        stats = try VideoLatentStats(vaeStore: s)
         var bl: [Block] = []
         for (i, p) in Self.plan.enumerated() {
             let pre = "encoder.down_blocks.\(i)"
@@ -33,12 +33,12 @@ public final class VideoEncoder {
                 var rs: [(ConvW, ConvW)] = []
                 var j = 0
                 while s.has("\(pre).res_blocks.\(j).conv1.conv.weight") {
-                    rs.append((ConvW(s, "\(pre).res_blocks.\(j).conv1.conv"), ConvW(s, "\(pre).res_blocks.\(j).conv2.conv")))
+                    rs.append((try ConvW(s, "\(pre).res_blocks.\(j).conv1.conv"), try ConvW(s, "\(pre).res_blocks.\(j).conv2.conv")))
                     j += 1
                 }
                 bl.append(.res(rs.map { (c1: $0.0, c2: $0.1) }))
             } else {
-                let conv = ConvW(s, "\(pre).conv.conv")
+                let conv = try ConvW(s, "\(pre).conv.conv")
                 // group_size = in_channels * prod(stride) / out_channels = in_channels / conv_out_channels
                 bl.append(.down(conv: conv, stride: p.1, group: conv.w.dim(4) / conv.w.dim(0)))
             }

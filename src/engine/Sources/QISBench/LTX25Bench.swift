@@ -135,7 +135,7 @@ func runLTX25(_ args: [String]) async throws {
             }
         case "conv", "conv-chunked":
             let store = try LTXWeights.load(url: vae)
-            let dec = VideoDecoder(vaeStore: store)
+            let dec = try VideoDecoder(vaeStore: store)
             if which == "conv" {
                 run = { dec(latent) }
             } else {
@@ -165,7 +165,7 @@ func runLTX25(_ args: [String]) async throws {
         let root = URL(fileURLWithPath: opt("--root", defaultRoot)!)
         try FileManager.default.createDirectory(atPath: dumpDir, withIntermediateDirectories: true)
         let vae = try LTXWeights.load(url: LTXModelPaths(root: root, tokenizerDir: root).videoVAE)
-        let dec = VideoDecoder(vaeStore: vae)
+        let dec = try VideoDecoder(vaeStore: vae)
         for (tag, key, h, w) in [("s1", "s1_t7_video_x0", 4, 6), ("s2", "s2_t2_video_x0", 8, 12)] {
             let tokens = try LTXGoldens.load("e2e_small/\(key)").asType(.float32).expandedDimensions(axis: 0)
             let lat = LTXLatents.unpatchifyVideo(tokens, frames: 5, height: h, width: w)

@@ -170,7 +170,7 @@ public final class LTXDistilledPipeline {
             let cond = try resident("text_encoder", \.conditioner, events: false) {
                 let textStore = try source.textProjectionStore()
                 let ditConn = try source.transformerStore(keep: { $0.contains("_embeddings_connector.") })
-                return TextConditioner(textStore: textStore, ditStore: ditConn, computeDtype: .float32)
+                return try TextConditioner(textStore: textStore, ditStore: ditConn, computeDtype: .float32)
             }
             if textMissing { hooks.loaded("text_encoder", textLoadSeconds + Date().timeIntervalSince(condT0)) }
             let (v, a) = cond.contexts(states, mask: mask)
@@ -193,7 +193,7 @@ public final class LTXDistilledPipeline {
             try stage("image conditioning (video VAE encoder, bf16)", log) {
                 do {
                     let enc = try resident("vae", \.videoEncoder) {
-                        VideoEncoder(vaeStore: try LTXWeights.load(url: source.videoVAE, keep: { $0.hasPrefix("encoder.") || $0.hasPrefix("per_channel_statistics.") }))
+                        try VideoEncoder(vaeStore: try LTXWeights.load(url: source.videoVAE, keep: { $0.hasPrefix("encoder.") || $0.hasPrefix("per_channel_statistics.") }))
                     }
                     for b in bindings {
                         let still = try StillImage.load(url: b.url)
@@ -214,7 +214,7 @@ public final class LTXDistilledPipeline {
         var ditHolder: LTXDiT? = try stage("load DiT (\(source.bits > 0 ? "q\(source.bits)" : "bf16"), resident)", log) {
             try resident("transformer", \.dit) {
                 let store = try source.transformerStore(keep: { !$0.contains("_embeddings_connector.") })
-                let d = LTXDiT(store: store, computeDtype: .bfloat16)
+                let d = try LTXDiT(store: store, computeDtype: .bfloat16)
                 var all: [MLXArray] = []
                 for (_, v) in store.tensors { all.append(v) }
                 eval(all)
@@ -282,7 +282,7 @@ public final class LTXDistilledPipeline {
                     let m = try resident("upscaler", \.upsampler) {
                         let up = try LTXWeights.load(url: source.spatialUpscaler)
                         let vae = try LTXWeights.load(url: source.videoVAE, keep: { $0.hasPrefix("per_channel_statistics.") })
-                        return LatentUpsampler(upsamplerStore: up, vaeStore: vae)
+                        return try LatentUpsampler(upsamplerStore: up, vaeStore: vae)
                     }
                     let lat = LTXLatents.unpatchifyVideo(s1v, frames: fl, height: h1, width: w1)
                     let out = m(lat)
@@ -321,8 +321,8 @@ public final class LTXDistilledPipeline {
                 hooks.stage(clip, "audio")
                 audio = try stage("audio decode (VAE + vocoder, fp32)", log) {
                     do {
-                        let dec = try resident("audio_vae", \.audioDecoder) { AudioVAEDecoder(store: try LTXWeights.load(url: source.audioVAE, prefix: "audio_vae.")) }
-                        let voc = try resident("audio_vae", \.vocoder, events: false) { Vocoder(store: try LTXWeights.load(url: source.audioVAE, prefix: "vocoder.")) }
+                        let dec = try resident("audio_vae", \.audioDecoder) { try AudioVAEDecoder(store: try LTXWeights.load(url: source.audioVAE, prefix: "audio_vae.")) }
+                        let voc = try resident("audio_vae", \.vocoder, events: false) { try Vocoder(store: try LTXWeights.load(url: source.audioVAE, prefix: "vocoder.")) }
                         let mel = dec(finalAudio.asType(.float32))
                         let w = voc(mel)
                         eval(w)
@@ -348,7 +348,7 @@ public final class LTXDistilledPipeline {
                 keep?.prepareVideoDecoder(decoderKind)
                 switch decoderKind {
                 case .conv:
-                    let dec = try resident("vae", \.videoDecoder) { VideoDecoder(vaeStore: try LTXWeights.load(url: decoderFile)) }
+                    let dec = try resident("vae", \.videoDecoder) { try VideoDecoder(vaeStore: try LTXWeights.load(url: decoderFile)) }
                     dec.decodeChunked(finalVideo.asType(.bfloat16), chunk: Self.decodeChunk(latentFrames: fl, tokensPerFrame: h2 * w2), context: 3) { part in
                         if cancelled || hooks.isCancelled() { cancelled = true; return }
                         append(part)

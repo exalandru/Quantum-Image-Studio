@@ -15,7 +15,7 @@ final class LTXBF16ParityTests: XCTestCase {
             if k.hasPrefix("transformer_blocks.") { return k.hasPrefix("transformer_blocks.0.") || k.hasPrefix("transformer_blocks.47.") }
             return !k.contains("_embeddings_connector.")
         })
-        let dit = LTXDiT(store: store, computeDtype: .bfloat16, blockIndices: [0, 47])
+        let dit = try LTXDiT(store: store, computeDtype: .bfloat16, blockIndices: [0, 47])
         func g(_ k: String) throws -> MLXArray { try LTXTestSupport.golden("dit/\(k)") }
         let vl = try g("in_video_latent"), al = try g("in_audio_latent")
         let v = LTXModality(
@@ -52,8 +52,8 @@ final class LTXBF16ParityTests: XCTestCase {
     func testFullDiTAgainstPipelineRun() throws {
         let url = try LTXTestPaths.require(LTXTestPaths.transformer)
         let store = try LTXWeights.load(url: url, prefix: "model.diffusion_model.", keep: { !$0.contains("_embeddings_connector.") })
-        let dit16 = LTXDiT(store: store, computeDtype: .bfloat16)
-        let dit32 = LTXDiT(store: store, computeDtype: .float32)
+        let dit16 = try LTXDiT(store: store, computeDtype: .bfloat16)
+        let dit32 = try LTXDiT(store: store, computeDtype: .float32)
         var all: [MLXArray] = []
         for (_, t) in store.tensors { all.append(t) }
         eval(all)

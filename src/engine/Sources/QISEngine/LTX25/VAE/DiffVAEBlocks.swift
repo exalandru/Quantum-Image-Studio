@@ -82,10 +82,10 @@ func diffVAEModulate(_ x: MLXArray, scale: MLXArray, shift: MLXArray) -> MLXArra
 struct DiffVAESwiGLU {
     let gate: LTXLinear, up: LTXLinear, down: LTXLinear
     let hidden: Int
-    init(_ s: LTXWeights, _ name: String) {
-        gate = LTXLinear(s, "\(name).w_gate")
-        up = LTXLinear(s, "\(name).w_up")
-        down = LTXLinear(s, "\(name).w_down")
+    init(_ s: LTXWeights, _ name: String) throws {
+        gate = try LTXLinear(s, "\(name).w_gate")
+        up = try LTXLinear(s, "\(name).w_up")
+        down = try LTXLinear(s, "\(name).w_down")
         hidden = gate.w.dim(0)
     }
 
@@ -130,16 +130,16 @@ struct DiffVAEAttention {
     let kernel: (Int, Int, Int)
     let ropeSplit: [Int]
 
-    init(_ s: LTXWeights, _ name: String, dim: Int, headDim: Int, kernel: [Int], ropeSplit: [Int]) {
-        let w = s["\(name).qkv.weight"], b = s["\(name).qkv.bias"]
+    init(_ s: LTXWeights, _ name: String, dim: Int, headDim: Int, kernel: [Int], ropeSplit: [Int]) throws {
+        let w = try s["\(name).qkv.weight"], b = try s["\(name).qkv.bias"]
         let parts = LTXWeights(tensors: [
             "q.weight": w[0 ..< dim], "q.bias": b[0 ..< dim],
             "k.weight": w[dim ..< 2 * dim], "k.bias": b[dim ..< 2 * dim],
             "v.weight": w[(2 * dim)...], "v.bias": b[(2 * dim)...],
         ])
-        q = LTXLinear(parts, "q"); k = LTXLinear(parts, "k"); v = LTXLinear(parts, "v")
-        proj = LTXLinear(s, "\(name).proj")
-        qNorm = LTXRMS(s, "\(name).q_norm"); kNorm = LTXRMS(s, "\(name).k_norm")
+        q = try LTXLinear(parts, "q"); k = try LTXLinear(parts, "k"); v = try LTXLinear(parts, "v")
+        proj = try LTXLinear(s, "\(name).proj")
+        qNorm = try LTXRMS(s, "\(name).q_norm"); kNorm = try LTXRMS(s, "\(name).k_norm")
         self.dim = dim; self.headDim = headDim; heads = dim / headDim
         self.kernel = (kernel[0], kernel[1], kernel[2])
         self.ropeSplit = ropeSplit
@@ -173,10 +173,10 @@ struct DiffVAEBlock {
     let attn: DiffVAEAttention
     let mlp: DiffVAESwiGLU
 
-    init(_ s: LTXWeights, _ name: String, dim: Int, config: DiffVAEConfig, kernel: [Int]) {
-        norm1 = LTXRMS(s, "\(name).norm1"); norm2 = LTXRMS(s, "\(name).norm2")
-        attn = DiffVAEAttention(s, "\(name).attn", dim: dim, headDim: config.headDim, kernel: kernel, ropeSplit: config.ropeSplit)
-        mlp = DiffVAESwiGLU(s, "\(name).mlp")
+    init(_ s: LTXWeights, _ name: String, dim: Int, config: DiffVAEConfig, kernel: [Int]) throws {
+        norm1 = try LTXRMS(s, "\(name).norm1"); norm2 = try LTXRMS(s, "\(name).norm2")
+        attn = try DiffVAEAttention(s, "\(name).attn", dim: dim, headDim: config.headDim, kernel: kernel, ropeSplit: config.ropeSplit)
+        mlp = try DiffVAESwiGLU(s, "\(name).mlp")
     }
 
     /// `x + NA(RMSNorm x)`, then `x + SwiGLU(RMSNorm x)`.
@@ -203,8 +203,8 @@ struct DiffVAEUpsample {
     let proj: LTXLinear
     let stride: [Int]
 
-    init(_ s: LTXWeights, _ name: String, stride: [Int]) {
-        proj = LTXLinear(s, "\(name).proj")
+    init(_ s: LTXWeights, _ name: String, stride: [Int]) throws {
+        proj = try LTXLinear(s, "\(name).proj")
         self.stride = stride
     }
 
@@ -247,9 +247,9 @@ struct DiffVAETimeConditioning {
     let l1: LTXLinear, l2: LTXLinear, adaln: LTXLinear
     let chunks: Int
 
-    init(_ s: LTXWeights, chunks: Int = 7) {
-        l1 = LTXLinear(s, "t_embedder.mlp.0"); l2 = LTXLinear(s, "t_embedder.mlp.2")
-        adaln = LTXLinear(s, "shared_adaln.proj")
+    init(_ s: LTXWeights, chunks: Int = 7) throws {
+        l1 = try LTXLinear(s, "t_embedder.mlp.0"); l2 = try LTXLinear(s, "t_embedder.mlp.2")
+        adaln = try LTXLinear(s, "shared_adaln.proj")
         self.chunks = chunks
     }
 
@@ -274,12 +274,12 @@ struct DiffVAEDiffusionBlock {
     let attn: DiffVAEAttention
     let mlp: DiffVAESwiGLU
 
-    init(_ s: LTXWeights, _ name: String, dim: Int, config: DiffVAEConfig) {
-        contextProj = LTXLinear(s, "\(name).context_proj")
-        table = s["\(name).scale_shift_table"]
-        norm1 = LTXRMS(s, "\(name).norm1"); norm2 = LTXRMS(s, "\(name).norm2")
-        attn = DiffVAEAttention(s, "\(name).attn", dim: dim, headDim: config.headDim, kernel: config.stage5Kernel, ropeSplit: config.ropeSplit)
-        mlp = DiffVAESwiGLU(s, "\(name).mlp")
+    init(_ s: LTXWeights, _ name: String, dim: Int, config: DiffVAEConfig) throws {
+        contextProj = try LTXLinear(s, "\(name).context_proj")
+        table = try s["\(name).scale_shift_table"]
+        norm1 = try LTXRMS(s, "\(name).norm1"); norm2 = try LTXRMS(s, "\(name).norm2")
+        attn = try DiffVAEAttention(s, "\(name).attn", dim: dim, headDim: config.headDim, kernel: config.stage5Kernel, ropeSplit: config.ropeSplit)
+        mlp = try DiffVAESwiGLU(s, "\(name).mlp")
     }
 
     /// (scale_msa, shift_msa, scale_mlp, shift_mlp) = chunks 0, 1, 3, 4 + the block's table rows.

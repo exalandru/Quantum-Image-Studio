@@ -18,11 +18,11 @@ public final class TextConditioner {
         let heads: Int, dim: Int
         let maxPos: Float
 
-        init(_ s: LTXWeights, heads: Int, headDim: Int, layers: Int = 8, maxPos: Float = 4096) {
-            registers = s["learnable_registers"]
-            blocks = (0 ..< layers).map {
-                (LTXAttention(s, "transformer_1d_blocks.\($0).attn1", heads: heads, dimHead: headDim),
-                 LTXFeedForward(s, "transformer_1d_blocks.\($0).ff"))
+        init(_ s: LTXWeights, heads: Int, headDim: Int, layers: Int = 8, maxPos: Float = 4096) throws {
+            registers = try s["learnable_registers"]
+            blocks = try (0 ..< layers).map {
+                (try LTXAttention(s, "transformer_1d_blocks.\($0).attn1", heads: heads, dimHead: headDim),
+                 try LTXFeedForward(s, "transformer_1d_blocks.\($0).ff"))
             }
             self.heads = heads
             dim = heads * headDim
@@ -47,14 +47,14 @@ public final class TextConditioner {
     }
 
     /// `textStore`: text-encoder file weights; `ditStore`: DiT checkpoint weights (prefix `model.diffusion_model.`).
-    public init(textStore: LTXWeights, ditStore: LTXWeights, computeDtype: DType) {
+    public init(textStore: LTXWeights, ditStore: LTXWeights, computeDtype: DType) throws {
         self.computeDtype = computeDtype
-        videoProj = (textStore["text_embedding_projection.video_aggregate_embed.weight"],
-                     textStore["text_embedding_projection.video_aggregate_embed.bias"])
-        audioProj = (textStore["text_embedding_projection.audio_aggregate_embed.weight"],
-                     textStore["text_embedding_projection.audio_aggregate_embed.bias"])
-        video = Connector(ditStore.sub("video_embeddings_connector."), heads: 32, headDim: 128)
-        audio = Connector(ditStore.sub("audio_embeddings_connector."), heads: 32, headDim: 64)
+        videoProj = (try textStore["text_embedding_projection.video_aggregate_embed.weight"],
+                     try textStore["text_embedding_projection.video_aggregate_embed.bias"])
+        audioProj = (try textStore["text_embedding_projection.audio_aggregate_embed.weight"],
+                     try textStore["text_embedding_projection.audio_aggregate_embed.bias"])
+        video = try Connector(ditStore.sub("video_embeddings_connector."), heads: 32, headDim: 128)
+        audio = try Connector(ditStore.sub("audio_embeddings_connector."), heads: 32, headDim: 64)
     }
 
     /// `norm_and_concat_per_token_rms`: (T, D*L) in `computeDtype`, zero at padding.

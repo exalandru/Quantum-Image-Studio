@@ -110,12 +110,28 @@ final class LTXContractTests: XCTestCase {
         XCTAssertEqual(store.tensors.count, 3)
         let block = store.sub("transformer_blocks.0.")
         XCTAssertTrue(block.has("attn1.to_q.weight")); XCTAssertNil(block.optional("attn1.to_q.bias"))
-        XCTAssertEqual(block["attn1.to_q.weight"].dtype, .uint32)
-        let lin = LTXLinear(block, "attn1.to_q")
+        XCTAssertEqual(try block["attn1.to_q.weight"].dtype, .uint32)
+        let lin = try LTXLinear(block, "attn1.to_q")
         XCTAssertEqual(lin.q?.bits, 8); XCTAssertEqual(lin.q?.groupSize, 64)
         // the shared WeightStore accounting still works under the view: the keys the module took are used, nothing else
         XCTAssertEqual(store.store.consumedCount, 3)
         XCTAssertNoThrow(try store.store.finish())
+    }
+
+    /// A truncated checkpoint (a tensor missing) is a typed load error naming the tensor, not a process stop.
+    func testMissingTensorThrowsTypedErrorNamingTheKey() throws {
+        let blob = tempDir.appendingPathComponent("blobs/truncated")
+        try writeSyntheticSafetensors(to: blob, entries: [
+            (name: "per_channel_statistics.mean-of-means", dtype: .bf16, array: MLXArray.ones([4]).asType(.bfloat16)),
+        ])
+        let store = try LTXWeights.load(files: [blob])
+        XCTAssertThrowsError(try VideoLatentStats(vaeStore: store)) { error in
+            guard case LTXError.missingWeight(let key) = error else { return XCTFail("wrong error \(error)") }
+            XCTAssertEqual(key, "per_channel_statistics.std-of-means")
+        }
+        XCTAssertThrowsError(try store.sub("a.")["b.weight"]) { error in
+            XCTAssertEqual("\(error)", "missing weight: a.b.weight")
+        }
     }
 
     // MARK: - one generation family resident at a time

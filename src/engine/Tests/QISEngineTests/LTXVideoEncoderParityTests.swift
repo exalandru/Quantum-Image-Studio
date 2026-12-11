@@ -9,7 +9,7 @@ final class LTXVideoEncoderParityTests: XCTestCase {
 
     func testEncoderRandomVideo17Frames() throws {
         let vae = try LTXWeights.load(url: LTXTestPaths.require(LTXTestPaths.videoVAEConv))
-        let enc = VideoEncoder(vaeStore: vae)
+        let enc = try VideoEncoder(vaeStore: vae)
         let out = enc(try g("in_17"))
         eval(out)
         parity("video encoder (fp32) 17 frames -> 3 latent frames", out, try g("out_17"), rel: 1e-5)
@@ -17,7 +17,7 @@ final class LTXVideoEncoderParityTests: XCTestCase {
 
     func testEncoderSingleImage() throws {
         let vae = try LTXWeights.load(url: LTXTestPaths.require(LTXTestPaths.videoVAEConv))
-        let enc = VideoEncoder(vaeStore: vae)
+        let enc = try VideoEncoder(vaeStore: vae)
         let want = try g("enc_first_128x192")
         let out = enc(try g("img_first_128x192"))
         eval(out)

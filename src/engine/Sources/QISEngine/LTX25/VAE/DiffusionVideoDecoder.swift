@@ -46,20 +46,20 @@ public final class DiffusionVideoDecoder {
         try cfg.resolveAndValidate(shapes: root.tensors.mapValues { $0.shape })
         config = cfg
         self.computeDtype = computeDtype
-        stats = VideoLatentStats(vaeStore: root)
+        stats = try VideoLatentStats(vaeStore: root)
         let d = root.sub("decoder.")
-        convIn = LTXLinear(d, "conv_in"); convInXT = LTXLinear(d, "conv_in_x_t"); convOut = LTXLinear(d, "conv_out")
-        stages = (0 ..< cfg.detStageCount).map { s in
-            (0 ..< cfg.stageDepths[s]).map {
-                DiffVAEBlock(d, "det_stages.\(s).\($0)", dim: cfg.stageChannels[s], config: cfg, kernel: cfg.stageKernels[s])
+        convIn = try LTXLinear(d, "conv_in"); convInXT = try LTXLinear(d, "conv_in_x_t"); convOut = try LTXLinear(d, "conv_out")
+        stages = try (0 ..< cfg.detStageCount).map { s in
+            try (0 ..< cfg.stageDepths[s]).map {
+                try DiffVAEBlock(d, "det_stages.\(s).\($0)", dim: cfg.stageChannels[s], config: cfg, kernel: cfg.stageKernels[s])
             }
         }
-        upsamples = (0 ..< cfg.detStageCount).map { DiffVAEUpsample(d, "upsamples.\($0)", stride: cfg.upsamples[$0].stride) }
-        time = DiffVAETimeConditioning(d)
-        diffBlocks = (0 ..< cfg.stageDepths[cfg.stageDepths.count - 1]).map {
-            DiffVAEDiffusionBlock(d, "diff_blocks.\($0)", dim: cfg.stage5Channels, config: cfg)
+        upsamples = try (0 ..< cfg.detStageCount).map { try DiffVAEUpsample(d, "upsamples.\($0)", stride: cfg.upsamples[$0].stride) }
+        time = try DiffVAETimeConditioning(d)
+        diffBlocks = try (0 ..< cfg.stageDepths[cfg.stageDepths.count - 1]).map {
+            try DiffVAEDiffusionBlock(d, "diff_blocks.\($0)", dim: cfg.stage5Channels, config: cfg)
         }
-        normOut = LTXRMS(d, "norm_out")
+        normOut = try LTXRMS(d, "norm_out")
     }
 
     // MARK: geometry

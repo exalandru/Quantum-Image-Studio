@@ -19,10 +19,10 @@ public final class VideoDecoder {
         ("res", 0), ("all", 2), ("res", 0), ("all", 1), ("res", 0), ("time", 2), ("res", 0), ("space", 2), ("res", 0),
     ]
 
-    public init(vaeStore s: LTXWeights) {
-        convIn = ConvW(s, "decoder.conv_in.conv")
-        convOut = ConvW(s, "decoder.conv_out.conv")
-        stats = VideoLatentStats(vaeStore: s)
+    public init(vaeStore s: LTXWeights) throws {
+        convIn = try ConvW(s, "decoder.conv_in.conv")
+        convOut = try ConvW(s, "decoder.conv_out.conv")
+        stats = try VideoLatentStats(vaeStore: s)
         var bl: [Block] = []
         for (i, p) in Self.plan.enumerated() {
             let pre = "decoder.up_blocks.\(i)"
@@ -31,13 +31,13 @@ public final class VideoDecoder {
                 var rs: [(ConvW, ConvW)] = []
                 var j = 0
                 while s.has("\(pre).res_blocks.\(j).conv1.conv.weight") {
-                    rs.append((ConvW(s, "\(pre).res_blocks.\(j).conv1.conv"), ConvW(s, "\(pre).res_blocks.\(j).conv2.conv")))
+                    rs.append((try ConvW(s, "\(pre).res_blocks.\(j).conv1.conv"), try ConvW(s, "\(pre).res_blocks.\(j).conv2.conv")))
                     j += 1
                 }
                 bl.append(.res(rs.map { (c1: $0.0, c2: $0.1) }))
-            case "all": bl.append(.up(conv: ConvW(s, "\(pre).conv.conv"), stride: (2, 2, 2), reduction: p.1))
-            case "time": bl.append(.up(conv: ConvW(s, "\(pre).conv.conv"), stride: (2, 1, 1), reduction: p.1))
-            default: bl.append(.up(conv: ConvW(s, "\(pre).conv.conv"), stride: (1, 2, 2), reduction: p.1))
+            case "all": bl.append(.up(conv: try ConvW(s, "\(pre).conv.conv"), stride: (2, 2, 2), reduction: p.1))
+            case "time": bl.append(.up(conv: try ConvW(s, "\(pre).conv.conv"), stride: (2, 1, 1), reduction: p.1))
+            default: bl.append(.up(conv: try ConvW(s, "\(pre).conv.conv"), stride: (1, 2, 2), reduction: p.1))
             }
         }
         blocks = bl
