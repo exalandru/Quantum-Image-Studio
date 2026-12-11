@@ -85,7 +85,7 @@ public enum CustomRewriterFolderError: Error, LocalizedError, Equatable {
     }
 }
 
-// MARK: - Ideogram 4 Caption Helpers (App-side detection & readable display)
+// MARK: - Ideogram Caption Helpers (App-side detection & readable display)
 
 public struct IdeogramCaptionElement: Equatable, Sendable {
     public let type: String
@@ -110,9 +110,9 @@ public struct IdeogramCaptionSummary: Equatable, Sendable {
     }
 }
 
-/// Lightweight Ideogram 4 JSON caption detection and display helper for `QISCore` / `QISUI`.
+/// Lightweight Ideogram JSON caption detection and display helper for `QISCore` / `QISUI`.
 public enum IdeogramCaptionHelper {
-    /// Returns `true` iff `prompt` is already a valid Ideogram 4 structured JSON caption
+    /// Returns `true` iff `prompt` is already a valid Ideogram structured JSON caption (text-to-image schema)
     /// (used to pass through JSON captions verbatim without re-running the rewriter).
     public static func isValidCaptionJSON(_ prompt: String) -> Bool {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -161,7 +161,7 @@ public enum IdeogramCaptionHelper {
         return true
     }
 
-    /// Parses a valid Ideogram 4 JSON caption into readable summary fields plus formatted JSON.
+    /// Parses a valid Ideogram JSON caption into readable summary fields plus formatted JSON.
     public static func parseSummary(from rawText: String) -> IdeogramCaptionSummary? {
         guard isValidCaptionJSON(rawText),
               let data = rawText.trimmingCharacters(in: .whitespacesAndNewlines).data(using: .utf8),

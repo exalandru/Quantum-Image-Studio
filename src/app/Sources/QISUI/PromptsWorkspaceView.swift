@@ -781,7 +781,7 @@ struct RunningSlotView: View {
 }
 
 /// Shared collapsible "Enhanced prompt" disclosure used in Feed entries and Light Table info panel.
-/// Displays Ideogram 4 captions as readable structured fields with a "Show JSON" toggle,
+/// Displays Ideogram captions as readable structured fields with a "Show JSON" toggle,
 /// and provides "Use this prompt" to copy the enhanced prompt into the composer.
 struct EnhancedPromptDisclosureView: View {
     let rewrittenPrompt: String

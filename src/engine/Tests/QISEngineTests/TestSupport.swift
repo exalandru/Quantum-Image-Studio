@@ -63,15 +63,6 @@ enum TestPaths {
             ?? snapshotRoot.appendingPathComponent("turbo.safetensors").path
     )
 
-    static let ideogram4SnapshotRoot = URL(
-        fileURLWithPath: RealWeights.originals(variable: "QIS_IDEOGRAM4_SNAPSHOT", subpath: "ideogram4").path,
-        isDirectory: true
-    )
-
-    static var ideogram4Paths: Ideogram4ModelPaths {
-        Ideogram4ModelPaths(snapshotRoot: ideogram4SnapshotRoot)
-    }
-
     static let h3ImageSnapshotRoot = URL(
         fileURLWithPath: RealWeights.originals(variable: "QIS_H3IMAGE_SNAPSHOT", subpath: "h3image").path,
         isDirectory: true
@@ -112,12 +103,6 @@ enum TestPaths {
     static func requireTransformerWeights() throws -> URL {
         try RealWeights.require("krea2", "Transformer weights", transformerWeightsURL, variable: "QIS_TRANSFORMER_WEIGHTS")
         return transformerWeightsURL
-    }
-
-    static func requireIdeogram4Paths() throws -> Ideogram4ModelPaths {
-        let p = ideogram4Paths
-        try RealWeights.require("ideogram4", "Ideogram 4 weights", p.conditionalTransformerURL, variable: "QIS_IDEOGRAM4_SNAPSHOT")
-        return p
     }
 
     static func requireH3ImagePaths() throws -> H3ImageModelPaths {

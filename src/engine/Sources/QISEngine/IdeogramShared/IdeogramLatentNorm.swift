@@ -1,8 +1,8 @@
 import Foundation
 import MLX
 
-/// Per-slot latent statistics (128 = 2 x 2 x 32 values) and the unpatchify step, shared by Ideogram 4 and Ideogram 4.6
-/// (identical arrays in both references: `ideogram4/latent_norm.py`, `ideogram4.6/src/ideogram4/latent_norm.py`).
+/// Per-slot latent statistics (128 = 2 x 2 x 32 values) and the unpatchify step, of Ideogram 4.6
+/// (`ideogram4.6/src/ideogram4/latent_norm.py`).
 public enum IdeogramLatentNorm {
     public static let shift: [Float] = [
         0.01984364, 0.10149707, 0.29689495, 0.27188619,

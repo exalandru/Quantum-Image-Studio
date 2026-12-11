@@ -2,7 +2,7 @@
 
 `1 / base ** (2k / dim)` evaluated with MLX's GPU `pow` is not reproducible across Metal compilers:
 MLX's AOT metallib and mlx-swift's JIT kernels round 1-2 ULP apart, and models that offset positions
-(Ideogram 4 adds 65536 to image positions) amplify that into visible drift. The Swift engine computes
+(Ideogram 4.6 adds 65536 to image positions) amplify that into visible drift. The Swift engine computes
 these frequencies on the host in float64 and rounds once to float32 (`Core/RoPE.swift`); `install()`
 makes mflux do exactly the same, so the goldens and the port share one definition.
 
@@ -21,7 +21,6 @@ def inverse_frequencies(base: float, dim: int) -> mx.array:
 def install() -> None:
     from mflux.models.common_models.qwen3_vl import qwen3_vl_rope
     from mflux.models.flux2.model.flux2_text_encoder import qwen3_text_rotary_embedding as qwen3_text_rope
-    from mflux.models.ideogram4.model.ideogram4_transformer import rope_embedder as ideogram_rope
     from mflux.models.krea2.model.krea2_transformer import rope_embedder as krea_rope
 
     def krea_rope_fn(pos: mx.array, dim: int, theta: float) -> mx.array:
@@ -32,14 +31,6 @@ def install() -> None:
         return mx.reshape(stacked, (*pos.shape, dim // 2, 2, 2))
 
     krea_rope.Krea2RopeEmbedder._rope = staticmethod(krea_rope_fn)
-
-    ideogram_init = ideogram_rope.Ideogram4MRoPE.__init__
-
-    def ideogram_init_exact(self, head_dim, base, mrope_section):
-        ideogram_init(self, head_dim, base, mrope_section)
-        self.inv_freq = inverse_frequencies(base, head_dim)
-
-    ideogram_rope.Ideogram4MRoPE.__init__ = ideogram_init_exact
 
     qwen_init = qwen3_vl_rope.Qwen3VLRotaryEmbedding.__init__
 

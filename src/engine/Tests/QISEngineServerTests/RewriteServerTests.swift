@@ -305,7 +305,7 @@ final class RewriteServerTests: XCTestCase {
             ("flux3", "watercolor illustration of a red fox in autumn woods", nil),
             ("h3image", "cinematic photograph of a brass compass on an antique map", nil),
             ("anima", "une jeune magicienne aux cheveux argentés tenant une lanterne", nil),
-            ("ideogram4", "a vintage travel poster reading \"ZURICH EXPRESS\" with a red mountain train", "ZURICH EXPRESS"),
+            ("ideogram46", "a vintage travel poster reading \"ZURICH EXPRESS\" with a red mountain train", "ZURICH EXPRESS"),
             ("fibo2", "a bakery window with a chalk sign reading \"FRESH SOURDOUGH\" at dawn", "FRESH SOURDOUGH"),
         ]
 
@@ -356,11 +356,11 @@ final class RewriteServerTests: XCTestCase {
             let retried = (done["retried"] as? Bool) ?? false
 
             let outputText: String
-            if tc.target == "ideogram4" {
-                outputText = try XCTUnwrap(done["caption"] as? String, "ideogram4 must return 'caption'")
+            if tc.target == "ideogram46" {
+                outputText = try XCTUnwrap(done["caption"] as? String, "ideogram46 must return 'caption'")
                 XCTAssertNil(done["prompt"])
-                let errors = Ideogram4CaptionVerifier().verifyRaw(outputText)
-                XCTAssertEqual(errors, [], "Ideogram4 caption failed verifier: \(errors)")
+                let errors = Ideogram46CaptionVerifier().verifyRaw(outputText)
+                XCTAssertEqual(errors, [], "Ideogram46 caption failed verifier: \(errors)")
             } else {
                 outputText = try XCTUnwrap(done["prompt"] as? String, "\(tc.target) must return 'prompt'")
                 XCTAssertNil(done["caption"])
@@ -370,7 +370,7 @@ final class RewriteServerTests: XCTestCase {
             if let expected = tc.expectedSubstring {
                 XCTAssertTrue(outputText.contains(expected), "\(tc.target) output missing verbatim '\(expected)': \(outputText)")
             }
-            let checkText = tc.target == "ideogram4" ? RewriteGuarantees.ideogramProseForLanguageCheck(outputText) : outputText
+            let checkText = tc.target == "ideogram46" ? RewriteGuarantees.ideogramProseForLanguageCheck(outputText) : outputText
             XCTAssertTrue(RewriteGuarantees.isEnglishOutput(checkText).isEnglish, "\(tc.target) output not English: \(outputText)")
 
             print(String(

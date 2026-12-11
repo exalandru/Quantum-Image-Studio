@@ -33,8 +33,8 @@ final class EngineHostAndQueueTests: XCTestCase {
 
     func testEventParserCoversEveryProtocolEvent() {
         XCTAssertEqual(
-            EngineEventParser.parse(#"{"event":"ready","protocol":1,"pid":1234,"families":["krea2","ideogram4","h3image"]}"#),
-            .ready(protocolVersion: 1, pid: 1234, families: ["krea2", "ideogram4", "h3image"])
+            EngineEventParser.parse(#"{"event":"ready","protocol":1,"pid":1234,"families":["krea2","ideogram46","h3image"]}"#),
+            .ready(protocolVersion: 1, pid: 1234, families: ["krea2", "ideogram46", "h3image"])
         )
         XCTAssertEqual(
             EngineEventParser.parse(#"{"event":"loading","id":"g1","component":"text_encoder"}"#),

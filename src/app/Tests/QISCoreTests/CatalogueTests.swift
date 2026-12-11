@@ -4,7 +4,7 @@ import XCTest
 final class CatalogueTests: XCTestCase {
     func testCatalogueContainsExpectedModelsAndStatuses() {
         let availableIDs = Catalogue.models.filter { $0.status == .available }.map(\.id)
-        XCTAssertEqual(Set(availableIDs), ["krea-2-turbo", "qwen-image-2.1", "ideogram-4", "h3-image", "anima", "fibo-2", "moss-image"])
+        XCTAssertEqual(Set(availableIDs), ["krea-2-turbo", "qwen-image-2.1", "ideogram-4.6-dev", "h3-image", "anima", "fibo-2", "moss-image"])
 
         // FLUX waits for its store publication; H3-Image and Anima convert on this Mac (LocalConverter).
         let plannedIDs = Catalogue.models.filter { $0.status == .planned }.map(\.id)
@@ -176,5 +176,56 @@ final class CatalogueTests: XCTestCase {
         ) { err in
             XCTAssertEqual(err as? CatalogueRequestError, .modelNotAvailable(id: "sd35-large", status: .retired))
         }
+    }
+    func testIdeogram46RequestCarriesOnlyWhatTheEngineAccepts() throws {
+        let model = try XCTUnwrap(Catalogue.model(id: "ideogram-4.6-dev"))
+        XCTAssertEqual(model.family, .ideogram46)
+        XCTAssertEqual(model.family.rawValue, "ideogram46", "the family code of the engine protocol")
+        XCTAssertEqual(model.capabilities.presets, ["V4_6_TURBO_12"])
+        XCTAssertFalse(model.capabilities.supportsImageToImage, "the engine refuses `init` for ideogram46")
+        XCTAssertEqual(Catalogue.referenceImageBehavior(for: model), .edit(maxImages: 10))
+        let weights = TestWeights.sample()
+        let target = [EngineGenerateImageTarget(seed: 1, out: "/tmp/out.png")]
+        func request(width: Int = 1024, height: Int = 1024, _ tweak: (inout GenerationParameters) -> Void = { _ in }) throws -> EngineGenerateRequest {
+            var p = GenerationParameters(requestID: "r", prompt: "a poster that says OPEN", width: width, height: height)
+            tweak(&p)
+            return try Catalogue.buildGenerateRequest(model: model, parameters: p, weights: weights, images: target)
+        }
+        let req = try request()
+        XCTAssertEqual(req.family, "ideogram46")
+        XCTAssertEqual(req.preset, "V4_6_TURBO_12")
+        XCTAssertNil(req.steps, "the preset sets the 12 steps")
+        XCTAssertNil(req.negativePrompt)
+        XCTAssertNil(req.guidance)
+        XCTAssertEqual(try request { $0.references = ["/tmp/a.png"] }.references, ["/tmp/a.png"])
+        // What the engine refuses, the request builder refuses first
+        XCTAssertThrowsError(try request { $0.steps = 12 })
+        XCTAssertThrowsError(try request { $0.negativePrompt = "blurry" })
+        XCTAssertThrowsError(try request { $0.guidance = 3 })
+        XCTAssertThrowsError(try request { $0.preset = "V4_DEFAULT_20" })
+        XCTAssertThrowsError(try request { $0.initImage = EngineGenerateInit(image: "/tmp/a.png", strength: 0.5) })
+        // Size rules of the engine: 256...8192 per side, multiples of 16, at most 4096 x 4096 pixels, at most 6:1
+        XCTAssertNoThrow(try request(width: 4096, height: 4096))
+        XCTAssertNoThrow(try request(width: 6144, height: 2048))
+        XCTAssertThrowsError(try request(width: 8192, height: 4096), "more than 4096 x 4096 pixels")
+        XCTAssertThrowsError(try request(width: 8192, height: 1024), "wider than 6:1")
+        XCTAssertThrowsError(try request(width: 240, height: 1024), "below 256")
+        XCTAssertThrowsError(try request(width: 1000, height: 1024), "not a multiple of 16")
+    }
+
+    func testEnhanceAppliesToEveryModelExceptAnIdeogram46Edit() throws {
+        let ideogram = try XCTUnwrap(Catalogue.model(id: "ideogram-4.6-dev"))
+        let qwen = try XCTUnwrap(Catalogue.model(id: "qwen-image-2.1"))
+        XCTAssertTrue(Catalogue.enhanceApplies(to: ideogram, hasReferences: false))
+        XCTAssertFalse(Catalogue.enhanceApplies(to: ideogram, hasReferences: true))
+        XCTAssertTrue(Catalogue.enhanceApplies(to: qwen, hasReferences: true))
+    }
+
+    func testIdeogram4WasReplacedAndTheCatalogueNoLongerKnowsIt() {
+        XCTAssertNil(Catalogue.model(id: "ideogram-4"))
+        XCTAssertNil(Catalogue.model(forQDSModelID: "ideogram-4"))
+        XCTAssertEqual(Catalogue.replacementNote(forModelID: "ideogram-4"), "Ideogram 4 was replaced by Ideogram 4.6 Dev")
+        XCTAssertEqual(Catalogue.resolveForHistory(modelID: "ideogram-4").status, .retired, "a saved job keeps its place in the history")
+        XCTAssertNil(ModelNeed.generation(Catalogue.resolveForHistory(modelID: "ideogram-4"), variant: nil))
     }
 }

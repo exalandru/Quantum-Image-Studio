@@ -9,9 +9,9 @@ public struct Qwen3KeyAccounting: Sendable {
     public let unexpectedKeys: [String]
 }
 
-/// Qwen3 text decoder stack shared by Krea 2 (bf16), Ideogram 4 (FP8), and MiniMax-H3-Image (32B bf16).
+/// Qwen3 text decoder stack shared by Krea 2 (bf16) and MiniMax-H3-Image (32B bf16).
 ///
-/// Weights are loaded in `bfloat16` (or FP8 when `config.useFP8Linear` is set).
+/// Weights are loaded in `bfloat16`.
 /// Keys from unused Qwen3-VL components (the vision tower, LM head, optional final norm, and
 /// truncated tail layers) are explicitly skipped by prefix before `WeightStore.finish()` validates
 /// that no unexpected keys remain.
@@ -774,9 +774,6 @@ public final class Qwen3TextEncoder {
             keys.insert("\(p).self_attn.k_norm.weight")
             for name in linearNames {
                 keys.insert("\(p).\(name).weight")
-                if config.useFP8Linear {
-                    keys.insert("\(p).\(name).weight_scale")
-                }
             }
         }
         if config.loadVisionTower, let visionPrefix {

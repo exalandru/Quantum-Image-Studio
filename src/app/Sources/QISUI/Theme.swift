@@ -170,7 +170,7 @@ enum Theme {
     static func modelColor(for family: ModelFamily) -> Color {
         switch family {
         case .krea2: return modelKrea
-        case .ideogram4: return modelIdeogram
+        case .ideogram46: return modelIdeogram
         case .h3image: return modelH3
         case .qwen21, .qwen: return modelQwen
         case .flux3: return modelFlux
@@ -186,7 +186,7 @@ enum Theme {
     static func modelInitial(for family: ModelFamily) -> String {
         switch family {
         case .krea2: return "K"
-        case .ideogram4: return "I"
+        case .ideogram46: return "I"
         case .h3image: return "H"
         case .qwen21, .qwen: return "Q"
         case .flux3: return "F"

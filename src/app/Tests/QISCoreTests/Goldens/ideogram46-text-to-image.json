@@ -1,8 +1,8 @@
 {
   "cmd" : "generate",
-  "family" : "ideogram4",
+  "family" : "ideogram46",
   "height" : 512,
-  "preset" : "V4_DEFAULT_20",
+  "preset" : "V4_6_TURBO_12",
   "weights" : {
     "models" : [
       {
@@ -14,11 +14,10 @@
           "tokenizer\/tokenizer.json" : "<blob>",
           "transformer\/diffusion_pytorch_model-00001-of-00002.safetensors" : "<blob>",
           "transformer\/diffusion_pytorch_model-00002-of-00002.safetensors" : "<blob>",
-          "unconditional_transformer\/diffusion_pytorch_model-00001-of-00002.safetensors" : "<blob>",
           "vae\/diffusion_pytorch_model.safetensors" : "<blob>"
         },
         "groupSize" : 64,
-        "modelId" : "ideogram-4",
+        "modelId" : "ideogram-4.6-dev",
         "variant" : "q8"
       }
     ]

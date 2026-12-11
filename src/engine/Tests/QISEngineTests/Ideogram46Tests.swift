@@ -463,7 +463,7 @@ final class Ideogram46Tests: XCTestCase {
         XCTAssertFalse(q("reference_latent_indicator.weight", [2, 4608]))
         XCTAssertFalse(q("ref_latent_proj.weight", [4608, 512]))
         XCTAssertFalse(q("ref_latent_proj.bias", [4608]))
-        // the Ideogram 4 exclusions
+        // the exclusions of the transformer's own dense weights
         for key in ["embed_image_indicator.weight", "input_proj.weight", "t_embedding.mlp_in.weight", "t_embedding.mlp_out.weight", "adaln_proj.weight", "final_layer.linear.weight", "final_layer.adaln_modulation.weight"] {
             XCTAssertFalse(q(key, [4608, 4608]), key)
         }

@@ -18,8 +18,8 @@ from safetensors import safe_open
 
 GOLDENS_ROOT = Path("$QUANTUM_DEV_DATA/QIS/goldens")
 
-# Exact constants from Ideogram4LatentCreator.swift
-IDEOGRAM4_LATENT_SHIFT = np.array([
+# Exact constants from IdeogramLatentNorm.swift
+IDEOGRAM_LATENT_SHIFT = np.array([
     0.01984364, 0.10149707, 0.29689495, 0.27188619,
     -0.21445648, -0.15979549, 0.05021099, -0.15083604,
     -0.15360136, -0.20131799, 0.01922352, 0.0622626,
@@ -54,7 +54,7 @@ IDEOGRAM4_LATENT_SHIFT = np.array([
     -0.18065738, -0.19401479, -0.34495114, -0.01760592,
 ], dtype=np.float32)
 
-IDEOGRAM4_LATENT_SCALE = np.array([
+IDEOGRAM_LATENT_SCALE = np.array([
     1.63933691, 1.70204478, 1.73642566, 1.90004803,
     1.6675316, 1.69059584, 1.56853198, 1.62314944,
     1.89106626, 1.58086668, 1.60822129, 1.60962993,
@@ -195,15 +195,14 @@ def collect_pairs(goldens_root: Path) -> dict[str, list[tuple[np.ndarray, np.nda
         flux_pairs.append((unpatch, avg_pool_rgb(rgb, unpatch.shape[1], unpatch.shape[2])))
     pairs["flux3"] = flux_pairs
 
-    # 5. ideogram4 (C=32 after Ideogram4LatentCreator.unpackLatents, Flux2VAE)
-    p_steps = goldens_root / "ideogram4" / "ideogram4_steps.safetensors"
-    p_unit = goldens_root / "ideogram4" / "ideogram4_unit.safetensors"
-    z = load_tensor(p_steps, "z_19")  # [1, 1024, 128]
-    x = z * IDEOGRAM4_LATENT_SCALE.reshape(1, 1, 128) + IDEOGRAM4_LATENT_SHIFT.reshape(1, 1, 128)
+    # 5. ideogram46 (C=32 after IdeogramLatentNorm.unpack, Flux2VAE; the 512 px VAE decode golden)
+    p_vae = goldens_root / "ideogram46" / "vae_decode_512.safetensors"
+    z = load_tensor(p_vae, "latent_packed")  # [1, 1024, 128]
+    x = z * IDEOGRAM_LATENT_SCALE.reshape(1, 1, 128) + IDEOGRAM_LATENT_SHIFT.reshape(1, 1, 128)
     x = x.reshape(1, 32, 32, 2, 2, 32)
     x = np.transpose(x, (0, 5, 1, 3, 2, 4)).reshape(1, 32, 64, 64)[0]
-    rgb_ideo = np.clip(load_tensor(p_unit, "image_u8_float"), 0.0, 1.0)
-    pairs["ideogram4"] = [(x, avg_pool_rgb(rgb_ideo, x.shape[1], x.shape[2]))]
+    rgb_ideo = decoded_m1_1_to_rgb01(load_tensor(p_vae, "decoded"))
+    pairs["ideogram46"] = [(x, avg_pool_rgb(rgb_ideo, x.shape[1], x.shape[2]))]
 
     # 6. h3image (C=24 in unpacked diffusion space before VAE denormalize, H3ImageVAE)
     p_h3 = goldens_root / "h3image" / "h3image_vae.safetensors"
@@ -315,7 +314,7 @@ def format_swift(results: dict[str, dict]) -> str:
         "    public static func rgbMap(for family: QISModelFamily) -> LatentRGBMap {",
         "        switch family {",
         "        case .krea2: return krea2",
-        "        case .ideogram4: return ideogram4",
+        "        case .ideogram46: return ideogram46",
         "        case .h3image: return h3image",
         "        case .qwen21: return qwen21",
         "        case .flux3: return flux3",
@@ -401,7 +400,7 @@ def format_swift(results: dict[str, dict]) -> str:
         "",
     ]
 
-    for fam in ["krea2", "ideogram4", "h3image", "qwen21", "flux3", "anima"]:
+    for fam in ["krea2", "ideogram46", "h3image", "qwen21", "flux3", "anima"]:
         r = results[fam]
         c = r["channels"]
         n = r["samples"]
@@ -444,7 +443,7 @@ def main() -> None:
 
     pairs = collect_pairs(args.goldens)
     results = {}
-    for fam in ["krea2", "ideogram4", "h3image", "qwen21", "flux3", "anima"]:
+    for fam in ["krea2", "ideogram46", "h3image", "qwen21", "flux3", "anima"]:
         res = fit_linear_rgb(pairs[fam])
         results[fam] = res
         print(

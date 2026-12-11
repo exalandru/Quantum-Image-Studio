@@ -45,7 +45,6 @@ EST_CONVERTED_GB = {
     ("flux3", 8): 12.0, ("flux3", 6): 9.5, ("flux3", 4): 7.0,
     ("krea2", 8): 19.0, ("krea2", 6): 15.0, ("krea2", 4): 11.0,
     ("qwen21", 8): 18.0, ("qwen21", 6): 14.0, ("qwen21", 4): 10.0,
-    ("ideogram4", 8): 28.0, ("ideogram4", 6): 22.0, ("ideogram4", 4): 16.0,
     ("h3image", 8): 63.0, ("h3image", 6): 48.0, ("h3image", 4): 35.0,
     ("anima", 8): 6.5, ("anima", 6): 5.5,
 }
@@ -55,7 +54,6 @@ FAMILY_CFG = {
     # The app keeps its own Krea 2 / Qwen-Image 2.1 q8 under $QUANTUM_DEV_DATA/QIS/models: nothing to keep here.
     "krea2": {"default_res": 1024, "steps": 8, "ref": "original", "keep_q8": False},
     "qwen21": {"default_res": 1024, "steps": 40, "ref": "original", "keep_q8": False},
-    "ideogram4": {"default_res": 1024, "steps": 20, "ref": "original", "keep_q8": False},
     "h3image": {"default_res": 2048, "steps": 6, "ref": "q8", "keep_q8": False},
     # Aesthetic is the heavier variant (30 steps, real CFG); 4 bits is refused for Anima.
     # Anima is capped at 1536 px per side: its "large" footprint run is 1536².
@@ -150,8 +148,6 @@ def bench_cmd(family: str, prompt: str, seed: int, res: int, out_png: Path, out_
         cmd += ["--steps", "16"]
     elif family == "qwen21":
         cmd += ["--steps", "40", "--guidance", "1.0"]
-    elif family == "ideogram4":
-        cmd += ["--preset", "V4_TURBO_12" if res == 2048 else "V4_DEFAULT_20"]
     elif family == "h3image":
         cmd += ["--min-area", "1024"]
     elif family == "anima":
@@ -174,7 +170,7 @@ def build_contact_sheet(family: str, columns: list[str]) -> None:
 
     for c_idx, col_name in enumerate(columns):
         x = label_w + pad + c_idx * (tile + pad)
-        label = "bf16" if (col_name == "original" and family != "ideogram4") else ("fp8" if col_name == "original" else col_name)
+        label = "bf16" if col_name == "original" else col_name
         draw.text((x + 8, 10), f"{family} · {label}", fill=(230, 236, 244))
 
     for r_idx, (pid, seed, _) in enumerate(PROMPTS):
@@ -335,7 +331,7 @@ def run_family(family: str, bits_list: list[int], skip_original: bool = False) -
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--families", nargs="+", default=["h3image", "flux3", "ideogram4", "krea2", "qwen21"])
+    parser.add_argument("--families", nargs="+", default=["h3image", "flux3", "krea2", "qwen21"])
     parser.add_argument("--bits", nargs="+", type=int, default=[8, 6, 4])
     parser.add_argument("--skip-original", action="store_true")
     args = parser.parse_args()

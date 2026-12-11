@@ -100,11 +100,9 @@ func makeChatMessages(from req: RewriteEvalRequest) -> [Chat.Message] {
 
 func verifyIdeogramCaption(_ rawText: String) -> (valid: Bool, errors: [String], normalized: String?) {
     let cleaned = RewriteGuarantees.stripSingleCodeFence(rawText)
-    let verifier = Ideogram4CaptionVerifier()
-    let errors = verifier.verifyRaw(cleaned)
+    let errors = Ideogram46CaptionVerifier().verifyRaw(cleaned)
     if errors.isEmpty {
-        let prepared = Ideogram4Caption.prepare(cleaned)
-        return (true, [], prepared.prompt)
+        return (true, [], RewriteGuarantees.ideogramCompactCaption(cleaned))
     }
     return (false, errors, nil)
 }
@@ -332,9 +330,9 @@ struct QISRewriteMain {
                         peak_memory_gb: res.peakMemoryGB,
                         stop_reason: "stop",
                         thinking_context_accepted: res.thinkingContextAccepted,
-                        ideogram_valid: target == .ideogram4 ? true : nil,
-                        ideogram_errors: target == .ideogram4 ? [] : nil,
-                        ideogram_normalized: target == .ideogram4 ? res.output : nil,
+                        ideogram_valid: target == .ideogram46 ? true : nil,
+                        ideogram_errors: target == .ideogram46 ? [] : nil,
+                        ideogram_normalized: target == .ideogram46 ? res.output : nil,
                         retried: res.retried,
                         error: nil
                     ))
@@ -351,7 +349,7 @@ struct QISRewriteMain {
                         peak_memory_gb: Double(Memory.peakMemory) / 1e9,
                         stop_reason: nil,
                         thinking_context_accepted: nil,
-                        ideogram_valid: target == .ideogram4 ? false : nil,
+                        ideogram_valid: target == .ideogram46 ? false : nil,
                         ideogram_errors: nil,
                         ideogram_normalized: nil,
                         retried: nil,

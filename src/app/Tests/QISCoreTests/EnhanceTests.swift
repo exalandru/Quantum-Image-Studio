@@ -198,12 +198,12 @@ final class EnhanceTests: XCTestCase {
         await queue.shutdown()
     }
 
-    // MARK: - 3. Failure fallback (non-Ideogram) vs failure aborts (Ideogram)
+    // MARK: - 3. A failed rewrite falls back to the written prompt
 
-    func testRewriteFailureFallbackForKrea2AndHardFailForIdeogram4() async throws {
+    func testRewriteFailureFallsBackToTheWrittenPromptForKrea2AndIdeogram46() async throws {
         let env = try await TestStoreEnv.make(); defer { env.cleanUp() }
         try await env.install("krea-2-turbo")
-        try await env.install("ideogram-4")
+        try await env.install("ideogram-4.6-dev")
         try await env.install("gemma-4-e4b-it")
 
         let dataDir = tempRoot.appendingPathComponent("data", isDirectory: true)
@@ -248,16 +248,16 @@ final class EnhanceTests: XCTestCase {
         XCTAssertEqual(kreaDone.rewriteError, "output is not in English")
         XCTAssertEqual(kreaDone.images.count, 1)
 
-        // Ideogram 4: plain text prompt + rewrite fails -> job FAILS with reason (no generate call!)
+        // Ideogram 4.6 Dev: the engine takes plain text, so a failed rewrite also falls back to the written prompt
         let ideoGen = try store.appendGeneration(
             projectID: proj.id,
             prompt: "plain text ideogram prompt",
-            modelID: "ideogram-4",
+            modelID: "ideogram-4.6-dev",
             n: 1,
             width: 1024,
             height: 1024,
-            steps: 20,
-            params: GenerationParams(preset: "V4_DEFAULT_20", enhance: true),
+            steps: 12,
+            params: GenerationParams(preset: "V4_6_TURBO_12", enhance: true),
             seeds: [11],
             createdAt: 20
         )
@@ -265,29 +265,31 @@ final class EnhanceTests: XCTestCase {
         await queue.waitUntilIdle()
 
         let ideoDone = try XCTUnwrap(store.getGeneration(id: ideoGen.id))
-        XCTAssertEqual(ideoDone.status, .failed)
-        XCTAssertTrue(ideoDone.error?.contains("output is not in English") == true)
-        XCTAssertTrue(ideoDone.images.isEmpty)
+        XCTAssertEqual(ideoDone.status, .completed)
+        XCTAssertEqual(ideoDone.rewriteError, "output is not in English")
+        XCTAssertEqual(ideoDone.images.count, 1)
 
-        // Check request log: krea rewrite + krea generate(original) + ideo rewrite (NO ideo generate)
+        // Check request log: krea rewrite + krea generate(original) + ideo rewrite + ideo generate(original)
         let lines = try String(contentsOf: logFile, encoding: .utf8)
             .split(separator: "\n")
             .compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
-        XCTAssertEqual(lines.count, 3)
+        XCTAssertEqual(lines.count, 4)
         XCTAssertEqual(lines[1]["cmd"] as? String, "generate")
         XCTAssertEqual(lines[1]["prompt"] as? String, "original krea prompt")
         XCTAssertEqual(lines[2]["cmd"] as? String, "rewrite")
-        XCTAssertEqual(lines[2]["target"] as? String, "ideogram4")
+        XCTAssertEqual(lines[2]["target"] as? String, "ideogram46")
+        XCTAssertEqual(lines[3]["cmd"] as? String, "generate")
+        XCTAssertEqual(lines[3]["prompt"] as? String, "plain text ideogram prompt")
 
         await queue.shutdown()
     }
 
-    // MARK: - 4. Ideogram JSON passthrough & lock in AppModel
+    // MARK: - 4. Ideogram JSON passthrough & Enhance with reference images in AppModel
 
     @MainActor
-    func testIdeogramJSONPassthroughAndLockedToggle() async throws {
+    func testIdeogramJSONPassthroughAndEnhanceOffForEdits() async throws {
         let env = try await TestStoreEnv.make(); defer { env.cleanUp() }
-        try await env.install("ideogram-4")
+        try await env.install("ideogram-4.6-dev")
         try await env.install("gemma-4-e4b-it")
 
         let dataDir = tempRoot.appendingPathComponent("data", isDirectory: true)
@@ -315,12 +317,12 @@ final class EnhanceTests: XCTestCase {
         let gen = try store.appendGeneration(
             projectID: proj.id,
             prompt: validCaption,
-            modelID: "ideogram-4",
+            modelID: "ideogram-4.6-dev",
             n: 1,
             width: 1024,
             height: 1024,
-            steps: 20,
-            params: GenerationParams(preset: "V4_DEFAULT_20", enhance: true),
+            steps: 12,
+            params: GenerationParams(preset: "V4_6_TURBO_12", enhance: true),
             seeds: [55],
             createdAt: 10
         )
@@ -340,20 +342,24 @@ final class EnhanceTests: XCTestCase {
 
         await queue.shutdown()
 
-        // AppModel Ideogram lock check
+        // AppModel: Enhance is the user's choice for Ideogram 4.6 Dev, and it does not apply once reference images are attached
         let app = AppModel(paths: paths, modelSource: env.source)
-        app.composerEnhance = false
-        app.selectModel("ideogram-4")
-        XCTAssertTrue(app.isEnhanceLockedForSelectedModel)
+        app.composerEnhance = true
+        app.selectModel("ideogram-4.6-dev")
         XCTAssertTrue(app.isEnhanceEffectiveOn)
-        XCTAssertEqual(app.enhanceToggleTooltip, "Ideogram 4 needs a structured caption — Enhance writes it")
-        app.toggleEnhance()
-        XCTAssertTrue(app.isEnhanceEffectiveOn, "Locked toggle cannot be turned off for Ideogram 4")
-
-        // Switching back to Krea 2 restores remembered off state
-        app.selectModel("krea-2-turbo")
-        XCTAssertFalse(app.isEnhanceLockedForSelectedModel)
+        XCTAssertEqual(app.enhanceToggleTooltip, "Enhance: rewrite the prompt with the local rewriter before generating")
+        app.composerReferenceFilenames = ["ref.png"]
+        XCTAssertFalse(app.enhanceAppliesToComposer)
         XCTAssertFalse(app.isEnhanceEffectiveOn)
+        XCTAssertTrue(app.enhanceToggleTooltip.contains("takes an edit as you wrote it"))
+        app.composerReferenceFilenames = []
+
+        // Krea 2 keeps Enhance with whatever is attached
+        app.selectModel("krea-2-turbo")
+        app.composerReferenceFilenames = ["ref.png"]
+        XCTAssertTrue(app.enhanceAppliesToComposer)
+        XCTAssertTrue(app.isEnhanceEffectiveOn)
+        app.composerReferenceFilenames = []
         app.shutdownOnQuit()
     }
 

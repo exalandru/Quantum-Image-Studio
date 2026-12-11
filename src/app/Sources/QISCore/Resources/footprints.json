@@ -90,25 +90,25 @@
         }
       }
     },
-    "ideogram-4": {
+    "ideogram-4.6-dev": {
       "defaultHeight": 1024,
       "defaultWidth": 1024,
-      "family": "ideogram4",
+      "family": "ideogram46",
       "precisions": {
         "4": {
-          "convertedBytes": 15914514233,
-          "measured": true,
-          "peakMemoryGB": 24.79
+          "convertedBytes": 10628008853,
+          "measured": false,
+          "peakMemoryGB": 24.71
         },
         "6": {
-          "convertedBytes": 22265738785,
-          "measured": true,
-          "peakMemoryGB": 29.4
+          "convertedBytes": 14671841975,
+          "measured": false,
+          "peakMemoryGB": 28.76
         },
         "8": {
-          "convertedBytes": 28616964409,
-          "measured": true,
-          "peakMemoryGB": 34.01
+          "convertedBytes": 18715675959,
+          "measured": false,
+          "peakMemoryGB": 32.8
         }
       }
     },

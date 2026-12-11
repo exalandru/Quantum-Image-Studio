@@ -73,10 +73,8 @@ final class VideoUITests: XCTestCase {
         let env = try await TestStoreEnv.make(includeLTX: true); defer { env.cleanUp() }
         let app = try makeApp(env); defer { app.shutdownOnQuit() }
 
-        app.selectModel("ideogram-4")
-        XCTAssertTrue(app.isEnhanceLockedForSelectedModel, "image composer: Ideogram 4 locks Enhance")
+        app.selectModel("ideogram-4.6-dev")
         app.setComposerMedium(.video)
-        XCTAssertFalse(app.isEnhanceLockedForSelectedModel, "the video composer is not locked by the image model")
         XCTAssertEqual(app.enhanceToggleTooltip, AppModel.videoEnhanceTooltip)
         XCTAssertNotEqual(AppModel.videoEnhanceTooltip, "Enhance is not available for video yet")
 

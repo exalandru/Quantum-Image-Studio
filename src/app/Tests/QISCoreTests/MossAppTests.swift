@@ -95,7 +95,6 @@ final class MossAppTests: XCTestCase {
         XCTAssertTrue(pickerLine.contains("Chinese"), "Picker line must mention Chinese text: \(pickerLine)")
 
         app.selectModel("moss-image")
-        XCTAssertFalse(app.isEnhanceLockedForSelectedModel, "Enhance must NOT be locked for MOSS-Image")
         XCTAssertEqual(app.steps, 50)
         XCTAssertEqual(app.guidance, 3.0)
     }

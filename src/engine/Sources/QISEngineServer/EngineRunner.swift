@@ -343,23 +343,6 @@ final class EngineRunner {
                     }
                 }
 
-            case .ideogram4:
-                let pipeline = try acquireIdeogram4(weights: req.weights)
-                try pipeline.generate(
-                    prompt: req.prompt,
-                    width: req.width,
-                    height: req.height,
-                    preset: req.preset,
-                    seeds: seeds,
-                    onPreview: onPreview,
-                    shouldCancel: shouldCancel,
-                    onEvent: onEvent
-                ) { index, seed, decoded, imageSeconds in
-                    try finishImage(index: index, seed: seed, seconds: imageSeconds) { partURL in
-                        try writeKrea2PNG(decoded, to: partURL)
-                    }
-                }
-
             case .ideogram46:
                 let pipeline = try acquireIdeogram46(weights: req.weights)
                 try pipeline.generate(
@@ -557,21 +540,6 @@ final class EngineRunner {
             case .original(let root, _, _):
                 let paths = Krea2ModelPaths(snapshotRoot: URL(fileURLWithPath: root, isDirectory: true))
                 pipeline = Krea2Pipeline(paths: paths)
-            }
-            return pipeline
-        }
-    }
-
-    private func acquireIdeogram4(weights: WeightsSpec) throws -> Ideogram4Pipeline {
-        try residency.acquire(family: "ideogram4", key: Self.residentKey(weights), model: Self.residentModel("ideogram4", weights)) { () throws -> Ideogram4Pipeline in
-            let pipeline: Ideogram4Pipeline
-            switch weights {
-            case .models(let jobWeights):
-                let model = try QISStoreModel(family: .ideogram4, weights: jobWeights)
-                pipeline = Ideogram4Pipeline(converted: model)
-            case .original(let root, _, _):
-                let paths = Ideogram4ModelPaths(snapshotRoot: URL(fileURLWithPath: root, isDirectory: true))
-                pipeline = Ideogram4Pipeline(paths: paths)
             }
             return pipeline
         }

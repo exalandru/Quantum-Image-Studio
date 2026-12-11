@@ -89,7 +89,7 @@ public enum StylusPrompts {
     /// The token budget per target (HF-USAGE): 1,800 for the JSON-caption targets, 700 for the prose image targets, 1,100 for video.
     public static func maxTokens(for target: RewriteTarget) -> Int {
         switch target {
-        case .qwen21, .ideogram4, .fibo2:
+        case .qwen21, .ideogram46, .fibo2:
             return 1800
         case .ltx25:
             return 1100

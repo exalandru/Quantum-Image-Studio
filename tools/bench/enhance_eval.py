@@ -68,7 +68,7 @@ CANDIDATES = [
     },
 ]
 
-TARGETS = ["krea2", "qwen21", "anima", "ideogram4"]
+TARGETS = ["krea2", "qwen21", "anima", "ideogram46"]
 
 # 4 prompts from tools/bench/quantization_bench.py
 QBENCH_PROMPTS = [
@@ -231,7 +231,7 @@ def load_templates() -> dict[str, str]:
         "general": (PROMPTS_DIR / "general.txt").read_text(encoding="utf-8").strip(),
         "qwen21": (PROMPTS_DIR / "qwen21.txt").read_text(encoding="utf-8").strip(),
         "anima": (PROMPTS_DIR / "anima.txt").read_text(encoding="utf-8").strip(),
-        "ideogram4": (PROMPTS_DIR / "ideogram4.txt").read_text(encoding="utf-8").strip(),
+        "ideogram46": (PROMPTS_DIR / "ideogram46-caption.txt").read_text(encoding="utf-8").strip(),
     }
 
 
@@ -333,13 +333,13 @@ def run_eval(candidates: list[dict[str, Any]], gate_results: dict[str, Any]) -> 
     results["prompts"] = prompts
     templates = load_templates()
 
-    # Max tokens per target: qwen21 asks for 400-500 words (~750 tokens), ideogram4 JSON (~700 tokens),
+    # Max tokens per target: qwen21 asks for 400-500 words (~750 tokens), ideogram46 JSON (~700 tokens),
     # general/anima (~320-400 tokens).
     max_tokens_by_target = {
         "krea2": 320,
         "qwen21": 850,
         "anima": 384,
-        "ideogram4": 768,
+        "ideogram46": 768,
     }
 
     for cand in candidates:
@@ -396,7 +396,7 @@ def run_eval(candidates: list[dict[str, Any]], gate_results: dict[str, Any]) -> 
         try:
             for idx, (p, target, rk) in enumerate(pending, 1):
                 sys_prompt = build_system_prompt(target, p["prompt"], templates)
-                is_ideogram = target == "ideogram4"
+                is_ideogram = target == "ideogram46"
                 req = {
                     "id": rk,
                     "system": sys_prompt,
@@ -523,7 +523,7 @@ def compute_summary(results: dict[str, Any]) -> dict[str, Any]:
         fr_vals = [v for v in vals if v["language"] == "fr"]
         fr_en_ok = sum(1 for v in fr_vals if v["lang_check"]["is_english"])
 
-        id_vals = [v for v in vals if v["target"] == "ideogram4"]
+        id_vals = [v for v in vals if v["target"] == "ideogram46"]
         id_first_ok = sum(1 for v in id_vals if v["ideogram_valid_first"])
         id_final_ok = sum(1 for v in id_vals if v["ideogram_valid_final"])
 
@@ -663,7 +663,7 @@ def build_html_report(results: dict[str, Any], summary: dict[str, Any]) -> None:
     <button class="btn" onclick="filterTarget('krea2', this)">Krea 2 / General</button>
     <button class="btn" onclick="filterTarget('qwen21', this)">Qwen-Image 2.1</button>
     <button class="btn" onclick="filterTarget('anima', this)">Anima</button>
-    <button class="btn" onclick="filterTarget('ideogram4', this)">Ideogram 4 (JSON)</button>
+    <button class="btn" onclick="filterTarget('ideogram46', this)">Ideogram 4.6 (JSON)</button>
     <span style="margin-left:16px">Category:</span>
     <button class="btn active" onclick="filterCat('all', this)">All</button>
     <button class="btn" onclick="filterCat('english', this)">English</button>
@@ -697,7 +697,7 @@ def build_html_report(results: dict[str, Any], summary: dict[str, Any]) -> None:
             f"<td>{s['french_to_english_ok']}/{s['french_total']} ({s['french_to_english_rate']*100:.0f}%)</td>"
             f"<td>{s['ideogram_valid_first']}/{s['ideogram_total']} → {s['ideogram_valid_after_retry']}/{s['ideogram_total']}</td>"
             f"<td>{s['text_preserved_ok']}/{s['text_total']} ({s['text_preserved_rate']*100:.0f}%)</td>"
-            f"<td>{mw['krea2']:.0f} / {mw['qwen21']:.0f} / {mw['anima']:.0f} / {mw['ideogram4']:.0f}</td>"
+            f"<td>{mw['krea2']:.0f} / {mw['qwen21']:.0f} / {mw['anima']:.0f} / {mw['ideogram46']:.0f}</td>"
             f"<td>{s['median_tps']}</td>"
             f"<td>{s['median_latency_s']}</td>"
             f"<td>{s['peak_memory_gb']}</td>"
@@ -728,7 +728,7 @@ def build_html_report(results: dict[str, Any], summary: dict[str, Any]) -> None:
                 k = label_to_key[lbl]
                 r = results["runs"][k].get(f"{pid}__{target}", {})
                 badges = []
-                if target == "ideogram4":
+                if target == "ideogram46":
                     if r.get("ideogram_valid_first"):
                         badges.append('<span class="badge ok">JSON 1st ✓</span>')
                     elif r.get("ideogram_valid_final"):
@@ -747,8 +747,8 @@ def build_html_report(results: dict[str, Any], summary: dict[str, Any]) -> None:
                 if r.get("think_leak"):
                     badges.append('<span class="badge bad">think leak</span>')
 
-                out_text = r.get("raw_output") if target == "ideogram4" else (r.get("extracted_text") or r.get("raw_output") or "")
-                out_cls = "output json" if target == "ideogram4" else "output"
+                out_text = r.get("raw_output") if target == "ideogram46" else (r.get("extracted_text") or r.get("raw_output") or "")
+                out_cls = "output json" if target == "ideogram46" else "output"
                 tps = r.get("generation_tps")
                 lat = r.get("total_latency_s")
                 wc = r.get("word_count", 0)

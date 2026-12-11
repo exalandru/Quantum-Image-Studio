@@ -190,7 +190,7 @@ struct ComposerView: View {
                     .help(app.composerCountHelp)
                     }
 
-                    // Enhance toggle (per mockup, right before Generate; locked on for Ideogram 4). Video runs the same rewrite
+                    // Enhance toggle (per mockup, right before Generate; Video runs the same rewrite
                     // phase (LTX-2.5 prompt style), so the button is enabled for both media.
                     if !compact {
                     Button {
@@ -198,13 +198,6 @@ struct ComposerView: View {
                     } label: {
                         Image(systemName: "sparkles")
                             .font(.system(size: Theme.icon, weight: .regular))
-                            .overlay(alignment: .bottomTrailing) {
-                                if app.isEnhanceLockedForSelectedModel {
-                                    Image(systemName: "lock.fill")
-                                        .font(.system(size: 8, weight: .regular))
-                                        .offset(x: 5, y: 4)
-                                }
-                            }
                     }
                     .buttonStyle(QISButtonStyle(kind: app.isEnhanceEffectiveOn ? .on : .normal, size: .l, iconOnly: true))
                     .fixedSize(horizontal: true, vertical: false)
@@ -712,8 +705,8 @@ private struct GenerationSettingsPopover: View {
                 }
             }
 
-            // Ideogram 4 preset
-            if !model.capabilities.presets.isEmpty {
+            // Preset (only when the model has a choice of more than one)
+            if model.capabilities.presets.count > 1 {
                 settingRow("Preset") {
                     SegmentedPill(
                         options: model.capabilities.presets,

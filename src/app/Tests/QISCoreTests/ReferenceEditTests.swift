@@ -26,8 +26,8 @@ final class ReferenceEditTests: XCTestCase {
         let ref1 = tempDir.appendingPathComponent("ref1.png").path
         let ref2 = tempDir.appendingPathComponent("ref2.png").path
 
-        // Qwen-Image 2.1 and FLUX 3 Klein accept 1..10 references and serialize `"references"` cleanly.
-        for modelID in ["qwen-image-2.1", "flux-3-image-klein"] {
+        // Qwen-Image 2.1, FLUX 3 Klein and Ideogram 4.6 Dev accept 1..10 references and serialize `"references"` cleanly.
+        for modelID in ["qwen-image-2.1", "flux-3-image-klein", "ideogram-4.6-dev"] {
             let model = try XCTUnwrap(Catalogue.model(id: modelID)).runnableCopy
             let req = try Catalogue.buildGenerateRequest(
                 model: model,
@@ -51,9 +51,9 @@ final class ReferenceEditTests: XCTestCase {
             XCTAssertNil(dict["init"])
         }
 
-        // Too many references (> 10) refused for both edit models
+        // Too many references (> 10) refused for every edit model
         let elevenRefs = (1...11).map { tempDir.appendingPathComponent("r\($0).png").path }
-        for modelID in ["qwen-image-2.1", "flux-3-image-klein"] {
+        for modelID in ["qwen-image-2.1", "flux-3-image-klein", "ideogram-4.6-dev"] {
             let model = try XCTUnwrap(Catalogue.model(id: modelID)).runnableCopy
             XCTAssertThrowsError(
                 try Catalogue.buildGenerateRequest(
@@ -77,7 +77,7 @@ final class ReferenceEditTests: XCTestCase {
         }
 
         // Non-edit models refuse `references`
-        for modelID in ["krea-2-turbo", "anima", "ideogram-4", "h3-image"] {
+        for modelID in ["krea-2-turbo", "anima", "h3-image"] {
             let model = try XCTUnwrap(Catalogue.model(id: modelID)).runnableCopy
             XCTAssertThrowsError(
                 try Catalogue.buildGenerateRequest(
@@ -141,7 +141,7 @@ final class ReferenceEditTests: XCTestCase {
             XCTAssertTrue(Catalogue.referenceImageHint(for: m, count: 2).contains("first image"))
         }
 
-        for unsupportedID in ["ideogram-4", "h3-image"] {
+        for unsupportedID in ["h3-image"] {
             let m = try XCTUnwrap(Catalogue.model(id: unsupportedID))
             XCTAssertEqual(Catalogue.referenceImageBehavior(for: m), .unsupported)
             XCTAssertEqual(Catalogue.referenceImageHint(for: m, count: 1), "This model ignores reference images")

@@ -94,7 +94,6 @@ public enum QISConvertError: Error, CustomStringConvertible {
     case invalidBitsForFamily(family: QISModelFamily, bits: Int, allowed: [Int])
     case invalidGroupSize(Int)
     case missingSource(String)
-    case missingWeightScale(String)
     case renameFailed(from: URL, to: URL, errno: Int32)
 
     public var description: String {
@@ -108,8 +107,6 @@ public enum QISConvertError: Error, CustomStringConvertible {
             return "unsupported quantization groupSize \(g) (expected 64)"
         case .missingSource(let msg):
             return "missing source weights: \(msg)"
-        case .missingWeightScale(let key):
-            return "missing FP8 weight_scale tensor for '\(key)'"
         case .renameFailed(let from, let to, let err):
             return "failed to rename \(from.path) -> \(to.path): \(String(cString: strerror(err)))"
         }
@@ -212,7 +209,6 @@ public enum QISModelConverter {
                     bits: bits,
                     groupSize: groupSize,
                     maxShardBytes: maxShardBytes,
-                    isFP8Source: family == .ideogram4,
                     isKeyNeeded: teIsKeyNeeded,
                     shouldQuantize: { key, shape in
                         QISQuantizationPredicate.shouldQuantize(
@@ -256,7 +252,6 @@ public enum QISModelConverter {
                     bits: bits,
                     groupSize: groupSize,
                     maxShardBytes: maxShardBytes,
-                    isFP8Source: false,
                     isKeyNeeded: nil,
                     keyTransform: AnimaTextAdapter.conditionerKey,
                     quantizeComponent: false,
@@ -278,7 +273,6 @@ public enum QISModelConverter {
                     bits: bits,
                     groupSize: groupSize,
                     maxShardBytes: maxShardBytes,
-                    isFP8Source: false,
                     isKeyNeeded: nil,
                     keyTransform: AnimaTransformer.translateComfyUIKey,
                     shouldQuantize: { key, shape in
@@ -318,7 +312,6 @@ public enum QISModelConverter {
                         bits: bits,
                         groupSize: groupSize,
                         maxShardBytes: maxShardBytes,
-                        isFP8Source: false,
                         isKeyNeeded: nil,
                         keyTransform: AnimaTransformer.translateComfyUIKey,
                         shouldQuantize: { key, shape in
@@ -358,7 +351,6 @@ public enum QISModelConverter {
                     bits: bits,
                     groupSize: groupSize,
                     maxShardBytes: maxShardBytes,
-                    isFP8Source: false,
                     isKeyNeeded: nil,
                     shouldQuantize: { key, shape in
                         QISQuantizationPredicate.shouldQuantize(
@@ -394,7 +386,6 @@ public enum QISModelConverter {
                         bits: bits,
                         groupSize: groupSize,
                         maxShardBytes: maxShardBytes,
-                        isFP8Source: false,
                         isKeyNeeded: nil,
                         shouldQuantize: { key, shape in
                             QISQuantizationPredicate.shouldQuantize(
@@ -436,7 +427,6 @@ public enum QISModelConverter {
                     bits: bits,
                     groupSize: groupSize,
                     maxShardBytes: maxShardBytes,
-                    isFP8Source: family == .ideogram4,
                     isKeyNeeded: family == .moss ? { key in key != "rope.bands" } : nil,
                     keyTransform: trKeyTransform,
                     fuse: trFuse,
@@ -463,44 +453,6 @@ public enum QISModelConverter {
                     onProgress: onProgress
                 )
                 componentManifests[QISComponentName.transformer.rawValue] = trManifest
-
-                // 4. Convert unconditional_transformer (Ideogram 4 only).
-                if let uncondShards = plan.unconditionalTransformerShards {
-                    let uncondManifest = try convertSafetensorsComponent(
-                        componentName: QISComponentName.unconditionalTransformer.rawValue,
-                        inputShardURLs: uncondShards,
-                        outputDirectory: partialURL.appendingPathComponent("unconditional_transformer", isDirectory: true),
-                        relativeDirectoryPrefix: "unconditional_transformer",
-                        baseFilename: "diffusion_pytorch_model",
-                        bits: bits,
-                        groupSize: groupSize,
-                        maxShardBytes: maxShardBytes,
-                        isFP8Source: true,
-                        isKeyNeeded: nil,
-                        shouldQuantize: { key, shape in
-                            QISQuantizationPredicate.shouldQuantize(
-                                family: family,
-                                component: .unconditionalTransformer,
-                                key: key,
-                                shape: shape,
-                                groupSize: groupSize
-                            )
-                        },
-                        denseTargetDType: { key, orig in
-                            QISQuantizationPredicate.denseTargetDType(
-                                family: family,
-                                component: .unconditionalTransformer,
-                                key: key,
-                                originalDType: orig
-                            )
-                        },
-                        configFilesToCopy: plan.unconditionalTransformerConfigFiles,
-                        bytesWrittenSoFar: &totalBytesWritten,
-                        shouldCancel: shouldCancel,
-                        onProgress: onProgress
-                    )
-                    componentManifests[QISComponentName.unconditionalTransformer.rawValue] = uncondManifest
-                }
             }
 
             // 5. Copy VAE untouched (original dtype) + SHA-256.
@@ -626,7 +578,6 @@ public enum QISModelConverter {
         bits: Int,
         groupSize: Int = QISQuantizationPredicate.defaultGroupSize,
         maxShardBytes: Int64 = defaultMaxShardBytes,
-        isFP8Source: Bool = false,
         isKeyNeeded: ((String) -> Bool)? = nil,
         keyTransform: ((String) -> String?)? = nil,
         fuse: QISFuseRule? = nil,
@@ -662,12 +613,11 @@ public enum QISModelConverter {
             }
         }
 
-        // Plan logical items: for FP8 sources, `.weight_scale` is paired with its `.weight` and not emitted.
+        // Plan logical items.
         struct PlannedLogicalItem {
             let sourceKey: String
             /// More than one source tensor: rows concatenated in this order into one output tensor (`fuse`).
             let fuseSources: [String]
-            let fp8ScaleKey: String?
             let quantize: Bool
             let targetDenseDType: SafetensorsDType
             /// Width this tensor is stored at: the component's `bits` unless `storedBits` says otherwise (mixed precision).
@@ -690,10 +640,6 @@ public enum QISModelConverter {
         for entry in orderedKeys {
             let key = entry.sourceKey
             let outKey = entry.outputKey
-            if isFP8Source && key.hasSuffix(".weight_scale") {
-                // Consumed alongside its paired `.weight`.
-                continue
-            }
             let reader = readers[keyToReader[key]!]
             let info = reader.tensors[key]!
 
@@ -717,16 +663,6 @@ public enum QISModelConverter {
                 fusedPlaced.insert(g.outputKey)
             }
 
-            var scaleKey: String? = nil
-            if isFP8Source && key.hasSuffix(".weight") && fuseSources.isEmpty {
-                let candidate = String(key.dropLast(".weight".count)) + ".weight_scale"
-                if keyToReader[candidate] != nil {
-                    scaleKey = candidate
-                } else if info.dtype.isFP8 {
-                    throw QISConvertError.missingWeightScale(key)
-                }
-            }
-
             let quant = quantizeComponent && shouldQuantize(plannedKey, plannedShape)
             if quant {
                 let prefix = String(plannedKey.dropLast(".weight".count))
@@ -743,7 +679,6 @@ public enum QISModelConverter {
                     PlannedLogicalItem(
                         sourceKey: key,
                         fuseSources: fuseSources,
-                        fp8ScaleKey: scaleKey,
                         quantize: true,
                         targetDenseDType: .bf16,
                         bits: itemBits,
@@ -760,7 +695,6 @@ public enum QISModelConverter {
                     PlannedLogicalItem(
                         sourceKey: key,
                         fuseSources: fuseSources,
-                        fp8ScaleKey: scaleKey,
                         quantize: false,
                         targetDenseDType: targetDT,
                         bits: bits,
@@ -827,19 +761,13 @@ public enum QISModelConverter {
                 if shouldCancel?() == true { throw QISCancelled() }
 
                 try autoreleasepool {
-                    var tensor: MLXArray
+                    let tensor: MLXArray
                     if item.fuseSources.isEmpty {
                         let srcReader = readers[keyToReader[item.sourceKey]!]
                         tensor = try srcReader.readTensor(item.sourceKey)
                     } else {
                         let pieces = try item.fuseSources.map { try readers[keyToReader[$0]!].readTensor($0) }
                         tensor = concatenated(pieces, axis: 0)
-                    }
-
-                    if let scaleKey = item.fp8ScaleKey {
-                        let scaleReader = readers[keyToReader[scaleKey]!]
-                        let scale = try scaleReader.readTensor(scaleKey)
-                        tensor = QISQuantizationPredicate.dequantizeFP8(weight: tensor, weightScale: scale)
                     }
 
                     if item.quantize {
@@ -954,7 +882,6 @@ public enum QISModelConverter {
     private static func textEncoderConfig(for family: QISModelFamily) -> Qwen3TextConfig {
         switch family {
         case .krea2: return .krea2
-        case .ideogram4: return .ideogram4
         case .ideogram46: return .ideogram46
         case .h3image: return .h3Image
         case .qwen21: return .qwen21
@@ -1040,33 +967,6 @@ public enum QISModelConverter {
                 transformerConfigFiles: existingConfigJSONs(in: root.appendingPathComponent("transformer", isDirectory: true)),
                 unconditionalTransformerShards: nil,
                 unconditionalTransformerConfigFiles: [],
-                vaeURL: paths.vaeURL,
-                vaeConfigFiles: existingConfigJSONs(in: paths.vaeURL.deletingLastPathComponent()),
-                tokenizerFiles: try tokenizerFiles(in: paths.tokenizerDirectory),
-                t5TokenizerFiles: nil
-            )
-
-        case .ideogram4:
-            let paths = Ideogram4ModelPaths(snapshotRoot: root)
-            guard fm.fileExists(atPath: paths.conditionalTransformerURL.path) else {
-                throw QISConvertError.missingSource("ideogram4 transformer: \(paths.conditionalTransformerURL.path)")
-            }
-            guard fm.fileExists(atPath: paths.unconditionalTransformerURL.path) else {
-                throw QISConvertError.missingSource("ideogram4 unconditional_transformer: \(paths.unconditionalTransformerURL.path)")
-            }
-            guard fm.fileExists(atPath: paths.textEncoderURL.path) else {
-                throw QISConvertError.missingSource("ideogram4 text_encoder: \(paths.textEncoderURL.path)")
-            }
-            guard fm.fileExists(atPath: paths.vaeURL.path) else {
-                throw QISConvertError.missingSource("ideogram4 vae: \(paths.vaeURL.path)")
-            }
-            return FamilySourcePlan(
-                textEncoderShards: [paths.textEncoderURL],
-                textEncoderConfigFiles: existingConfigJSONs(in: paths.textEncoderURL.deletingLastPathComponent()),
-                transformerShards: [paths.conditionalTransformerURL],
-                transformerConfigFiles: existingConfigJSONs(in: paths.conditionalTransformerURL.deletingLastPathComponent()),
-                unconditionalTransformerShards: [paths.unconditionalTransformerURL],
-                unconditionalTransformerConfigFiles: existingConfigJSONs(in: paths.unconditionalTransformerURL.deletingLastPathComponent()),
                 vaeURL: paths.vaeURL,
                 vaeConfigFiles: existingConfigJSONs(in: paths.vaeURL.deletingLastPathComponent()),
                 tokenizerFiles: try tokenizerFiles(in: paths.tokenizerDirectory),
@@ -1294,7 +1194,7 @@ public enum QISModelConverter {
                 ],
                 []
             )
-        case .krea2, .ideogram4, .ideogram46, .qwen21, .flux3, .fibo2, .moss, .ltx25:
+        case .krea2, .ideogram46, .qwen21, .flux3, .fibo2, .moss, .ltx25:
             return nil
         }
     }
@@ -1356,7 +1256,7 @@ public enum QISModelConverter {
                 tokenizerFiles: try tokenizerFiles("tokenizer/"),
                 t5TokenizerFiles: try tokenizerFiles("t5_tokenizer/")
             )
-        case .krea2, .ideogram4, .ideogram46, .qwen21, .flux3, .fibo2, .moss, .ltx25:
+        case .krea2, .ideogram46, .qwen21, .flux3, .fibo2, .moss, .ltx25:
             throw QISConvertError.missingSource("family '\(family.rawValue)' is not converted on the device (it is published ready-made)")
         }
     }

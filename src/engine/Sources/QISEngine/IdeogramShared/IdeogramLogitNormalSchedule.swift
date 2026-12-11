@@ -80,5 +80,3 @@ public struct IdeogramLogitNormalSchedule: Sendable {
         return q < 0.0 ? -val : val
     }
 }
-
-public typealias Ideogram4LogitNormalSchedule = IdeogramLogitNormalSchedule

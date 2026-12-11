@@ -1,7 +1,7 @@
 import Foundation
 import MLX
 
-/// The 13-tap feature stack of the Qwen3 prompt encoders of Ideogram 4 and 4.6.
+/// The 13-tap feature stack of the Qwen3 prompt encoder of Ideogram 4.6.
 public enum IdeogramTextFeatures {
     /// `torch.stack(selected, 0).permute(1, 2, 3, 0).reshape(B, L, hidden * taps)` (hidden-major, tap-minor), multiplied by the
     /// attention mask, as float32.

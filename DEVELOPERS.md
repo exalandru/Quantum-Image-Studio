@@ -17,7 +17,7 @@ src/app/                 SwiftPM package "QIS" (macOS 14+)
   Tests/                 QISCoreTests + FakeQISEngine (a scripted engine for host/queue tests)
   Info.plist  Makefile   bundle metadata (version 3.0.0, build 300) and the .app assembly
 src/engine/              SwiftPM package: MLX engine
-  Sources/QISEngine      model families (Krea2 (+LoRA), Qwen21, Flux3, Ideogram4, Ideogram46 (+IdeogramShared), H3Image, Anima,
+  Sources/QISEngine      model families (Krea2 (+LoRA), Qwen21, Flux3, Ideogram46 (+IdeogramShared), H3Image, Anima,
                          Fibo2, Moss), LTX25 (video + audio), VAE, text encoders, Rewrite (prompt rewriter session,
                          guarantees, prompts), converter, latent previews
   Sources/QISEngineServer  `qis-engine --serve`, JSON lines on stdio (see PROTOCOL.md)

@@ -246,7 +246,7 @@ final class QISEngineServerTests: XCTestCase {
         XCTAssertEqual(ready["protocol"] as? Int, 1)
         XCTAssertNotNil(ready["pid"] as? Int)
         let families = try XCTUnwrap(ready["families"] as? [String])
-        XCTAssertEqual(Set(families), Set(["krea2", "ideogram4", "ideogram46", "h3image", "qwen21", "flux3", "anima", "fibo2", "moss", "ltx25"]))
+        XCTAssertEqual(Set(families), Set(["krea2", "ideogram46", "h3image", "qwen21", "flux3", "anima", "fibo2", "moss", "ltx25"]))
 
         try engine.sendRaw("this is not json\n")
         let err = try XCTUnwrap(try engine.nextEvent(timeout: 5.0))
@@ -287,12 +287,12 @@ final class QISEngineServerTests: XCTestCase {
         XCTAssertEqual(errFamily["code"] as? String, "invalid")
         XCTAssertFalse(FileManager.default.fileExists(atPath: outBadFamily))
 
-        // Invalid size for Ideogram 4 (not a multiple of 16 and below 256).
+        // Invalid size for Ideogram 4.6 (not a multiple of 16 and below 256).
         let outBadSize = tempDir.appendingPathComponent("bad-size.png").path
         try engine.sendJSON([
             "cmd": "generate",
             "id": "req-size-i4",
-            "family": "ideogram4",
+            "family": "ideogram46",
             "weights": ["root": tempDir.path],
             "prompt": "hello",
             "width": 100,
@@ -924,11 +924,11 @@ final class QISEngineServerTests: XCTestCase {
         XCTAssertEqual(ev1["id"] as? String, "v1")
         XCTAssertEqual(ev1["code"] as? String, "invalid")
 
-        // 2. guidance rejected on non-qwen21 family (ideogram4)
+        // 2. guidance rejected on non-qwen21 family (ideogram46)
         try engine.sendJSON([
             "cmd": "generate",
             "id": "v2",
-            "family": "ideogram4",
+            "family": "ideogram46",
             "weights": ["root": missingRoot],
             "prompt": "test",
             "guidance": 4.0,
@@ -1138,7 +1138,7 @@ final class QISEngineServerTests: XCTestCase {
             .deletingLastPathComponent() // Tests
             .appendingPathComponent("QISEngineTests/Fixtures", isDirectory: true)
         let names = try FileManager.default.contentsOfDirectory(atPath: fixtures.path).filter { $0.hasSuffix(".json") }.sorted()
-        XCTAssertEqual(names.count, 15, "\(names)")
+        XCTAssertEqual(names.count, 14, "\(names)")
 
         let exe = try engineExecutableURL()
         let engine = try EngineProcess(executableURL: exe)
@@ -1218,7 +1218,7 @@ final class QISEngineServerTests: XCTestCase {
         )
 
         // 3. Families that are published ready-made are not converted on the device -> invalid
-        for (n, family) in ["krea2", "ideogram4", "qwen21", "flux3", "fibo2", "moss"].enumerated() {
+        for (n, family) in ["krea2", "ideogram46", "qwen21", "flux3", "fibo2", "moss"].enumerated() {
             try expect(
                 ["cmd": "convert", "id": "c3-\(n)", "family": family, "weights": convertInput(h3Files), "bits": 8, "out": outDir],
                 id: "c3-\(n)", code: "invalid"
@@ -1985,7 +1985,7 @@ final class QISEngineServerTests: XCTestCase {
         let missingRoot = tempDir.appendingPathComponent("missing-weights").path
 
         // 1. Unsupported families refuse `init` with code: "invalid"
-        for family in ["qwen21", "flux3", "ideogram4", "h3image"] {
+        for family in ["qwen21", "flux3", "ideogram46", "h3image"] {
             let reqId = "refuse-\(family)"
             try engine.sendJSON([
                 "cmd": "generate",
@@ -2083,7 +2083,7 @@ final class QISEngineServerTests: XCTestCase {
         let missingRoot = tempDir.appendingPathComponent("missing-weights").path
 
         // 1. Unsupported families refuse `references` with code: "invalid"
-        for family in ["krea2", "ideogram4", "h3image", "anima"] {
+        for family in ["krea2", "h3image", "anima"] {
             var payload: [String: Any] = [
                 "cmd": "generate",
                 "id": "refuse-refs-\(family)",

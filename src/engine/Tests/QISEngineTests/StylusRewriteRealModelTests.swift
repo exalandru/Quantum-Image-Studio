@@ -41,7 +41,7 @@ final class StylusRewriteRealModelTests: XCTestCase {
         XCTAssertFalse(prose.isEmpty)
         XCTAssertTrue(RewriteGuarantees.isEnglishOutput(prose).isEnglish, "prose output not English: \(prose)")
         XCTAssertFalse(caption.isEmpty)
-        XCTAssertEqual(Ideogram4CaptionVerifier().verifyRaw(caption), [], "the JSON caption must pass its verifier")
+        XCTAssertEqual(Ideogram46CaptionVerifier().verifyRaw(caption), [], "the JSON caption must pass its verifier")
 
         print("[StylusRealModel] prose: \(prose.prefix(120))")
         print("[StylusRealModel] caption: \(caption.prefix(120))")
@@ -62,7 +62,7 @@ final class StylusRewriteRealModelTests: XCTestCase {
         let prose = try await session.rewrite(target: .flux3, prompt: prosePrompt)
 
         let jsonPrompt = "a vintage travel poster reading \"ZURICH EXPRESS\" with a red mountain train"
-        let caption = try await session.rewrite(target: .ideogram4, prompt: jsonPrompt)
+        let caption = try await session.rewrite(target: .ideogram46, prompt: jsonPrompt)
 
         session.close()
         return (prose.output, caption.output)

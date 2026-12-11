@@ -122,7 +122,7 @@ final class RewriteGuaranteesTests: XCTestCase {
         """
 
         let result = RewriteGuarantees.verify(
-            target: .ideogram4,
+            target: .ideogram46,
             userPrompt: "a red mug and a sign saying \"OPEN\"",
             rawOutput: fenced
         )
@@ -131,7 +131,7 @@ final class RewriteGuaranteesTests: XCTestCase {
             XCTAssertTrue(normalized.hasPrefix("{"))
             XCTAssertFalse(normalized.contains("```"))
             XCTAssertTrue(normalized.contains("OPEN"))
-            XCTAssertEqual(Ideogram4CaptionVerifier().verifyRaw(normalized), [])
+            XCTAssertEqual(Ideogram46CaptionVerifier().verifyRaw(normalized), [])
         case .invalid(let reasons):
             XCTFail("Expected valid Ideogram JSON after fence strip, got: \(reasons)")
         }
@@ -155,12 +155,12 @@ final class RewriteGuaranteesTests: XCTestCase {
           }
         }
         """
-        if case .valid = RewriteGuarantees.verify(target: .ideogram4, userPrompt: "une tasse rouge", rawOutput: frenchIdeogram) {
+        if case .valid = RewriteGuarantees.verify(target: .ideogram46, userPrompt: "une tasse rouge", rawOutput: frenchIdeogram) {
             XCTFail("Expected French Ideogram caption to be rejected")
         }
 
         let brokenSchema = "{\"high_level_description\":\"A mug on a table.\",\"style_description\":{\"aesthetics\":\"clean\",\"lighting\":\"warm\",\"photo\":\"50mm\",\"art_style\":\"oil\",\"medium\":\"photo\"},\"compositional_deconstruction\":{\"background\":\"A room.\",\"elements\":[]}}"
-        if case .invalid(let reasons) = RewriteGuarantees.verify(target: .ideogram4, userPrompt: "a mug", rawOutput: brokenSchema) {
+        if case .invalid(let reasons) = RewriteGuarantees.verify(target: .ideogram46, userPrompt: "a mug", rawOutput: brokenSchema) {
             XCTAssertTrue(reasons.contains(where: { $0.contains("photo") || $0.contains("art_style") }))
         } else {
             XCTFail("Expected invalid Ideogram schema to be rejected")
@@ -214,7 +214,7 @@ final class RewriteGuaranteesTests: XCTestCase {
 
         let ideoSys = RewritePrompts.applyRegisterRule(
             basePrompt: "BASE",
-            target: .ideogram4,
+            target: .ideogram46,
             userPrompt: "oil painting of a fox"
         )
         XCTAssertEqual(ideoSys, "BASE")

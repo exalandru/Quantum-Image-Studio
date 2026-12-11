@@ -7,7 +7,7 @@ public enum RewriteTarget: String, CaseIterable, Codable, Equatable, Sendable {
     case flux3 = "flux3"
     case h3image = "h3image"
     case anima = "anima"
-    case ideogram4 = "ideogram4"
+    case ideogram46 = "ideogram46"
     case fibo2 = "fibo2"
     case moss = "moss"
     /// LTX-2.5 video (the `ltx25` family): the official LTX enhancer prompt, Stylus target `ltx`.
@@ -24,8 +24,8 @@ public enum RewriteTarget: String, CaseIterable, Codable, Equatable, Sendable {
             return "qwen21"
         case .anima:
             return "anima"
-        case .ideogram4:
-            return "ideogram4"
+        case .ideogram46:
+            return "ideogram46-caption"
         case .fibo2:
             return "fibo2"
         case .ltx25:
@@ -46,8 +46,8 @@ public enum RewriteTarget: String, CaseIterable, Codable, Equatable, Sendable {
             return "minimax-h3-image"
         case .anima:
             return "anima"
-        case .ideogram4:
-            return "ideogram-4"
+        case .ideogram46:
+            return "ideogram-4.6"
         case .fibo2:
             return "fibo-2"
         case .moss:
@@ -62,7 +62,7 @@ public enum RewriteTarget: String, CaseIterable, Codable, Equatable, Sendable {
         switch self {
         case .krea2, .flux3, .h3image, .moss:
             return true
-        case .qwen21, .anima, .ideogram4, .fibo2, .ltx25:
+        case .qwen21, .anima, .ideogram46, .fibo2, .ltx25:
             return false
         }
     }
@@ -76,7 +76,7 @@ public enum RewriteTarget: String, CaseIterable, Codable, Equatable, Sendable {
             return 850
         case .anima:
             return 384
-        case .ideogram4:
+        case .ideogram46:
             return 768
         case .fibo2:
             return 900
@@ -88,7 +88,7 @@ public enum RewriteTarget: String, CaseIterable, Codable, Equatable, Sendable {
     /// Deterministic decoding temperature for the initial attempt (matching `enhance_eval.py`).
     public var temperature: Float {
         switch self {
-        case .ideogram4, .fibo2:
+        case .ideogram46, .fibo2:
             return 0.4
         case .ltx25:
             return 0 // the official enhancer is greedy (do_sample False)

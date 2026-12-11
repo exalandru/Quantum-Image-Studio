@@ -297,8 +297,6 @@ extension QISStoreModel {
             return [.textEncoder, .transformer, .vae]
         case .ltx25:
             return [.textEncoder, .transformer, .videoVae, .audioVae, .upscaler]
-        case .ideogram4:
-            return [.textEncoder, .transformer, .unconditionalTransformer, .vae]
         case .anima:
             return [.textEncoder, .textConditioner, (animaVariant ?? .aesthetic).convertedComponent, .vae]
         }

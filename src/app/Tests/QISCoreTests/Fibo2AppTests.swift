@@ -132,9 +132,9 @@ final class Fibo2AppTests: XCTestCase {
     func testEnhanceNotLockedForFibo2AndTargetTable() async throws {
         let env = try await TestStoreEnv.make(); defer { env.cleanUp() }
         let fibo = try XCTUnwrap(Catalogue.model(id: "fibo-2"))
-        let ideogram = try XCTUnwrap(Catalogue.model(id: "ideogram-4"))
-        // Ideogram is the only family with Enhance locked on; Fibo 2.0 plain text is a trained path
-        XCTAssertEqual(ideogram.family, .ideogram4)
+        let ideogram = try XCTUnwrap(Catalogue.model(id: "ideogram-4.6-dev"))
+        // Fibo 2.0 plain text is a trained path
+        XCTAssertEqual(ideogram.family, .ideogram46)
         XCTAssertEqual(fibo.family, .fibo2)
         XCTAssertEqual(fibo.family.rawValue, "fibo2")
 
@@ -148,7 +148,6 @@ final class Fibo2AppTests: XCTestCase {
         try paths.ensureDirectories()
         let app = AppModel(paths: paths, modelSource: env.source)
         app.selectModel("fibo-2")
-        XCTAssertFalse(app.isEnhanceLockedForSelectedModel, "Enhance must NOT be locked for Fibo 2.0")
         XCTAssertEqual(app.selectedVariant, "dev")
         XCTAssertEqual(app.steps, 50)
         XCTAssertEqual(app.guidance, 5.0)
@@ -159,8 +158,5 @@ final class Fibo2AppTests: XCTestCase {
         XCTAssertEqual(app.steps, 4)
         XCTAssertEqual(app.guidance, 1.0)
         XCTAssertTrue(app.composerSettingsSummary.contains("Turbo"))
-
-        app.selectModel("ideogram-4")
-        XCTAssertTrue(app.isEnhanceLockedForSelectedModel)
     }
 }

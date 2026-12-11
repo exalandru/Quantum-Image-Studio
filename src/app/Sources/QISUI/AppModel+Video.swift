@@ -65,7 +65,7 @@ extension AppModel {
         // (and the variant / preset models keep their detail: it changes what they make).
         let m = selectedModel
         switch m.family {
-        case .ideogram4, .anima, .fibo2:
+        case .ideogram46, .anima, .fibo2:
             return composerSettingsSummary
         default:
             guard steps == m.capabilities.defaultSteps || m.family == .h3image else { return composerSettingsSummary }

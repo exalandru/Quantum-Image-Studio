@@ -217,7 +217,7 @@ public final class AppModel {
     }
     public var steps: Int = 8
     public var sampler: String = "er_sde"
-    public var preset: String = "V4_DEFAULT_20"
+    public var preset: String = "V4_6_TURBO_12"
     public var animaVariant: String = "aesthetic"
     public var fibo2Variant: String = "dev"
     public var seedRandom: Bool = true
@@ -814,11 +814,9 @@ public final class AppModel {
             parts.append("\(model.capabilities.defaultSteps) steps")
             parts.append("edits with reference images")
             parts.append("fast distilled")
-        case .ideogram4:
-            parts.append("presets 12 / 20 / 48 steps")
-            if let maxD = model.capabilities.sizeRules.maxDimension {
-                parts.append("max \(maxD) px")
-            }
+        case .ideogram46:
+            parts.append("\(model.capabilities.defaultSteps) steps")
+            parts.append("edits with reference images")
             parts.append("typography & layout")
         case .h3image:
             parts.append("6 steps")
@@ -1047,17 +1045,19 @@ public final class AppModel {
         return mb >= 1000 ? String(format: "%.1f GB", mb / 1000) : "\(Int(mb.rounded())) MB"
     }
 
-    public var isEnhanceLockedForSelectedModel: Bool {
-        composerMedium == .image && selectedModel.family == .ideogram4
+    /// Whether Enhance applies to the composer as it stands: not to an Ideogram 4.6 edit (reference images attached), which
+    /// the model reads as written.
+    public var enhanceAppliesToComposer: Bool {
+        composerMedium == .video || Catalogue.enhanceApplies(to: selectedModel, hasReferences: !composerReferenceFilenames.isEmpty)
     }
 
     public var isEnhanceEffectiveOn: Bool {
-        isEnhanceLockedForSelectedModel || composerEnhance
+        composerEnhance && enhanceAppliesToComposer
     }
 
     public var enhanceToggleTooltip: String {
-        if isEnhanceLockedForSelectedModel {
-            return "Ideogram 4 needs a structured caption — Enhance writes it"
+        if composerEnhance && !enhanceAppliesToComposer {
+            return "Enhance is off while reference images are attached: \(selectedModel.label) takes an edit as you wrote it"
         }
         if composerMedium == .video {
             return Self.videoEnhanceTooltip
@@ -1069,9 +1069,6 @@ public final class AppModel {
     public static let videoEnhanceTooltip = "Enhance: rewrite the prompt as a detailed video caption with the local rewriter before generating"
 
     public func toggleEnhance() {
-        if isEnhanceLockedForSelectedModel {
-            return
-        }
         if composerEnhance {
             composerEnhance = false
         } else {
@@ -1170,7 +1167,7 @@ public final class AppModel {
             guidance = model.capabilities.defaultGuidance ?? 1.0
         }
         sampler = model.capabilities.defaultSampler ?? "er_sde"
-        preset = model.capabilities.defaultPreset ?? "V4_DEFAULT_20"
+        preset = model.capabilities.defaultPreset ?? "V4_6_TURBO_12"
         if !model.capabilities.supportsNegativePrompt {
             negativePrompt = ""
         }
@@ -1252,7 +1249,7 @@ public final class AppModel {
         let aspectLabel = displayAspectLabel(aspect)
         let detail: String
         switch m.family {
-        case .ideogram4:
+        case .ideogram46:
             detail = presetDisplayName(preset)
         case .h3image:
             detail = "\(m.capabilities.defaultSteps) steps"
@@ -1266,24 +1263,27 @@ public final class AppModel {
         return "\(aspectLabel) · \(sz.width)×\(sz.height) · \(detail)"
     }
 
+    /// The toast for a retired model: the replacement note when the model was replaced, else the plain retirement text.
+    static func retiredModelToast(_ model: ModelEntry) -> String {
+        if let note = Catalogue.replacementNote(forModelID: model.id) {
+            return "\(note) — choose an available model in the composer"
+        }
+        return "\(model.label) is retired — choose an available model in the composer"
+    }
+
     func presetDisplayName(_ raw: String) -> String {
         switch raw {
         case "V4_TURBO_12": return "Turbo (12)"
         case "V4_DEFAULT_20": return "Default (20)"
         case "V4_QUALITY_48": return "Quality (48)"
+        case "V4_6_TURBO_12": return "Turbo (12)"
         default: return raw
         }
     }
 
     public var effectiveStepsForSelectedModel: Int {
         switch selectedModel.family {
-        case .ideogram4:
-            switch preset {
-            case "V4_TURBO_12": return 12
-            case "V4_QUALITY_48": return 48
-            default: return 20
-            }
-        case .h3image:
+        case .ideogram46, .h3image:
             return selectedModel.capabilities.defaultSteps
         default:
             return steps
@@ -1515,15 +1515,10 @@ public final class AppModel {
         promptError = false
         generateErrorLabel = nil
 
-        // If Enhance is needed (explicitly on, or required for non-JSON Ideogram 4 prompt),
-        // prompt to install the rewriter component first if it is not yet on disk.
-        let ideogramNeedsRewrite = model.family == .ideogram4 && !IdeogramCaptionHelper.isValidCaptionJSON(trimmed)
-        let wantsEnhance = ideogramNeedsRewrite || (model.family != .ideogram4 && composerEnhance)
-        if wantsEnhance {
-            if !rewriterInstalled {
-                openModelsForRewriter(requestedBy: ideogramNeedsRewrite ? "\(model.label)" : "Enhance")
-                return
-            }
+        // If Enhance is on, prompt to install the rewriter component first if it is not yet on disk.
+        if isEnhanceEffectiveOn && !rewriterInstalled {
+            openModelsForRewriter(requestedBy: "Enhance")
+            return
         }
 
         let projectID: String
@@ -1549,7 +1544,7 @@ public final class AppModel {
         switch model.family {
         case .krea2:
             params.sampler = sampler
-        case .ideogram4:
+        case .ideogram46:
             params.preset = preset
         case .h3image:
             params.minArea = model.capabilities.defaultMinArea
@@ -1704,7 +1699,7 @@ public final class AppModel {
         composerMedium = .image
         let resolvedModel = Catalogue.resolveForHistory(modelID: generation.modelID)
         if resolvedModel.status == .retired {
-            showToast("\(resolvedModel.label) is retired — choose an available model in the composer", duration: 3.5)
+            showToast(Self.retiredModelToast(resolvedModel), duration: 3.5)
             return
         }
         if resolvedModel.status == .planned {
@@ -1730,11 +1725,9 @@ public final class AppModel {
         if resolvedModel.capabilities.supportsNegativePrompt {
             negativePrompt = generation.negativePrompt ?? ""
         }
-        if resolvedModel.family != .ideogram4 {
-            let restoredEnhance = generation.params.enhance
-                ?? (generation.rewrittenPrompt != nil || generation.rewriteError != nil)
-            composerEnhance = restoredEnhance
-        }
+        let restoredEnhance = generation.params.enhance
+            ?? (generation.rewrittenPrompt != nil || generation.rewriteError != nil)
+        composerEnhance = restoredEnhance
         // Styles come back with the settings (the prompt does not get their triggers: it is the user's text).
         if resolvedModel.family == .krea2 { composerStyles = styleCatalogue.sanitized(generation.styles) }
         if generation.steps > 0 { steps = generation.steps }
@@ -1895,7 +1888,7 @@ public final class AppModel {
     public func vary(from generation: Generation, rootPrompt: String? = nil) -> Generation? {
         let resolvedModel = Catalogue.resolveForHistory(modelID: generation.modelID)
         if resolvedModel.status == .retired {
-            showToast("\(resolvedModel.label) is retired — choose an available model in the composer", duration: 3.5)
+            showToast(Self.retiredModelToast(resolvedModel), duration: 3.5)
             return nil
         }
         if resolvedModel.status == .planned {
@@ -2072,7 +2065,7 @@ public final class AppModel {
         openModels(focus: focus(for: need, requestedBy: model.label))
     }
 
-    /// Opens the Models sheet on the Gemma rewriter (Enhance, Ideogram captions).
+    /// Opens the Models sheet on the Gemma rewriter (Enhance).
     public func openModelsForRewriter(requestedBy label: String = "Enhance") {
         openModels(focus: focus(for: .rewriter, requestedBy: label))
     }

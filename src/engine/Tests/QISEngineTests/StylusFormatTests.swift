@@ -17,7 +17,7 @@ final class StylusFormatTests: XCTestCase {
             .flux3: "flux-3-klein",
             .h3image: "minimax-h3-image",
             .anima: "anima",
-            .ideogram4: "ideogram-4",
+            .ideogram46: "ideogram-4.6",
             .fibo2: "fibo-2",
             .moss: "moss-image",
             .ltx25: "ltx",
@@ -38,7 +38,7 @@ final class StylusFormatTests: XCTestCase {
     }
 
     func testStylusTokenBudgetsFollowHFUsage() {
-        for target in [RewriteTarget.qwen21, .ideogram4, .fibo2] {
+        for target in [RewriteTarget.qwen21, .ideogram46, .fibo2] {
             XCTAssertEqual(StylusPrompts.maxTokens(for: target), 1800, "JSON budget of \(target.rawValue)")
         }
         for target in [RewriteTarget.krea2, .flux3, .h3image, .anima, .moss] {

@@ -2,7 +2,7 @@ import Foundation
 
 public enum ModelFamily: String, Codable, Equatable, Sendable, CaseIterable {
     case krea2
-    case ideogram4
+    case ideogram46
     case h3image
     case qwen21
     case flux3
@@ -33,19 +33,27 @@ public struct SizeRules: Codable, Equatable, Sendable {
     public var multiple: Int
     public var defaultWidth: Int
     public var defaultHeight: Int
+    /// Largest `width × height` the model accepts, when it has a limit of its own besides the side length.
+    public var maxPixels: Int?
+    /// Largest long-side to short-side ratio the model accepts, when it has a limit.
+    public var maxAspectRatio: Double?
 
     public init(
         minDimension: Int,
         maxDimension: Int?,
         multiple: Int,
         defaultWidth: Int,
-        defaultHeight: Int
+        defaultHeight: Int,
+        maxPixels: Int? = nil,
+        maxAspectRatio: Double? = nil
     ) {
         self.minDimension = minDimension
         self.maxDimension = maxDimension
         self.multiple = multiple
         self.defaultWidth = defaultWidth
         self.defaultHeight = defaultHeight
+        self.maxPixels = maxPixels
+        self.maxAspectRatio = maxAspectRatio
     }
 
     public func validate(width: Int, height: Int) throws {
@@ -65,6 +73,16 @@ public struct SizeRules: Codable, Equatable, Sendable {
                     "\(name) (\(value)) must be a multiple of \(multiple)"
                 )
             }
+        }
+        if let maxPixels, width * height > maxPixels {
+            throw CatalogueRequestError.invalidDimension(
+                "\(width)×\(height) has \(width * height) pixels; at most \(maxPixels) are allowed"
+            )
+        }
+        if let maxAspectRatio, Double(max(width, height)) > maxAspectRatio * Double(min(width, height)) {
+            throw CatalogueRequestError.invalidDimension(
+                "\(width)×\(height) is wider than the \(Int(maxAspectRatio)):1 the model allows"
+            )
         }
     }
 }
@@ -508,25 +526,28 @@ public enum Catalogue {
             qdsModelIDs: ["flux-3-image-klein"]
         ),
         ModelEntry(
-            id: "ideogram-4",
-            label: "Ideogram 4",
-            subtitle: "Ideogram · typography & layout · dual 9B image model + 8B text encoder",
-            family: .ideogram4,
+            id: "ideogram-4.6-dev",
+            label: "Ideogram 4.6 Dev",
+            subtitle: "Ideogram · typography & layout, text to image and reference edits · 9B image model + 8B text encoder",
+            family: .ideogram46,
             status: .available,
             capabilities: ModelCapabilities(
                 supportsNegativePrompt: false,
-                defaultSteps: 20,
-                presets: ["V4_TURBO_12", "V4_DEFAULT_20", "V4_QUALITY_48"],
-                defaultPreset: "V4_DEFAULT_20",
+                maxReferenceImages: 10,
+                defaultSteps: 12,
+                presets: ["V4_6_TURBO_12"],
+                defaultPreset: "V4_6_TURBO_12",
                 sizeRules: SizeRules(
                     minDimension: 256,
-                    maxDimension: 2048,
+                    maxDimension: 8192,
                     multiple: 16,
                     defaultWidth: 1024,
-                    defaultHeight: 1024
+                    defaultHeight: 1024,
+                    maxPixels: 4096 * 4096,
+                    maxAspectRatio: 6
                 )
             ),
-            qdsModelIDs: ["ideogram-4"]
+            qdsModelIDs: ["ideogram-4.6-dev"]
         ),
         ModelEntry(
             id: "h3-image",
@@ -698,6 +719,22 @@ public enum Catalogue {
 
     public static func model(forQDSModelID qdsID: String) -> ModelEntry? {
         models.first { $0.qdsModelIDs.contains(qdsID) || $0.id == qdsID }
+    }
+
+    /// Model ids removed from the suite, each with the sentence that says what replaced it.
+    private static let replacedModelNotes: [String: String] = [
+        "ideogram-4": "Ideogram 4 was replaced by Ideogram 4.6 Dev",
+    ]
+
+    /// The sentence that says what replaced `modelID`, nil when the id was not replaced by another model.
+    public static func replacementNote(forModelID modelID: String) -> String? {
+        replacedModelNotes[modelID]
+    }
+
+    /// Whether the Enhance rewrite applies to a job of `model`. Ideogram 4.6 edits read an `instruction_caption` that the
+    /// text-to-image caption rewrite cannot write, so a job with reference images is sent as the user wrote it.
+    public static func enhanceApplies(to model: ModelEntry, hasReferences: Bool) -> Bool {
+        !(model.family == .ideogram46 && hasReferences)
     }
 
     /// Resolves any QDS model id to a catalogue entry, synthesizing a `.retired` entry for unknown legacy ids.
@@ -886,17 +923,17 @@ public enum Catalogue {
             stepsOut = steps
             samplerOut = sampler
 
-        case .ideogram4:
+        case .ideogram46:
             if parameters.steps != nil {
-                throw CatalogueRequestError.unsupportedParameter(parameter: "steps", family: .ideogram4)
+                throw CatalogueRequestError.unsupportedParameter(parameter: "steps", family: .ideogram46)
             }
             if parameters.sampler != nil {
-                throw CatalogueRequestError.unsupportedParameter(parameter: "sampler", family: .ideogram4)
+                throw CatalogueRequestError.unsupportedParameter(parameter: "sampler", family: .ideogram46)
             }
             if parameters.minArea != nil {
-                throw CatalogueRequestError.unsupportedParameter(parameter: "minArea", family: .ideogram4)
+                throw CatalogueRequestError.unsupportedParameter(parameter: "minArea", family: .ideogram46)
             }
-            let preset = parameters.preset ?? model.capabilities.defaultPreset ?? "V4_DEFAULT_20"
+            let preset = parameters.preset ?? model.capabilities.defaultPreset ?? "V4_6_TURBO_12"
             guard model.capabilities.presets.contains(preset) else {
                 throw CatalogueRequestError.invalidPreset(preset, allowed: model.capabilities.presets)
             }

@@ -35,7 +35,7 @@ Silicon through MLX, inside a small engine process that ships in the app.
 | Qwen-Image 2.1 | 24 GB | 32 GB | 10.5 → 17.6 GB |
 | MOSS-Image | 24 GB~ | 24 GB~ | 9.1 → 15.1 GB~ |
 | Fibo 2.0 | 24 GB~ | 24 GB~ | 12.5 → 22.6 GB~ |
-| Ideogram 4 | 48 GB | 48 GB | 15.9 → 28.6 GB |
+| Ideogram 4.6 Dev | 48 GB~ | 48 GB~ | 10.6 → 18.7 GB |
 | H3-Image | 32 GB | 48 GB~ | 36.7 → 67.2 GB~ |
 | LTX-2.5 (video with sound) | 64 GB~ | 96 GB | 33.1~ → 44.2 GB |
 
@@ -50,7 +50,7 @@ Each model keeps its own licence; QIS shows it in the Models sheet and asks you 
 | [Krea 2 Turbo](https://huggingface.co/krea/Krea-2-Turbo) | Krea | Krea |
 | [Qwen-Image 2.1](https://huggingface.co/Qwen/Qwen-Image-2.1) | Qwen | Qwen Research |
 | [FLUX 3 Image Klein](https://huggingface.co/black-forest-labs/flux-3-image-klein) (planned: not installable yet) | Black Forest Labs | FLUX Kommunity |
-| [Ideogram 4](https://huggingface.co/ideogram-ai/ideogram-4-fp8) | Ideogram | Ideogram |
+| [Ideogram 4.6 Dev](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev) | Ideogram | Ideogram (click-through) |
 | [H3-Image](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image) | MiniMax | MiniMax Community |
 | [LTX-2.5 distilled](https://huggingface.co/Lightricks/LTX-2.5) (video with sound) | Lightricks | LTX-2.x Community License: free below a revenue threshold, commercial agreement above it; the model is gated on Hugging Face |
 | [Anima](https://huggingface.co/circlestone-labs/Anima) | Circlestone Labs | Anima |

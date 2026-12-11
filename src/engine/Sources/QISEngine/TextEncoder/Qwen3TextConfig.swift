@@ -1,6 +1,6 @@
 import Foundation
 
-/// Configuration for the Qwen3 text decoder stack shared by Krea 2 (bf16), Ideogram 4 (FP8),
+/// Configuration for the Qwen3 text decoder stack shared by Krea 2 (bf16),
 /// and MiniMax-H3-Image (Qwen3-VL 32B truncated to 51 decoder layers, bf16).
 public struct Qwen3TextConfig: Sendable, Equatable {
     public let vocabSize: Int
@@ -12,7 +12,6 @@ public struct Qwen3TextConfig: Sendable, Equatable {
     public let ropeTheta: Float
     public let rmsNormEps: Float
     public let headDim: Int
-    public let useFP8Linear: Bool
     public let loadFinalNorm: Bool
     public let ropeOutputFloat32: Bool
     public let loadVisionTower: Bool
@@ -30,7 +29,6 @@ public struct Qwen3TextConfig: Sendable, Equatable {
         ropeTheta: Float = 5_000_000.0,
         rmsNormEps: Float = 1e-6,
         headDim: Int = 128,
-        useFP8Linear: Bool = false,
         loadFinalNorm: Bool = true,
         ropeOutputFloat32: Bool = false,
         loadVisionTower: Bool = false,
@@ -47,7 +45,6 @@ public struct Qwen3TextConfig: Sendable, Equatable {
         self.ropeTheta = ropeTheta
         self.rmsNormEps = rmsNormEps
         self.headDim = headDim
-        self.useFP8Linear = useFP8Linear
         self.loadFinalNorm = loadFinalNorm
         self.ropeOutputFloat32 = ropeOutputFloat32
         self.loadVisionTower = loadVisionTower
@@ -57,20 +54,6 @@ public struct Qwen3TextConfig: Sendable, Equatable {
     }
 
     public static let krea2 = Qwen3TextConfig()
-
-    public static let ideogram4 = Qwen3TextConfig(
-        vocabSize: 151_936,
-        hiddenSize: 4096,
-        numHiddenLayers: 36,
-        numAttentionHeads: 32,
-        numKeyValueHeads: 8,
-        intermediateSize: 12288,
-        ropeTheta: 5_000_000.0,
-        rmsNormEps: 1e-6,
-        headDim: 128,
-        useFP8Linear: true,
-        loadFinalNorm: true
-    )
 
     /// MiniMax-H3-Image conditioner: Qwen3-VL 32B truncated to decoder layers 0..50 (51 layers).
     /// H3 reads `hidden_states[50]` (output of decoder layer 49, pre final norm), so layers 51..63,
@@ -85,7 +68,6 @@ public struct Qwen3TextConfig: Sendable, Equatable {
         ropeTheta: 5_000_000.0,
         rmsNormEps: 1e-6,
         headDim: 128,
-        useFP8Linear: false,
         loadFinalNorm: false
     )
 
@@ -102,7 +84,6 @@ public struct Qwen3TextConfig: Sendable, Equatable {
         ropeTheta: 5_000_000.0,
         rmsNormEps: 1e-6,
         headDim: 128,
-        useFP8Linear: false,
         loadFinalNorm: false,
         ropeOutputFloat32: true,
         loadVisionTower: true,
@@ -123,7 +104,6 @@ public struct Qwen3TextConfig: Sendable, Equatable {
         ropeTheta: 5_000_000.0,
         rmsNormEps: 1e-6,
         headDim: 128,
-        useFP8Linear: false,
         loadFinalNorm: false,
         ropeOutputFloat32: false
     )
@@ -140,7 +120,6 @@ public struct Qwen3TextConfig: Sendable, Equatable {
         ropeTheta: 1_000_000.0,
         rmsNormEps: 1e-6,
         headDim: 128,
-        useFP8Linear: false,
         loadFinalNorm: true,
         ropeOutputFloat32: false
     )
@@ -158,7 +137,6 @@ public struct Qwen3TextConfig: Sendable, Equatable {
         ropeTheta: 5_000_000.0,
         rmsNormEps: 1e-6,
         headDim: 128,
-        useFP8Linear: false,
         loadFinalNorm: false,
         ropeOutputFloat32: false,
         loadVisionTower: true,
@@ -182,7 +160,6 @@ public struct Qwen3TextConfig: Sendable, Equatable {
         ropeTheta: 5_000_000.0,
         rmsNormEps: 1e-6,
         headDim: 128,
-        useFP8Linear: false,
         loadFinalNorm: false,
         ropeOutputFloat32: false,
         loadVisionTower: false,

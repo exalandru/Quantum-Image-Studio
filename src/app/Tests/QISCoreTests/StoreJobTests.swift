@@ -144,7 +144,7 @@ final class StoreJobTests: XCTestCase {
         let r = ModelSource.bundledRequirements()
         XCTAssertEqual(r.schema, "quantum-requirements/1")
         XCTAssertEqual(r.models.map(\.modelId), [
-            "krea-2-turbo", "krea-2-styles", "qwen-image-2.1", "ideogram-4", "minimax-h3-image", "qwen3-vl-32b-text-encoder", "anima", "fibo-2-dev", "fibo-2-edit-turbo", "moss-image-sft",
+            "krea-2-turbo", "krea-2-styles", "qwen-image-2.1", "ideogram-4.6-dev", "minimax-h3-image", "qwen3-vl-32b-text-encoder", "anima", "fibo-2-dev", "fibo-2-edit-turbo", "moss-image-sft",
             "ltx-2.5-distilled", "gemma-4-e4b-it",
         ])
         XCTAssertTrue(r.models.allSatisfy(\.optional), "every QIS model is optional")
@@ -153,7 +153,7 @@ final class StoreJobTests: XCTestCase {
         XCTAssertEqual(r.models.filter { $0.group == "H3-Image" }.map(\.modelId), ["minimax-h3-image", "qwen3-vl-32b-text-encoder"], "one Models row for H3-Image and its encoder")
         XCTAssertEqual(r.models.filter { $0.group == "Fibo 2" }.map(\.modelId), ["fibo-2-dev", "fibo-2-edit-turbo"], "one Models row for both Fibo models")
         let byId = Dictionary(uniqueKeysWithValues: r.models.map { ($0.modelId, $0) })
-        for id in ["krea-2-turbo", "qwen-image-2.1", "ideogram-4", "anima", "fibo-2-dev", "fibo-2-edit-turbo"] { XCTAssertEqual(byId[id]?.minRelease, 1, id) }
+        for id in ["krea-2-turbo", "qwen-image-2.1", "ideogram-4.6-dev", "anima", "fibo-2-dev", "fibo-2-edit-turbo"] { XCTAssertEqual(byId[id]?.minRelease, 1, id) }
         for id in ["moss-image-sft", "gemma-4-e4b-it"] { XCTAssertEqual(byId[id]?.minRelease, 2, id) }
         XCTAssertEqual(byId["gemma-4-e4b-it"]?.defaultVariant, .q8, "D14: Gemma defaults to q8")
         XCTAssertNil(byId["realesrgan-x4plus"], "Image Studio no longer upscales: its Real-ESRGAN rows are gone")
@@ -172,7 +172,7 @@ final class StoreJobTests: XCTestCase {
         XCTAssertEqual(models.requirementKey, "com.exalandru.qis")
         XCTAssertEqual(models.sections.map(\.title), ["Image models", "Video models", "Enhance"])
         XCTAssertEqual(models.sections[0].hint, "install the ones you create with")
-        XCTAssertEqual(models.rows.map(\.id), ["krea-2-turbo", "krea-2-styles", "qwen-image-2.1", "ideogram-4", "H3-Image", "anima", "Fibo 2", "moss-image-sft", "ltx-2.5-distilled", "gemma-4-e4b-it"])
+        XCTAssertEqual(models.rows.map(\.id), ["krea-2-turbo", "krea-2-styles", "qwen-image-2.1", "ideogram-4.6-dev", "H3-Image", "anima", "Fibo 2", "moss-image-sft", "ltx-2.5-distilled", "gemma-4-e4b-it"])
         let fibo = try XCTUnwrap(models.row("Fibo 2"))
         XCTAssertEqual(fibo.modelIds, ["fibo-2-dev", "fibo-2-edit-turbo"])
         XCTAssertFalse(fibo.isRequired); XCTAssertEqual(fibo.variants, [.q8])
@@ -196,7 +196,7 @@ final class StoreJobTests: XCTestCase {
         func ids(_ id: String, _ variant: String? = nil) -> [String]? { ModelNeed.generation(Catalogue.model(id: id)!, variant: variant)?.modelIds }
         XCTAssertEqual(ids("krea-2-turbo"), ["krea-2-turbo"])
         XCTAssertEqual(ids("qwen-image-2.1"), ["qwen-image-2.1"])
-        XCTAssertEqual(ids("ideogram-4"), ["ideogram-4"])
+        XCTAssertEqual(ids("ideogram-4.6-dev"), ["ideogram-4.6-dev"])
         XCTAssertEqual(ids("moss-image"), ["moss-image-sft"])
         XCTAssertEqual(ids("flux-3-image-klein"), ["flux-3-image-klein"])
         XCTAssertEqual(ids("fibo-2", "dev"), ["fibo-2-dev"])
@@ -256,22 +256,67 @@ final class StoreJobTests: XCTestCase {
         await rig.queue.shutdown()
     }
 
-    func testGoldenJobMossAndIdeogram() async throws {
+    func testGoldenJobMossAndIdeogram46() async throws {
         let env = try await TestStoreEnv.make(); defer { env.cleanUp() }
         try await env.install("moss-image-sft")
-        try await env.install("ideogram-4")
+        try await env.install("ideogram-4.6-dev")
         try await env.install("gemma-4-e4b-it")
         let rig = try makeRig(env)
         let moss = try await run(rig, model: "moss-image")
         XCTAssertEqual(moss.status, .completed, moss.error ?? "")
-        // Ideogram 4 always goes through the rewriter first (a JSON caption), so the log holds a rewrite and then the generate
-        let ideo = try await run(rig, model: "ideogram-4")
+        // Ideogram 4.6 Dev with Enhance on goes through the rewriter first (a JSON caption), then the generate
+        let ideo = try await run(rig, model: "ideogram-4.6-dev", params: GenerationParams(enhance: true))
         XCTAssertEqual(ideo.status, .completed, ideo.error ?? "")
         let reqs = try rig.requests()
         XCTAssertEqual(reqs.map { $0["cmd"] as? String }, ["generate", "rewrite", "generate"])
         try assertGolden(try jobShape(reqs[0], env: env), "moss-text-to-image")
         try assertGolden(try jobShape(reqs[1], env: env), "rewrite-gemma")
-        try assertGolden(try jobShape(reqs[2], env: env), "ideogram4-text-to-image")
+        try assertGolden(try jobShape(reqs[2], env: env), "ideogram46-text-to-image")
+        await rig.queue.shutdown()
+    }
+
+    func testIdeogram46WithoutEnhanceSendsThePlainPromptAndNoRewrite() async throws {
+        let env = try await TestStoreEnv.make(); defer { env.cleanUp() }
+        try await env.install("ideogram-4.6-dev")
+        let rig = try makeRig(env)
+        let gen = try await run(rig, model: "ideogram-4.6-dev")
+        XCTAssertEqual(gen.status, .completed, gen.error ?? "")
+        let reqs = try rig.requests()
+        XCTAssertEqual(reqs.map { $0["cmd"] as? String }, ["generate"], "plain text goes to the engine as written")
+        XCTAssertEqual(reqs[0]["prompt"] as? String, "a red mug")
+        XCTAssertEqual(reqs[0]["family"] as? String, "ideogram46")
+        XCTAssertNil(reqs[0]["steps"], "the preset sets the 12 steps; the engine refuses `steps`")
+        XCTAssertNil(reqs[0]["negativePrompt"])
+        await rig.queue.shutdown()
+    }
+
+    func testIdeogram46EditSendsReferencesAndSkipsTheCaptionRewrite() async throws {
+        let env = try await TestStoreEnv.make(); defer { env.cleanUp() }
+        try await env.install("ideogram-4.6-dev")
+        try await env.install("gemma-4-e4b-it")
+        let rig = try makeRig(env)
+        try writePNG(to: rig.paths.imageURL("ref-a.png")); try writePNG(to: rig.paths.imageURL("ref-b.png"))
+        // Enhance is on, yet the edit keeps the user's words: the rewriter writes the text-to-image caption, not an `instruction_caption`
+        let gen = try await run(rig, model: "ideogram-4.6-dev",
+                                params: GenerationParams(referenceImages: ["ref-a.png", "ref-b.png"], enhance: true),
+                                context: "ref-a.png", kind: "edit")
+        XCTAssertEqual(gen.status, .completed, gen.error ?? "")
+        let reqs = try rig.requests()
+        XCTAssertEqual(reqs.map { $0["cmd"] as? String }, ["generate"])
+        XCTAssertEqual((reqs[0]["references"] as? [String])?.count, 2)
+        XCTAssertEqual(reqs[0]["prompt"] as? String, "a red mug")
+        await rig.queue.shutdown()
+    }
+
+    func testAJobOfTheReplacedIdeogram4FailsThroughTheUnknownModelPath() async throws {
+        let env = try await TestStoreEnv.make(); defer { env.cleanUp() }
+        let rig = try makeRig(env)
+        let gen = try await run(rig, model: "ideogram-4")
+        XCTAssertEqual(gen.status, .failed)
+        XCTAssertEqual(gen.error, "Unknown model 'ideogram-4'. Ideogram 4 was replaced by Ideogram 4.6 Dev")
+        XCTAssertTrue(try rig.requests().isEmpty, "no request reached the engine")
+        XCTAssertNil(Catalogue.model(id: "ideogram-4"))
+        XCTAssertNil(Catalogue.replacementNote(forModelID: "krea-2-turbo"))
         await rig.queue.shutdown()
     }
 

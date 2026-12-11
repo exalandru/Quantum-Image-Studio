@@ -20,7 +20,7 @@ public enum RewriteVerificationResult: Equatable, Sendable {
 /// Pure-function output guarantees for the prompt rewriter:
 /// 1. Strip a single surrounding markdown code fence before verifying.
 /// 2. Reject `<think>` leaks, residual fences, or conversational preambles.
-/// 3. Ideogram 4 captions pass `Ideogram4CaptionVerifier` and are normalized.
+/// 3. Ideogram 4.6 captions pass `Ideogram46CaptionVerifier` and are normalized.
 /// 4. Qwen-Image 2.1 `{"rewritten_prompt": ...}` JSON wrapper is unwrapped cleanly.
 /// 5. Every quoted string (`"…"`, `“…”`, `«…»`) in the user prompt appears verbatim in the output.
 /// 6. Output is in English (exact stop-word check from `tools/bench/enhance_eval.py`).
@@ -179,7 +179,15 @@ public enum RewriteGuarantees {
         return (trimmed, nil)
     }
 
-    /// Extracts human-readable prose fields from an Ideogram 4 JSON caption for language verification.
+    /// The caption as one compact JSON line with its key order kept (`json.dumps(ensure_ascii=False, separators=(",", ":"))`); the text
+    /// itself when it does not parse (a caption that passed its verifier always does).
+    public static func ideogramCompactCaption(_ jsonText: String) -> String {
+        var parser = OrderedJSONParser(jsonText.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard let parsed = try? parser.parse() else { return jsonText }
+        return parsed.serializedCompact()
+    }
+
+    /// Extracts human-readable prose fields from an Ideogram JSON caption for language verification.
     public static func ideogramProseForLanguageCheck(_ jsonText: String) -> String {
         guard let data = jsonText.data(using: .utf8),
               let raw = try? JSONSerialization.jsonObject(with: data),
@@ -254,14 +262,12 @@ public enum RewriteGuarantees {
         let englishCheckText: String
 
         switch target {
-        case .ideogram4:
-            let verifier = Ideogram4CaptionVerifier()
-            let captionErrors = verifier.verifyRaw(stripped)
+        case .ideogram46:
+            let captionErrors = Ideogram46CaptionVerifier().verifyRaw(stripped)
             if !captionErrors.isEmpty {
                 return .invalid(reasons: captionErrors)
             }
-            let prepared = Ideogram4Caption.prepare(stripped)
-            finalOutput = prepared.prompt
+            finalOutput = ideogramCompactCaption(stripped)
             englishCheckText = ideogramProseForLanguageCheck(finalOutput)
 
         case .fibo2:
@@ -311,7 +317,7 @@ public enum RewriteGuarantees {
     public static func buildRetryMessage(target: RewriteTarget, reasons: [String]) -> String {
         let summary = reasons.map { "- \($0)" }.joined(separator: "\n")
         switch target {
-        case .ideogram4:
+        case .ideogram46:
             return """
             Your JSON caption failed validation with these errors:
             \(summary)

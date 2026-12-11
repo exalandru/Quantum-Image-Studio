@@ -688,7 +688,7 @@ private final class Flux2Encoder {
 
 /// FLUX.2 AutoencoderKL (both encoder and decoder) matching `mflux/models/flux2/model/flux2_vae/vae.py`.
 ///
-/// Weights are loaded in `bfloat16` (matching `Ideogram4WeightDefinition` with `precision=mx.bfloat16`).
+/// Weights are loaded in `bfloat16`.
 /// GroupNorm layers execute in `float32` and cast back to `bfloat16` exactly as in mflux.
 public final class Flux2VAE {
     public static let latentChannels: Int = 32

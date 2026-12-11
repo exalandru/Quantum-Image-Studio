@@ -12,7 +12,6 @@ enum ProtocolErrorCode: String {
 /// Supported model families.
 enum EngineFamily: String, CaseIterable {
     case krea2 = "krea2"
-    case ideogram4 = "ideogram4"
     case ideogram46 = "ideogram46"
     case h3image = "h3image"
     case qwen21 = "qwen21"
@@ -337,7 +336,7 @@ final class EventWriter {
             "generationTokens": generationTokens,
             "retried": retried,
         ]
-        if target == .ideogram4 {
+        if target == .ideogram46 {
             payload["caption"] = output
         } else {
             payload["prompt"] = output
@@ -578,27 +577,6 @@ enum RequestValidator {
                     throw RequestValidationError(id: id, code: .invalid, message: "krea2 sampler must be 'er_sde' or 'euler'")
                 }
                 sampler = parsedSampler
-            }
-
-        case .ideogram4:
-            do {
-                try Ideogram4LatentCreator.validateDimensions(width: width, height: height)
-            } catch {
-                throw RequestValidationError(id: id, code: .invalid, message: "\(error)")
-            }
-            if prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                throw RequestValidationError(id: id, code: .invalid, message: "ideogram4 prompt must not be empty")
-            }
-            if let rawPreset = obj["preset"] {
-                guard let p = rawPreset as? String else {
-                    throw RequestValidationError(id: id, code: .invalid, message: "ideogram4 preset must be a string")
-                }
-                do {
-                    let resolved = try Ideogram4SamplerPreset.named(p)
-                    preset = resolved.name
-                } catch {
-                    throw RequestValidationError(id: id, code: .invalid, message: "\(error)")
-                }
             }
 
         case .ideogram46:
@@ -851,7 +829,7 @@ enum RequestValidator {
                 // No count limit: the model's limit is a token budget (20 480, checked below). The array bound is the number of
                 // smallest references (256 x 256 = 8 x 8 tokens) that fit in it.
                 maxRefs = Ideogram46Limits.default.maxReferenceTokens / 64
-            case .krea2, .ideogram4, .h3image, .anima, .moss, .ltx25:
+            case .krea2, .h3image, .anima, .moss, .ltx25:
                 throw RequestValidationError(
                     id: id,
                     code: .invalid,
@@ -1210,19 +1188,6 @@ enum RequestValidator {
                 code: .invalid,
                 message: "ideogram46 has no 'root' form: pass the converted model as weights.models (upstream files are converted first)"
             )
-
-        case .ideogram4:
-            let paths = Ideogram4ModelPaths(snapshotRoot: rootURL)
-            let required: [(String, String)] = [
-                ("conditional_transformer", paths.conditionalTransformerURL.path),
-                ("unconditional_transformer", paths.unconditionalTransformerURL.path),
-                ("text_encoder", paths.textEncoderURL.path),
-                ("tokenizer", paths.tokenizerDirectory.appendingPathComponent("tokenizer.json").path),
-                ("vae", paths.vaeURL.path),
-            ]
-            for (label, path) in required where !fileExists(path) {
-                throw RequestValidationError(id: id, code: .weights, message: "missing ideogram4 \(label) weights: \(path)")
-            }
 
         case .h3image:
             if let te = textEncoderPath, !isDirectory(te) {

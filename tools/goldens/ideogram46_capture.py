@@ -13,7 +13,7 @@ Reference: github.com/ideogram-oss/ideogram4.6 @ 8d4685de (src/ideogram4/*), wei
 directory (`--weights`). Nothing here touches the network.
 
 Method. The reference pipeline is run unmodified; its methods are wrapped to record what goes in and out (the same pattern as
-`ideogram4_capture.py`, which wraps mflux). Tensors are written as float32 / int64 safetensors (`save_file`, contiguous), except PNGs.
+the capture scripts of the other families, which wrap mflux). Tensors are written as float32 / int64 safetensors (`save_file`, contiguous), except PNGs.
 
 Parts (`--part`, repeatable or `all`):
   prompt   token ids, text positions, position ids, segment ids, indicator for a text-to-image prompt and for an edit prompt with two references

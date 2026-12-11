@@ -1,6 +1,6 @@
 {
   "cmd" : "rewrite",
-  "target" : "ideogram4",
+  "target" : "ideogram46",
   "weights" : {
     "models" : [
       {

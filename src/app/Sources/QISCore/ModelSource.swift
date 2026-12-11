@@ -42,7 +42,7 @@ public struct ModelNeed: Hashable, Sendable {
     public static func generation(_ model: ModelEntry, variant: String?) -> ModelNeed? {
         switch model.family {
         case .krea2: return ModelNeed(modelIds: ["krea-2-turbo"], title: model.label)
-        case .ideogram4: return ModelNeed(modelIds: ["ideogram-4"], title: model.label)
+        case .ideogram46: return ModelNeed(modelIds: ["ideogram-4.6-dev"], title: model.label)
         case .qwen21: return ModelNeed(modelIds: ["qwen-image-2.1"], title: model.label)
         case .flux3: return ModelNeed(modelIds: ["flux-3-image-klein"], title: model.label)
         case .moss: return ModelNeed(modelIds: ["moss-image-sft"], title: model.label)

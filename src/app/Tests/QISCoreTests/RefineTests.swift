@@ -118,7 +118,7 @@ final class RefineTests: XCTestCase {
         XCTAssertEqual(animaDecoded.initImage, EngineGenerateInit(image: "/tmp/source.png", strength: 0.7))
 
         // Refusal for non-img2img models
-        for unsupportedID in ["qwen-image-2.1", "flux-3-image-klein", "ideogram-4", "h3-image"] {
+        for unsupportedID in ["qwen-image-2.1", "flux-3-image-klein", "ideogram-4.6-dev", "h3-image"] {
             let entry = try XCTUnwrap(Catalogue.model(id: unsupportedID)).runnableCopy
             XCTAssertThrowsError(
                 try Catalogue.buildGenerateRequest(
@@ -197,7 +197,7 @@ final class RefineTests: XCTestCase {
             ("anima-turbo", true),
             ("qwen-image-2.1", false),
             ("flux-3-image-klein", false),
-            ("ideogram-4", false),
+            ("ideogram-4.6-dev", false),
             ("h3-image", false),
             ("realesrgan-x4plus", false),
             ("realesrgan-x4plus-anime", false),

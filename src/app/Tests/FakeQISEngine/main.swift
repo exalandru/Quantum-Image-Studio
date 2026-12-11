@@ -147,7 +147,7 @@ emit([
     "event": "ready",
     "protocol": 1,
     "pid": Int(getpid()),
-    "families": ["krea2", "ideogram4", "h3image", "qwen21", "flux3", "anima", "ltx25"],
+    "families": ["krea2", "ideogram46", "h3image", "qwen21", "flux3", "anima", "ltx25"],
 ])
 
 let cond = NSCondition()
@@ -662,7 +662,7 @@ while true {
                 "generationTokens": 80,
                 "retried": false,
             ]
-            if target == "ideogram4" {
+            if target == "ideogram46" {
                 let caption = rewriteCustomOutput ?? """
                 {"high_level_description":"A rich editorial scene of \(prompt) in warm natural light.","style_description":{"aesthetics":"clean natural photography","lighting":"soft daylight","photo":"50mm lens","medium":"photograph"},"compositional_deconstruction":{"background":"A softly blurred studio backdrop.","elements":[{"type":"obj","desc":"The main subject of \(prompt)."}]}}
                 """

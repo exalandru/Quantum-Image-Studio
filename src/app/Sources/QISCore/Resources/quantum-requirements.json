@@ -29,13 +29,13 @@
       "role": "Text to image and reference-image edits · 7B image model + 8B text encoder"
     },
     {
-      "modelId": "ideogram-4",
+      "modelId": "ideogram-4.6-dev",
       "minRelease": 1,
       "defaultVariant": "q8",
       "optional": true,
       "section": "Image models",
       "sectionHint": "install the ones you create with",
-      "role": "Typography and layout · structured JSON captions"
+      "role": "Typography and layout, text to image and reference-image edits · 9B image model + 8B text encoder"
     },
     {
       "modelId": "minimax-h3-image",
@@ -110,7 +110,7 @@
       "defaultVariant": "q8",
       "optional": true,
       "section": "Enhance",
-      "role": "Prompt rewriter for Enhance and Ideogram captions"
+      "role": "Prompt rewriter for Enhance (writes the JSON caption of Ideogram 4.6 Dev)"
     }
   ]
 }

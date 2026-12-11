@@ -14,6 +14,8 @@ the edit prompt's user message lists `REFERENCE IMAGE ASPECT RATIOS:` then `USER
 reference strips (`strip_aspect_ratio_and_bboxes`) before the caption reaches the pipeline; the edit output keeps only `instruction_caption`
 (`extract_instruction_caption`).
 
-Not wired into `qis-engine rewrite` (no `RewriteTarget` for `ideogram46`): the text-to-image prompt needs an aspect-ratio input the `rewrite`
-request does not have, and the edit prompt needs the reference images in a vision-language model (the Gemma rewriter is text-only). Both are
-protocol/model decisions outside track I2.
+These two reference prompts are not wired into `qis-engine rewrite`: the text-to-image prompt needs an aspect-ratio input the `rewrite`
+request does not have, and the edit prompt needs the reference images in a vision-language model (the Gemma rewriter is text-only).
+The `ideogram46` rewrite target instead writes the text-to-image caption schema from `ideogram46-caption.txt` (the Gemma system prompt
+that wrote Ideogram 4 captions, the same schema; output checked by `Ideogram46CaptionVerifier`) or by Stylus (`Target: ideogram-4.6`).
+An edit (reference images) is never rewritten: the app sends it as the user wrote it.

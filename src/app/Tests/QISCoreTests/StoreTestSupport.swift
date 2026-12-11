@@ -165,7 +165,7 @@ final class TestStoreEnv {
         }
         try image("krea-2-turbo", "Krea 2 Turbo")
         try image("qwen-image-2.1", "Qwen-Image 2.1")
-        try image("ideogram-4", "Ideogram 4", extra: [("unconditional_transformer", "unconditional_transformer/diffusion_pytorch_model-00001-of-00002.safetensors")])
+        try image("ideogram-4.6-dev", "Ideogram 4.6 Dev")
         try image("fibo-2-dev", "Fibo 2.0 Dev")
         try image("fibo-2-edit-turbo", "Fibo 2.0 Edit Turbo")
         try image("moss-image-sft", "MOSS-Image SFT", release: 2)

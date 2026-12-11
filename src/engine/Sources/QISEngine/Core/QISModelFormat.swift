@@ -4,7 +4,6 @@ import MLX
 /// Supported diffusion model families in `QISEngine`.
 public enum QISModelFamily: String, Codable, CaseIterable, Sendable {
     case krea2 = "krea2"
-    case ideogram4 = "ideogram4"
     case ideogram46 = "ideogram46"
     case h3image = "h3image"
     case qwen21 = "qwen21"
@@ -50,7 +49,7 @@ public enum QISQuantizationPredicate {
         switch family {
         case .anima:
             return AnimaConstants.allowedQuantizationBits
-        case .krea2, .ideogram4, .ideogram46, .h3image, .qwen21, .flux3, .fibo2, .moss, .ltx25:
+        case .krea2, .ideogram46, .h3image, .qwen21, .flux3, .fibo2, .moss, .ltx25:
             return supportedBits
         }
     }
@@ -92,12 +91,6 @@ public enum QISQuantizationPredicate {
             preconditionFailure("MLX affine quantization must produce biases")
         }
         return (wq, scales, qBiases)
-    }
-
-    /// Dequantizes an Ideogram 4 FP8 (E4M3) weight + per-row scale to `bfloat16`,
-    /// matching `Fp8Linear.callAsFunction` exactly.
-    public static func dequantizeFP8(weight: MLXArray, weightScale: MLXArray) -> MLXArray {
-        fromFP8(weight, dtype: .bfloat16) * weightScale.asType(.bfloat16).expandedDimensions(axis: 1)
     }
 
     /// Returns whether a tensor `(key, shape)` in `(family, component)` should be affine-quantized.
@@ -170,29 +163,14 @@ public enum QISQuantizationPredicate {
                     || key.hasPrefix("token_refiner.refiner_blocks.")
 
             case .ideogram46:
-                // Ideogram 4 exclusions plus the reference path (plan I-D2): `reference_latent_indicator.` is an Embedding(2, 4608) with a
+                // Keep the embedding table (`embed_image_indicator.`), input proj, timestep embedding, AdaLN proj and output head in bfloat16,
+                // plus the reference path (plan I-D2): `reference_latent_indicator.` is an Embedding(2, 4608) with a
                 // `.weight` key and 4608 % 64 == 0, so without this entry it would be quantized and the lookup would break;
                 // `ref_latent_proj.` (512 -> 4608, 4.7 MB in bf16) stays bf16. Attention is already fused (`attention.qkv`, `attention.o`).
                 let excluded = [
                     "embed_image_indicator.",
                     "reference_latent_indicator.",
                     "ref_latent_proj.",
-                    "input_proj.",
-                    "t_embedding.",
-                    "adaln_proj.",
-                    "final_layer.",
-                ]
-                if excluded.contains(where: { key.hasPrefix($0) }) {
-                    return false
-                }
-                return true
-
-            case .ideogram4:
-                // Keep embedding table (`embed_image_indicator.`), input proj (`input_proj.`),
-                // timestep embedding (`t_embedding.`), AdaLN proj (`adaln_proj.`), and output
-                // head (`final_layer.`) in bfloat16.
-                let excluded = [
-                    "embed_image_indicator.",
                     "input_proj.",
                     "t_embedding.",
                     "adaln_proj.",

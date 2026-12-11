@@ -60,9 +60,8 @@ public enum LatentPreview {
     public static func rgbMap(for family: QISModelFamily) -> LatentRGBMap {
         switch family {
         case .krea2: return krea2
-        case .ideogram4: return ideogram4
-        // Same VAE latent statistics as Ideogram 4; map not refitted on 4.6 outputs (refit with `fit_latent_rgb.py` on 4.6 goldens).
-        case .ideogram46: return ideogram4
+        // Fitted on Ideogram 4 outputs (same VAE latent statistics); not refitted on 4.6 outputs (refit with `fit_latent_rgb.py` on 4.6 goldens).
+        case .ideogram46: return ideogram46
         case .h3image: return h3image
         case .qwen21: return qwen21
         case .flux3: return flux3
@@ -170,7 +169,7 @@ public enum LatentPreview {
     )
 
     // Fitted on $QUANTUM_DEV_DATA/QIS/goldens/ideogram4 (N=4096, C=32): RMSE=0.0773 (19.7/255), MAE=0.0568 (14.5/255), R^2=0.8787
-    public static let ideogram4 = LatentRGBMap(
+    public static let ideogram46 = LatentRGBMap(
         channels: 32,
         weights: [
             // R

@@ -25,7 +25,6 @@ OUT_JSON = REPO_ROOT / "src/app/Sources/QISCore/Resources/footprints.json"
 
 FAMILY_TO_MODEL_ID = {
     "krea2": "krea-2-turbo",
-    "ideogram4": "ideogram-4",
     "h3image": "h3-image",
     "qwen21": "qwen-image-2.1",
     "flux3": "flux-3-image-klein",
@@ -36,7 +35,6 @@ FAMILY_TO_MODEL_ID = {
 
 DEFAULT_RES = {
     "krea2": 1024,
-    "ideogram4": 1024,
     "h3image": 2048,
     "qwen21": 1024,
     "flux3": 1024,
@@ -47,7 +45,6 @@ DEFAULT_RES = {
 
 ALLOWED_BITS = {
     "krea2": (8, 6, 4),
-    "ideogram4": (8, 6, 4),
     "h3image": (8, 6, 4),
     "qwen21": (8, 6, 4),
     "flux3": (8, 6, 4),
@@ -108,18 +105,6 @@ def max_measured_footprint(runs: dict, family: str, bits: int, res: int) -> floa
         if k.startswith(prefix) and isinstance(v.get("footprint_gb"), (int, float))
     ]
     return max(vals) if vals else None
-
-
-def estimate_ideogram4(bits: int, q8_bytes: int, q8_peak_gb: float) -> tuple[int, float]:
-    # Ideogram 4 keeps dual transformers + VAE resident during denoising; text encoder is released first.
-    # Unquantized portion (VAE 0.17 GB + non-quantized heads/embeddings ~0.50 GB) = 0.67 GB.
-    unquant_bytes = 670_000_000
-    quant_q8_bytes = max(0, q8_bytes - unquant_bytes)
-    scale = (bits + 0.5) / 8.5
-    est_bytes = int(round(unquant_bytes + quant_q8_bytes * scale))
-    non_weight_overhead_gb = q8_peak_gb - (q8_bytes / 1e9)
-    est_peak_gb = round((est_bytes / 1e9) + non_weight_overhead_gb, 2)
-    return est_bytes, est_peak_gb
 
 
 def estimate_qwen21(bits: int, md_row: dict[str, float]) -> tuple[int, float]:
@@ -253,12 +238,7 @@ def main() -> None:
                     "measured": True,
                 }
             else:
-                if family == "ideogram4":
-                    q8_bytes = int(convs["ideogram4/q8"]["bytes"])
-                    q8_peak = max_measured_footprint(runs, "ideogram4", 8, res)
-                    assert q8_peak is not None
-                    est_bytes, est_peak = estimate_ideogram4(bits, q8_bytes, q8_peak)
-                elif family == "qwen21":
+                if family == "qwen21":
                     est_bytes, est_peak = estimate_qwen21(bits, md[("qwen21", res)])
                 elif family == "h3image":
                     q4_bytes = int(convs["h3image/q4"]["bytes"])

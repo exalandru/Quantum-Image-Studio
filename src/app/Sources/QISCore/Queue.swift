@@ -451,7 +451,8 @@ public final class GenerationQueue: @unchecked Sendable {
 
         // 1. Validate model in catalogue
         guard let model = Catalogue.model(id: runningJob.modelID) else {
-            finish(id: runningJob.id, status: .failed, error: "Unknown model '\(runningJob.modelID)'")
+            let replaced = Catalogue.replacementNote(forModelID: runningJob.modelID).map { ". \($0)" } ?? ""
+            finish(id: runningJob.id, status: .failed, error: "Unknown model '\(runningJob.modelID)'\(replaced)")
             return
         }
         guard model.status == .available else {
@@ -543,15 +544,12 @@ public final class GenerationQueue: @unchecked Sendable {
             resolvedReferences = refPaths
         }
 
-        // 5. Optional / required prompt rewrite phase (single job: rewrite -> generate)
-        let isIdeogram = model.family == .ideogram4
-        let ideogramAlreadyJSON = isIdeogram && IdeogramCaptionHelper.isValidCaptionJSON(runningJob.prompt)
-        let needsRewrite: Bool
-        if isIdeogram {
-            needsRewrite = !ideogramAlreadyJSON
-        } else {
-            needsRewrite = (runningJob.params.enhance == true)
-        }
+        // 5. Optional prompt rewrite phase (single job: rewrite -> generate). An Ideogram caption that is already valid JSON is
+        // sent as written, and an Ideogram 4.6 edit (reference images) is sent as written too: its caption has another schema.
+        let ideogramAlreadyJSON = model.family == .ideogram46 && IdeogramCaptionHelper.isValidCaptionJSON(runningJob.prompt)
+        let needsRewrite = runningJob.params.enhance == true
+            && !ideogramAlreadyJSON
+            && Catalogue.enhanceApplies(to: model, hasReferences: resolvedReferences != nil)
 
         let expectedSteps: Int
         if let initImg = resolvedInit {
@@ -571,15 +569,12 @@ public final class GenerationQueue: @unchecked Sendable {
             let rewriteIdea = KreaStyleCatalogue.bundled.jobPrompt(runningJob.prompt, applied: effectiveStyles)
             switch await runRewritePhase(
                 job: runningJob, target: model.family.rawValue, idea: rewriteIdea, imageCount: count,
-                steps: expectedSteps, isVideo: false, required: isIdeogram, durationSeconds: nil
+                steps: expectedSteps, isVideo: false, durationSeconds: nil
             ) {
             case .rewritten(let text): effectivePrompt = text
             case .unchanged: break
             case .cancelled:
                 finish(id: runningJob.id, status: .cancelled, error: nil)
-                return
-            case .failed(let message):
-                finish(id: runningJob.id, status: .failed, error: message)
                 return
             }
         }
@@ -610,7 +605,7 @@ public final class GenerationQueue: @unchecked Sendable {
                 references: resolvedReferences,
                 preview: true
             )
-        case .ideogram4:
+        case .ideogram46:
             genParams = GenerationParameters(
                 requestID: runningJob.id,
                 prompt: effectivePrompt,
@@ -799,14 +794,12 @@ public final class GenerationQueue: @unchecked Sendable {
         /// The job goes on with the user's prompt; the reason is stored as the job's `rewriteError` when there is one.
         case unchanged
         case cancelled
-        /// A required rewrite (Ideogram 4) failed: the job's failure message.
-        case failed(String)
     }
 
     /// The `rewrite` request of a job, before its `generate`: the custom folder rewriter when the Settings toggle is on, the
-    /// store Gemma otherwise. The caller holds the GPU slot. `required` jobs fail instead of continuing with the user's prompt.
+    /// store Gemma otherwise. The caller holds the GPU slot. A rewrite that cannot run or fails leaves the job on the user's prompt.
     private func runRewritePhase(
-        job: Generation, target: String, idea: String, imageCount: Int, steps: Int, isVideo: Bool, required: Bool,
+        job: Generation, target: String, idea: String, imageCount: Int, steps: Int, isVideo: Bool,
         durationSeconds: Double?
     ) async -> RewritePhase {
         if lock.withLock({ cancelledActiveID == job.id }) { return .cancelled }
@@ -839,7 +832,7 @@ public final class GenerationQueue: @unchecked Sendable {
         }
         guard rewriterReady else {
             record(nil, error: unavailableReason)
-            return required ? .failed("Enhance failed: \(unavailableReason)") : .unchanged
+            return .unchanged
         }
 
         progress(loading: nil)
@@ -867,7 +860,7 @@ public final class GenerationQueue: @unchecked Sendable {
             if let l = rewriterLease { await l.release(); rewriterLease = nil }
             let msg = error.localizedDescription
             record(nil, error: msg)
-            return required ? .failed("Enhance failed: \(msg)") : .unchanged
+            return .unchanged
         }
         // The warm engine keeps the rewriter loaded after a good rewrite: its lease stays until it unloads (I5).
         if let l = rewriterLease {
@@ -882,7 +875,7 @@ public final class GenerationQueue: @unchecked Sendable {
             return .cancelled
         case .error(_, let message), .died(let message, _, _):
             record(nil, error: message)
-            return required ? .failed("Enhance failed: \(message)") : .unchanged
+            return .unchanged
         }
     }
 
@@ -973,15 +966,12 @@ public final class GenerationQueue: @unchecked Sendable {
         if runningJob.params.enhance == true {
             switch await runRewritePhase(
                 job: runningJob, target: model.family.rawValue, idea: runningJob.prompt, imageCount: count, steps: spec.totalSteps,
-                isVideo: true, required: false, durationSeconds: spec.seconds(frames: frames)
+                isVideo: true, durationSeconds: spec.seconds(frames: frames)
             ) {
             case .rewritten(let text): effectivePrompt = text
             case .unchanged: break
             case .cancelled:
                 finish(id: runningJob.id, status: .cancelled, error: nil)
-                return
-            case .failed(let message):
-                finish(id: runningJob.id, status: .failed, error: message)
                 return
             }
             if lock.withLock({ cancelledActiveID == runningJob.id }) {
