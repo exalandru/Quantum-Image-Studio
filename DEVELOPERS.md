@@ -52,6 +52,18 @@ README screenshots (`assets/screenshots/*.png`) are captured from a COPY of a re
 `QIS_DATA_ROOT=<copy> qis-verify --readme-shots "<project title prefix>" <out-dir>` writes `prompts.png`, `gallery.png`
 and `light-table.png` at 1440x900 for the matching project with the most generations.
 
+## Content filter (ADR 0008)
+
+Where it runs: the ENGINE scores each output it writes (`QISEngine/ContentFilter`, request field `contentFilter`, `PROTOCOL.md`); the APP decides
+(`QISCore/ContentFilter.swift`): with the filter on, the engine's `out` paths are in `Paths.quarantineDir` (a temp folder, not the library), a
+passing output is moved into `images/` / `clips/`, a flagged or unchecked one stays in quarantine and in `Store.held` (memory, never the
+database) until "Show anyway" (`Store.revealImage` / `revealClip`). On by default for every model; Settings turns it off except for the
+models of `ContentFilterPolicy.requiredModelIDs` / `requiredFamilies` (Krea 2 + styles, FLUX.3 klein, Ideogram 4.6). Debug builds only:
+`QUANTUM_CONTENT_FILTER=off` bypasses it. The classifier is the store model `content-filter-freepik` (required in `quantum-requirements.json`).
+Tests: `ContentFilterTests` (app, FakeQISEngine verdicts via `FAKE_ENGINE_CF_FLAG_SEEDS` / `FAKE_ENGINE_CF_MODE`) and `ContentFilterRunnerTests`
+(engine; the real-weights smoke needs `QUANTUM_CF_WEIGHTS` or the staged store model). Older queue tests build their queue with
+`GenerationQueue.unfiltered(...)`. Screenshots of the states: `QP_STORE_ROOT=<temp> QIS_QDS_PLAYGROUND_DIR=<empty dir> qis-verify --filter-shots <out-dir>`.
+
 ## Real-weight tests
 
 One data root, `$QUANTUM_DEV_DATA/QIS`; every default has one variable (`src/engine/Tests/QISTestSupport/RealWeights.swift` is the only place that knows the layout):

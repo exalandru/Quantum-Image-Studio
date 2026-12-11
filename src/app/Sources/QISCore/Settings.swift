@@ -94,6 +94,9 @@ public struct Settings: Codable, Equatable, Sendable {
     public var composerEnhance: Bool
     /// Persisted project sidebar width (points, expanded state). `nil` = `defaultSidebarWidth`.
     public var sidebarWidth: Double?
+    /// ADR 0008 Am. 3: the content filter blurs flagged outputs. On by default; a models whose licence requires it (`ContentFilterPolicy`)
+    /// ignores this switch.
+    public var contentFilterEnabled: Bool
     public var unknownFields: [String: JSONValue]
 
     public init(
@@ -108,6 +111,7 @@ public struct Settings: Codable, Equatable, Sendable {
         composerStyles: [AppliedStyle] = [],
         composerEnhance: Bool = false,
         sidebarWidth: Double? = nil,
+        contentFilterEnabled: Bool = true,
         unknownFields: [String: JSONValue] = [:]
     ) {
         self.engineIdleSeconds = engineIdleSeconds
@@ -121,6 +125,7 @@ public struct Settings: Codable, Equatable, Sendable {
         self.composerStyles = composerStyles
         self.composerEnhance = composerEnhance
         self.sidebarWidth = sidebarWidth
+        self.contentFilterEnabled = contentFilterEnabled
         self.unknownFields = unknownFields
     }
 
@@ -139,6 +144,7 @@ public struct Settings: Codable, Equatable, Sendable {
         case composerStyles
         case composerEnhance
         case sidebarWidth
+        case contentFilterEnabled
     }
 
     public init(from decoder: Decoder) throws {
@@ -192,6 +198,10 @@ public struct Settings: Codable, Equatable, Sendable {
             Double.self,
             forKey: DynamicCodingKey(stringValue: KnownKey.sidebarWidth.rawValue)
         )
+        self.contentFilterEnabled = try container.decodeIfPresent(
+            Bool.self,
+            forKey: DynamicCodingKey(stringValue: KnownKey.contentFilterEnabled.rawValue)
+        ) ?? true
 
         var extras: [String: JSONValue] = [:]
         for key in container.allKeys where !knownSet.contains(key.stringValue) && !Settings.retiredKeys.contains(key.stringValue) {
@@ -234,6 +244,7 @@ public struct Settings: Codable, Equatable, Sendable {
         if let sidebarWidth {
             try container.encode(sidebarWidth, forKey: DynamicCodingKey(stringValue: KnownKey.sidebarWidth.rawValue))
         }
+        try container.encode(contentFilterEnabled, forKey: DynamicCodingKey(stringValue: KnownKey.contentFilterEnabled.rawValue))
     }
 
     /// Loads settings from `url`, returning defaults if the file does not exist.

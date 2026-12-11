@@ -101,7 +101,7 @@ final class EngineHostAndQueueTests: XCTestCase {
             ]
         ))
         let store = try Store(paths: paths)
-        let queue = GenerationQueue(store: store, engine: host, models: env.source)
+        let queue = GenerationQueue.unfiltered(store: store, engine: host, models: env.source)
 
         let progressLock = NSLock()
         var observedProgress: [QueueProgress] = []
@@ -210,7 +210,7 @@ final class EngineHostAndQueueTests: XCTestCase {
             ]
         ))
         let store = try Store(paths: paths)
-        let queue = GenerationQueue(store: store, engine: host, models: env.source)
+        let queue = GenerationQueue.unfiltered(store: store, engine: host, models: env.source)
 
         let enteredSecondImage = expectation(description: "entered image index 1")
         enteredSecondImage.assertForOverFulfill = false
@@ -291,7 +291,7 @@ final class EngineHostAndQueueTests: XCTestCase {
             environment: ["FAKE_ENGINE_MODE": "succeed", "FAKE_ENGINE_STEP_DELAY_MS": "30"]
         ))
         let store = try Store(paths: paths)
-        let queue = GenerationQueue(store: store, engine: host, models: env.source)
+        let queue = GenerationQueue.unfiltered(store: store, engine: host, models: env.source)
 
         let firstStarted = expectation(description: "first job started")
         firstStarted.assertForOverFulfill = false
@@ -325,7 +325,7 @@ final class EngineHostAndQueueTests: XCTestCase {
         XCTAssertEqual(try store.getGeneration(id: g2.id)?.status, .queued)
 
         // A new Queue instance reads persisted paused state
-        let queue2 = GenerationQueue(store: store, engine: host, models: env.source)
+        let queue2 = GenerationQueue.unfiltered(store: store, engine: host, models: env.source)
         XCTAssertTrue(queue2.isPaused)
 
         // Resume runs the second job and persists queuePaused = false
@@ -359,7 +359,7 @@ final class EngineHostAndQueueTests: XCTestCase {
             ]
         ))
         let store = try Store(paths: paths)
-        let queue = GenerationQueue(store: store, engine: host, models: env.source)
+        let queue = GenerationQueue.unfiltered(store: store, engine: host, models: env.source)
         try queue.start()
 
         let project = try store.createProject(title: "Respawn")
@@ -483,7 +483,7 @@ final class EngineHostAndQueueTests: XCTestCase {
         )
         try store.transitionGeneration(id: gR.id, to: .running)
 
-        let queue = GenerationQueue(store: store, engine: host, models: env.source)
+        let queue = GenerationQueue.unfiltered(store: store, engine: host, models: env.source)
         let restored = try queue.start()
         XCTAssertEqual(restored.waiting, 2)
         XCTAssertTrue(queue.isPaused)
@@ -509,7 +509,7 @@ final class EngineHostAndQueueTests: XCTestCase {
         let fakeExe = try fakeEngineURL()
         let host = EngineHost(config: EngineHost.Config(executable: fakeExe))
         let store = try Store(paths: paths)
-        let queue = GenerationQueue(store: store, engine: host, models: env.source)
+        let queue = GenerationQueue.unfiltered(store: store, engine: host, models: env.source)
         try queue.start()
 
         let project = try store.createProject(title: "Missing Weights")

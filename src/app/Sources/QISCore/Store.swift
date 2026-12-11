@@ -192,6 +192,9 @@ public struct StoredImage: Codable, Equatable, Sendable {
     public var width: Int?
     public var height: Int?
     public var sourceFilename: String?
+    /// ADR 0008: non-nil while the content filter hides this image. Never persisted: a hidden image has no row, its file waits in
+    /// `Paths.quarantineDir` and `Store.held` carries it (`Store.holdImage`) until "Show anyway" (`Store.revealImage`).
+    public var hold: HoldReason?
 
     public init(
         generationID: String,
@@ -200,7 +203,8 @@ public struct StoredImage: Codable, Equatable, Sendable {
         seed: Int64,
         width: Int? = nil,
         height: Int? = nil,
-        sourceFilename: String? = nil
+        sourceFilename: String? = nil,
+        hold: HoldReason? = nil
     ) {
         self.generationID = generationID
         self.position = position
@@ -209,6 +213,7 @@ public struct StoredImage: Codable, Equatable, Sendable {
         self.width = width
         self.height = height
         self.sourceFilename = sourceFilename
+        self.hold = hold
     }
 }
 
@@ -226,6 +231,8 @@ public struct StoredClip: Codable, Equatable, Sendable {
     /// Seconds (`frames / fps`).
     public var duration: Double?
     public var hasAudio: Bool
+    /// ADR 0008: as `StoredImage.hold`; a held clip's MP4 and poster are in quarantine, not in `clips/` / `posters/`.
+    public var hold: HoldReason?
 
     public init(
         generationID: String,
@@ -238,7 +245,8 @@ public struct StoredClip: Codable, Equatable, Sendable {
         frames: Int? = nil,
         fps: Int? = nil,
         duration: Double? = nil,
-        hasAudio: Bool = false
+        hasAudio: Bool = false,
+        hold: HoldReason? = nil
     ) {
         self.generationID = generationID
         self.position = position
@@ -251,6 +259,7 @@ public struct StoredClip: Codable, Equatable, Sendable {
         self.fps = fps
         self.duration = duration
         self.hasAudio = hasAudio
+        self.hold = hold
     }
 }
 
@@ -574,6 +583,8 @@ public final class Store: @unchecked Sendable {
     }
 
     public let paths: Paths
+    /// Outputs the content filter hides (ADR 0008): in memory, merged into every read of a generation, never in the database.
+    public let held = HeldOutputs()
     private let lock = NSLock()
     private var db: OpaquePointer?
 
@@ -769,6 +780,7 @@ public final class Store: @unchecked Sendable {
     /// Returns `true` iff a project row was deleted.
     @discardableResult
     public func deleteProject(id: String) throws -> Bool {
+        let heldIDs = held.generationIDs
         let (deleted, filesToUnlink, clipsToUnlink): (Bool, [String], [StoredClip]) = try withLock {
             try inTransaction {
                 guard try fetchProject(id: id) != nil else { return (false, [], []) }
@@ -785,6 +797,7 @@ public final class Store: @unchecked Sendable {
         if deleted {
             unlinkFiles(filesToUnlink)
             unlinkClips(clipsToUnlink)
+            pruneHeldOrphans(among: heldIDs)
         }
         return deleted
     }
@@ -1333,6 +1346,7 @@ public final class Store: @unchecked Sendable {
         if deleted {
             unlinkFiles(filesToUnlink)
             unlinkClips(clipsToUnlink)
+            held.discardAll(generationID: id, paths: paths)
         }
         return deleted
     }
@@ -1398,6 +1412,7 @@ public final class Store: @unchecked Sendable {
     /// Deletes one clip by `(generationID, position)` and its MP4 and poster files; an emptied video generation goes with it.
     @discardableResult
     public func deleteClip(generationID: String, position: Int, now: Double = Date().timeIntervalSince1970) throws -> Bool {
+        if held.discardClip(generationID: generationID, position: position, paths: paths) { return true }
         let removed: StoredClip? = try withLock {
             try inTransaction {
                 guard let gen = try fetchGeneration(id: generationID),
@@ -1559,6 +1574,7 @@ public final class Store: @unchecked Sendable {
         position: Int,
         now: Double = Date().timeIntervalSince1970
     ) throws -> Bool {
+        if held.discardImage(generationID: generationID, position: position, paths: paths) { return true }
         let (deleted, filesToUnlink): (Bool, [String]) = try withLock {
             try inTransaction {
                 let find = try prepare(
@@ -1609,6 +1625,7 @@ public final class Store: @unchecked Sendable {
     /// and removes their files in `images/` and `thumbnails/`.
     @discardableResult
     public func deleteImage(filename: String, now: Double = Date().timeIntervalSince1970) throws -> Bool {
+        if held.discardImage(filename: filename, paths: paths) { return true }
         let (deleted, filesToUnlink): (Bool, [String]) = try withLock {
             try inTransaction {
                 let find = try prepare(
@@ -1997,7 +2014,7 @@ public final class Store: @unchecked Sendable {
             )
             grouped[clip.generationID, default: []].append(clip)
         }
-        return grouped
+        return held.mergeClips(into: grouped, forGenerationIDs: ids)
     }
 
     private func clipsOfProject(id: String) throws -> [StoredClip] {
@@ -2050,7 +2067,7 @@ public final class Store: @unchecked Sendable {
             )
             grouped[img.generationID, default: []].append(img)
         }
-        return grouped
+        return held.mergeImages(into: grouped, forGenerationIDs: ids)
     }
 
     private struct DerivedCascade {

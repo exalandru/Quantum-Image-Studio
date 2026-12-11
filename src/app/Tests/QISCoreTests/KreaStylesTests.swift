@@ -183,7 +183,7 @@ final class KreaStylesTests: XCTestCase {
         let host = EngineHost(config: EngineHost.Config(executable: try fakeEngineURL(), logURL: paths.engineLogURL, environment: environment))
         env.source.bind(engine: host)
         let store = try Store(paths: paths)
-        let queue = GenerationQueue(store: store, engine: host, models: env.source, paths: paths)
+        let queue = GenerationQueue.unfiltered(store: store, engine: host, models: env.source, paths: paths)
         try queue.start()
         let project = try store.createProject(title: "Styles")
         return Rig(env: env, store: store, host: host, queue: queue, log: log, projectID: project.id)

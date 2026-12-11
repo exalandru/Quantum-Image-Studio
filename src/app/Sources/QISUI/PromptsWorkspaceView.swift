@@ -490,6 +490,14 @@ private struct ImageTileView: View {
     }
 
     var body: some View {
+        if let reason = item.storedImage.hold {
+            HeldImageTile(app: app, item: item, reason: reason, width: width, height: height)
+        } else {
+            liveBody
+        }
+    }
+
+    private var liveBody: some View {
         ZStack {
             Group {
                 if let nsImg = ImageCache.thumbnail(for: item.storedImage.filename, paths: app.paths) {

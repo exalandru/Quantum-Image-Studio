@@ -34,7 +34,7 @@ final class WanQueueTests: XCTestCase {
         let host = EngineHost(config: EngineHost.Config(executable: try fakeEngineURL(), logURL: paths.engineLogURL,
                                                         environment: ["FAKE_ENGINE_MODE": "succeed", "FAKE_ENGINE_STEP_DELAY_MS": "1", "FAKE_ENGINE_LOG_FILE": log.path]))
         let store = try Store(paths: paths)
-        let queue = GenerationQueue(store: store, engine: host, models: env.source)
+        let queue = GenerationQueue.unfiltered(store: store, engine: host, models: env.source)
         try queue.start()
         let project = try store.createProject(title: "Wan")
         addTeardownBlock { await queue.shutdown(); await env.cleanUp(); try? FileManager.default.removeItem(at: root) }

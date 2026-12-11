@@ -32,9 +32,13 @@ public struct EngineClipResult: Equatable, Sendable {
     public var poster: String?
     public var frames: Int
     public var hasAudio: Bool
+    /// ADR 0008: the content filter's verdict on the clip (nil when the request did not ask for one).
+    public var contentFilter: EngineFilterVerdict?
 
-    public init(clip: Int, seed: UInt64, out: String, poster: String? = nil, frames: Int, hasAudio: Bool) {
+    public init(clip: Int, seed: UInt64, out: String, poster: String? = nil, frames: Int, hasAudio: Bool,
+                contentFilter: EngineFilterVerdict? = nil) {
         self.clip = clip; self.seed = seed; self.out = out; self.poster = poster; self.frames = frames; self.hasAudio = hasAudio
+        self.contentFilter = contentFilter
     }
 }
 
@@ -53,7 +57,8 @@ public enum EngineEvent: Equatable, Sendable {
     case stage(id: String, stage: EngineStage)
     case step(id: String, image: Int, step: Int, steps: Int, seconds: Double)
     case preview(id: String, image: Int, step: Int, steps: Int, path: String)
-    case image(id: String, image: Int, seed: UInt64, out: String, seconds: Double)
+    /// `contentFilter`: the classifier's verdict, present when the request carried a `contentFilter` object (ADR 0008).
+    case image(id: String, image: Int, seed: UInt64, out: String, seconds: Double, contentFilter: EngineFilterVerdict? = nil)
     case done(id: String, width: Int, height: Int, seconds: Double, peakMemoryGB: Double)
     case rewriteDone(
         id: String,
@@ -76,7 +81,10 @@ public enum EngineEvent: Equatable, Sendable {
     case clipStep(id: String, clip: Int, stage: EngineStage, step: Int, steps: Int, seconds: Double)
     /// `step` / `steps` are overall (1...11).
     case clipPreview(id: String, clip: Int, step: Int, steps: Int, path: String)
-    case clip(id: String, clip: Int, seed: UInt64, out: String, poster: String?, seconds: Double, frames: Int, hasAudio: Bool)
+    case clip(
+        id: String, clip: Int, seed: UInt64, out: String, poster: String?, seconds: Double, frames: Int, hasAudio: Bool,
+        contentFilter: EngineFilterVerdict? = nil
+    )
     case videoDone(
         id: String, width: Int, height: Int, frames: Int, fps: Int, seconds: Double, peakMemoryGB: Double, clips: [EngineClipResult]
     )
@@ -159,7 +167,7 @@ public enum EngineEventParser {
                   let out = obj["out"] as? String,
                   let seconds = doubleValue(obj["seconds"])
             else { return nil }
-            return .image(id: id, image: image, seed: seed, out: out, seconds: seconds)
+            return .image(id: id, image: image, seed: seed, out: out, seconds: seconds, contentFilter: EngineFilterVerdict.parse(obj["contentFilter"]))
 
         case "clip":
             guard let id = obj["id"] as? String,
@@ -170,7 +178,8 @@ public enum EngineEventParser {
             else { return nil }
             return .clip(
                 id: id, clip: clip, seed: seed, out: out, poster: obj["poster"] as? String,
-                seconds: doubleValue(obj["seconds"]) ?? 0, frames: frames, hasAudio: (obj["hasAudio"] as? Bool) ?? false
+                seconds: doubleValue(obj["seconds"]) ?? 0, frames: frames, hasAudio: (obj["hasAudio"] as? Bool) ?? false,
+                contentFilter: EngineFilterVerdict.parse(obj["contentFilter"])
             )
 
         case "resident":
@@ -209,7 +218,8 @@ public enum EngineEventParser {
                           let f = intValue(c["frames"])
                     else { return nil }
                     return EngineClipResult(
-                        clip: clip, seed: seed, out: out, poster: c["poster"] as? String, frames: f, hasAudio: (c["hasAudio"] as? Bool) ?? false
+                        clip: clip, seed: seed, out: out, poster: c["poster"] as? String, frames: f, hasAudio: (c["hasAudio"] as? Bool) ?? false,
+                        contentFilter: EngineFilterVerdict.parse(c["contentFilter"])
                     )
                 }
                 return .videoDone(
@@ -1329,11 +1339,11 @@ public final class EngineHost: @unchecked Sendable {
         case .stage(let id, _),
              .step(let id, _, _, _, _),
              .preview(let id, _, _, _, _),
-             .image(let id, _, _, _, _),
+             .image(let id, _, _, _, _, _),
              .clipStage(let id, _, _),
              .clipStep(let id, _, _, _, _, _),
              .clipPreview(let id, _, _, _, _),
-             .clip(let id, _, _, _, _, _, _, _):
+             .clip(let id, _, _, _, _, _, _, _, _):
             lock.lock()
             guard session === sourceSession, let pending = activeGenerate, pending.id == id else {
                 lock.unlock()

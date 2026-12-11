@@ -123,6 +123,15 @@
       "role": "First image to video · 4-step Lightning · no sound · Apache-2.0"
     },
     {
+      "modelId": "content-filter-freepik",
+      "minRelease": 1,
+      "defaultVariant": "native",
+      "optional": false,
+      "section": "Content filter",
+      "sectionHint": "checks what the image and video models make",
+      "role": "Image classifier that blurs outputs that may contain nudity · runs on this Mac"
+    },
+    {
       "modelId": "stylus-4b",
       "minRelease": 1,
       "defaultVariant": "q8",

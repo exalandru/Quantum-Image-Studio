@@ -58,6 +58,15 @@ let errorCode = env["FAKE_ENGINE_ERROR_CODE"] ?? "internal"
 let errorMessage = env["FAKE_ENGINE_ERROR_MESSAGE"] ?? "scripted failure"
 let markerFile = env["FAKE_ENGINE_MARKER_FILE"]
 let requestLogFile = env["FAKE_ENGINE_LOG_FILE"]
+// ADR 0008 content filter (only when the request carries `contentFilter`): FAKE_ENGINE_CF_FLAG_SEEDS="1,3" flags those seeds,
+// FAKE_ENGINE_CF_MODE = "error" (every output: classifier error) | "none" (no verdict at all, like an engine that ignores the field).
+let cfFlagSeeds = Set((env["FAKE_ENGINE_CF_FLAG_SEEDS"] ?? "").split(separator: ",").compactMap { UInt64($0) })
+let cfMode = env["FAKE_ENGINE_CF_MODE"] ?? "clean"
+func contentFilterVerdict(_ obj: [String: Any], seed: UInt64) -> [String: Any]? {
+    guard obj["contentFilter"] != nil, cfMode != "none" else { return nil }
+    if cfMode == "error" { return ["error": "scripted classifier failure"] }
+    return cfFlagSeeds.contains(seed) ? ["score": 0.93, "flagged": true] : ["score": 0.02, "flagged": false]
+}
 let convertMode = env["FAKE_ENGINE_CONVERT_MODE"] ?? "succeed"
 let convertTensorDelayMs = Int(env["FAKE_ENGINE_CONVERT_DELAY_MS"] ?? "10") ?? 10
 let convertTensorsPerComponent = Int(env["FAKE_ENGINE_CONVERT_TENSORS"] ?? "4") ?? 4
@@ -456,6 +465,7 @@ func runLTX(_ obj: [String: Any]) {
             clipEvent["poster"] = posterPath
             entry["poster"] = posterPath
         }
+        if let v = contentFilterVerdict(obj, seed: seed) { clipEvent["contentFilter"] = v; entry["contentFilter"] = v }
         finished.append(entry)
         if env["FAKE_ENGINE_NO_POSTER_FILES"] == "1", let posterPath { try? FileManager.default.removeItem(atPath: posterPath) }
         if env["FAKE_ENGINE_SKIP_CLIP_EVENTS"] != "1" { emit(clipEvent) }
@@ -537,6 +547,7 @@ func runWan(_ obj: [String: Any]) {
         var clipEvent: [String: Any] = ["event": "clip", "id": id, "clip": index, "seed": NSNumber(value: seed), "out": out, "seconds": Date().timeIntervalSince(clipStart), "frames": frames, "hasAudio": false]
         var entry: [String: Any] = ["clip": index, "seed": NSNumber(value: seed), "out": out, "frames": frames, "hasAudio": false]
         if let posterPath { clipEvent["poster"] = posterPath; entry["poster"] = posterPath }
+        if let v = contentFilterVerdict(obj, seed: seed) { clipEvent["contentFilter"] = v; entry["contentFilter"] = v }
         finished.append(entry)
         emit(clipEvent)
     }
@@ -990,14 +1001,16 @@ while true {
                 emit(["event": "stage", "id": id, "stage": "decode"])
                 writeTinyPNG(to: out, width: width, height: height, seed: seed)
                 completed.append(imgIdx)
-                emit([
+                var imageEvent: [String: Any] = [
                     "event": "image",
                     "id": id,
                     "image": imgIdx,
                     "seed": NSNumber(value: seed),
                     "out": out,
                     "seconds": 0.05,
-                ])
+                ]
+                if let v = contentFilterVerdict(obj, seed: seed) { imageEvent["contentFilter"] = v }
+                emit(imageEvent)
             }
 
             if wasCancelled {

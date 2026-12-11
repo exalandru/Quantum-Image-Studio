@@ -457,6 +457,8 @@ public struct EngineVideoRequest: Codable, Equatable, Sendable {
     /// `wan22` only: the denoise step count (TI2V-5B), the Lightning switch (A14B); nil = omitted.
     public var steps: Int?
     public var lightning: Bool?
+    /// ADR 0008: ask the engine for a content filter verdict on each clip (sampled frames); nil = none requested.
+    public var contentFilter: EngineContentFilterRequest?
 
     public init(
         id: String, family: ModelFamily = .ltx25, weights: EngineWeights, prompt: String, width: Int, height: Int, frames: Int, fps: Int, audio: Bool?,

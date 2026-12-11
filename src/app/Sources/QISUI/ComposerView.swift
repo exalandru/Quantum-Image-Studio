@@ -561,12 +561,20 @@ private struct ModelMenuRow: View {
                 Spacer(minLength: Theme.s1)
                 stateTag
             }
-            Text(description)
-                .font(Theme.fontXS())
-                .foregroundStyle(Theme.faint)
-                .padding(.leading, 18)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
+            Group {
+                if ContentFilterPolicy.isRequired(modelID: entry.id, family: entry.family) {
+                    // ADR 0008 Am. 3: the licence requires the filter; the Settings switch cannot turn it off (mockup: "content filter always on").
+                    Text(description) + Text("  ·  ") + Text(Image(systemName: "eye.slash")) + Text(" content filter always on")
+                } else {
+                    Text(description)
+                }
+            }
+            .font(Theme.fontXS())
+            .foregroundStyle(Theme.faint)
+            .padding(.leading, 18)
+            .lineLimit(2)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("model.menu.description")
         }
         .padding(.horizontal, Theme.s2)
         .padding(.vertical, 8)

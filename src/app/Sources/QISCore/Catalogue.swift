@@ -259,6 +259,18 @@ public struct EngineGenerateImageTarget: Codable, Equatable, Sendable {
     }
 }
 
+/// `contentFilter` of a `generate` request (ADR 0008): the engine scores every output it writes with the classifier at `weights`
+/// (an absolute `model.safetensors` path in the store) and reports the verdict on the `image` / `clip` event.
+public struct EngineContentFilterRequest: Codable, Equatable, Sendable {
+    public var weights: String
+    public var threshold: Double
+
+    public init(weights: String, threshold: Double = ContentFilterPolicy.threshold) {
+        self.weights = weights
+        self.threshold = threshold
+    }
+}
+
 /// Wire payload for `PROTOCOL.md` `generate` request (production: store models, `weights.models[]`).
 public struct EngineGenerateRequest: Codable, Equatable, Sendable {
     public var cmd: String
@@ -281,8 +293,11 @@ public struct EngineGenerateRequest: Codable, Equatable, Sendable {
     public var preview: Bool?
     /// Krea 2 style LoRAs (`krea2` only), in job order; nil when none apply.
     public var loras: [EngineLoRA]?
+    /// ADR 0008: ask the engine for a content filter verdict on each image; nil = no verdict requested.
+    public var contentFilter: EngineContentFilterRequest?
 
     enum CodingKeys: String, CodingKey {
+        case contentFilter
         case cmd
         case id
         case family

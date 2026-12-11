@@ -278,6 +278,7 @@ extension AppModel {
     /// "Turn to video": the composer switches to Video with the default video model, the image as the first frame, its prompt
     /// prefilled. Nothing is queued until Generate. The user's duration, size, sound, decoder and clip count carry over.
     public func turnToVideo(item: ProjectGroupImage) {
+        guard item.storedImage.hold == nil else { return }
         let from = VideoComposerState.turnToVideo(from: item.generation, image: item.storedImage)
         var state = from
         state.sizeIndex = videoComposer.sizeIndex

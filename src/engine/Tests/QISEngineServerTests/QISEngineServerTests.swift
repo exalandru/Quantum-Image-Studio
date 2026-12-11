@@ -1956,6 +1956,39 @@ final class QISEngineServerTests: XCTestCase {
 
     /// `upscale` is not a command of this engine any more: the server answers with its standard unknown-command error
     /// (`code: invalid`, the request's `id`), and stays usable.
+    /// ADR 0008: `contentFilter` is validated before any weight is touched; a bad object is `invalid` and writes nothing.
+    func testContentFilterRequestValidation() throws {
+        let exe = try engineExecutableURL()
+        let engine = try EngineProcess(executableURL: exe)
+        defer { engine.terminateAndWait() }
+        let ready = try XCTUnwrap(try engine.nextEvent())
+        XCTAssertEqual(ready["event"] as? String, "ready")
+
+        let out = tempDir.appendingPathComponent("cf.png").path
+        let missingRoot = tempDir.appendingPathComponent("missing").path
+        let bad: [(String, Any)] = [
+            ("cf-str", "yes"),
+            ("cf-rel", ["weights": "relative/model.safetensors"] as [String: Any]),
+            ("cf-nowt", ["threshold": 0.5] as [String: Any]),
+            ("cf-thr0", ["weights": "/abs/model.safetensors", "threshold": 0] as [String: Any]),
+            ("cf-thr2", ["weights": "/abs/model.safetensors", "threshold": 2] as [String: Any]),
+        ]
+        for (id, value) in bad {
+            try engine.sendJSON([
+                "cmd": "generate", "id": id, "family": "krea2", "weights": ["root": missingRoot], "prompt": "test",
+                "width": 512, "height": 512, "contentFilter": value, "images": [["seed": 1, "out": out]],
+            ])
+            let ev = try XCTUnwrap(try engine.nextEvent())
+            XCTAssertEqual(ev["event"] as? String, "error", id)
+            XCTAssertEqual(ev["id"] as? String, id)
+            XCTAssertEqual(ev["code"] as? String, "invalid", id)
+            XCTAssertTrue((ev["message"] as? String ?? "").contains("contentFilter"), id)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: out))
+        try engine.sendJSON(["cmd": "quit"])
+        XCTAssertEqual(engine.waitForExit(timeout: 5.0), 0)
+    }
+
     func testUpscaleIsAnUnknownCommand() throws {
         let exe = try engineExecutableURL()
         let engine = try EngineProcess(executableURL: exe)

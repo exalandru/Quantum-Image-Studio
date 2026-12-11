@@ -64,7 +64,7 @@ final class EnhanceTests: XCTestCase {
             ]
         ))
         let store = try Store(paths: paths)
-        let queue = GenerationQueue(store: store, engine: host, models: env.source, paths: paths)
+        let queue = GenerationQueue.unfiltered(store: store, engine: host, models: env.source, paths: paths)
         try queue.start()
 
         let phaseLock = NSLock()
@@ -130,7 +130,7 @@ final class EnhanceTests: XCTestCase {
             environment: ["FAKE_ENGINE_LOG_FILE": logFile.path, "FAKE_ENGINE_STEP_DELAY_MS": "5"]
         ))
         let store = try Store(paths: paths)
-        let queue = GenerationQueue(store: store, engine: host, models: env.source, paths: paths)
+        let queue = GenerationQueue.unfiltered(store: store, engine: host, models: env.source, paths: paths)
         if let custom { queue.customRewriter = { .success(EngineWeights(models: [EngineModelWeights(modelId: "custom-rewriter", variant: "q8", bits: 8, groupSize: 64, files: ["model/config.json": custom.path])])) } }
         try queue.start()
         let proj = try store.createProject(title: "Guard")
@@ -201,7 +201,7 @@ final class EnhanceTests: XCTestCase {
             ]
         ))
         let store = try Store(paths: paths)
-        let queue = GenerationQueue(store: store, engine: host, models: env.source, paths: paths)
+        let queue = GenerationQueue.unfiltered(store: store, engine: host, models: env.source, paths: paths)
         try queue.start()
 
         let proj = try store.createProject(title: "Cancel Phases")
@@ -286,7 +286,7 @@ final class EnhanceTests: XCTestCase {
             ]
         ))
         let store = try Store(paths: paths)
-        let queue = GenerationQueue(store: store, engine: host, models: env.source, paths: paths)
+        let queue = GenerationQueue.unfiltered(store: store, engine: host, models: env.source, paths: paths)
         try queue.start()
 
         let proj = try store.createProject(title: "Failure Behaviour")
@@ -368,7 +368,7 @@ final class EnhanceTests: XCTestCase {
             environment: ["FAKE_ENGINE_LOG_FILE": logFile.path]
         ))
         let store = try Store(paths: paths)
-        let queue = GenerationQueue(store: store, engine: host, models: env.source, paths: paths)
+        let queue = GenerationQueue.unfiltered(store: store, engine: host, models: env.source, paths: paths)
         try queue.start()
 
         let validCaption = """

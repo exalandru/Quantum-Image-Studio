@@ -70,7 +70,7 @@ final class StoreJobTests: XCTestCase {
         let host = EngineHost(config: EngineHost.Config(executable: try fakeEngineURL(), logURL: paths.engineLogURL, environment: environment))
         env.source.bind(engine: host)
         let store = try Store(paths: paths)
-        let queue = GenerationQueue(store: store, engine: host, models: env.source, paths: paths)
+        let queue = GenerationQueue.unfiltered(store: store, engine: host, models: env.source, paths: paths)
         try queue.start()
         let project = try store.createProject(title: "Store jobs")
         return Rig(env: env, paths: paths, store: store, host: host, queue: queue, log: log, projectID: project.id)
@@ -145,10 +145,13 @@ final class StoreJobTests: XCTestCase {
         XCTAssertEqual(r.schema, "quantum-requirements/1")
         XCTAssertEqual(r.models.map(\.modelId), [
             "krea-2-turbo", "krea-2-styles", "qwen-image-2.1", "ideogram-4.6-dev", "minimax-h3-image", "qwen3-vl-32b-text-encoder", "anima", "fibo-2-dev", "fibo-2-edit-turbo", "moss-image-sft",
-            "ltx-2.5-distilled", "wan-2.2-ti2v-5b", "wan-2.2-i2v-a14b", "stylus-4b",
+            "ltx-2.5-distilled", "wan-2.2-ti2v-5b", "wan-2.2-i2v-a14b", "content-filter-freepik", "stylus-4b",
         ])
-        XCTAssertTrue(r.models.allSatisfy(\.optional), "every QIS model is optional")
-        XCTAssertEqual(r.models.map(\.section), Array(repeating: "Image models", count: 10) + ["Video models", "Video models", "Video models", "Enhance"])
+        XCTAssertTrue(r.models.filter { $0.modelId != "content-filter-freepik" }.allSatisfy(\.optional), "every QIS model is optional but the content filter")
+        let filter = try XCTUnwrap(r.models.first { $0.modelId == "content-filter-freepik" })
+        XCTAssertFalse(filter.optional, "ADR 0008: the content filter installs with the app's models")
+        XCTAssertEqual(filter.defaultVariant, .native)
+        XCTAssertEqual(r.models.map(\.section), Array(repeating: "Image models", count: 10) + ["Video models", "Video models", "Video models", "Content filter", "Enhance"])
         XCTAssertEqual(r.models.filter { $0.section == "Image models" }.compactMap(\.sectionHint), Array(repeating: "install the ones you create with", count: 10))
         XCTAssertEqual(r.models.filter { $0.group == "H3-Image" }.map(\.modelId), ["minimax-h3-image", "qwen3-vl-32b-text-encoder"], "one Models row for H3-Image and its encoder")
         XCTAssertEqual(r.models.filter { $0.group == "Fibo 2" }.map(\.modelId), ["fibo-2-dev", "fibo-2-edit-turbo"], "one Models row for both Fibo models")
@@ -172,9 +175,9 @@ final class StoreJobTests: XCTestCase {
         let env = try await TestStoreEnv.make(); defer { env.cleanUp() }
         let models = env.source.models
         XCTAssertEqual(models.requirementKey, "com.exalandru.qis")
-        XCTAssertEqual(models.sections.map(\.title), ["Image models", "Video models", "Enhance"])
+        XCTAssertEqual(models.sections.map(\.title), ["Image models", "Video models", "Content filter", "Enhance"])
         XCTAssertEqual(models.sections[0].hint, "install the ones you create with")
-        XCTAssertEqual(models.rows.map(\.id), ["krea-2-turbo", "krea-2-styles", "qwen-image-2.1", "ideogram-4.6-dev", "H3-Image", "anima", "Fibo 2", "moss-image-sft", "ltx-2.5-distilled", "wan-2.2-ti2v-5b", "wan-2.2-i2v-a14b", "stylus-4b"])
+        XCTAssertEqual(models.rows.map(\.id), ["krea-2-turbo", "krea-2-styles", "qwen-image-2.1", "ideogram-4.6-dev", "H3-Image", "anima", "Fibo 2", "moss-image-sft", "ltx-2.5-distilled", "wan-2.2-ti2v-5b", "wan-2.2-i2v-a14b", "content-filter-freepik", "stylus-4b"])
         let fibo = try XCTUnwrap(models.row("Fibo 2"))
         XCTAssertEqual(fibo.modelIds, ["fibo-2-dev", "fibo-2-edit-turbo"])
         XCTAssertFalse(fibo.isRequired); XCTAssertEqual(fibo.variants, [.q8])

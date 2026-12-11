@@ -57,7 +57,7 @@ final class VideoQueueTests: XCTestCase {
         environment.merge(engine) { _, new in new }
         let host = EngineHost(config: EngineHost.Config(executable: try fakeEngineURL(), logURL: paths.engineLogURL, environment: environment))
         let store = try Store(paths: paths)
-        let queue = GenerationQueue(store: store, engine: host, models: env.source)
+        let queue = GenerationQueue.unfiltered(store: store, engine: host, models: env.source)
         if started { try queue.start() }
         let project = try store.createProject(title: "Video")
         addTeardownBlock {
@@ -506,7 +506,7 @@ final class VideoQueueTests: XCTestCase {
         XCTAssertEqual(host.loadedFamily, "ltx25")
         let seen = lock.withLock { events }
         XCTAssertTrue(seen.contains(.resident(model: "ltx25-q8", activeGB: 44.0, reason: "load")))
-        XCTAssertTrue(seen.contains { if case .clip(_, 0, 5, _, _, _, 121, true) = $0 { return true } else { return false } })
+        XCTAssertTrue(seen.contains { if case .clip(_, 0, 5, _, _, _, 121, true, _) = $0 { return true } else { return false } })
         XCTAssertTrue(seen.contains { if case .videoDone(_, 256, 128, 121, 24, _, _, let clips) = $0 { return clips.count == 1 } else { return false } })
         XCTAssertTrue(seen.contains { if case .clipStage(_, 0, .encode) = $0 { return true } else { return false } })
 

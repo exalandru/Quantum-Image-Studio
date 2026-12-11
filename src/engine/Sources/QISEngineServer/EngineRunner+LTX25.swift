@@ -122,10 +122,14 @@ extension EngineRunner {
                 }
                 completed.append(index)
                 let seconds = Date().timeIntervalSince(lastClipStart)
+                let verdict = req.contentFilter.map {
+                    self.contentFilter.verdict(forClipAt: URL(fileURLWithPath: target.outPath), frameCount: result.frameCount, fps: video.fps, spec: $0)
+                }
                 self.writer.emitClip(id: req.id, clip: index, seed: seed, out: target.outPath, poster: target.posterPath, seconds: seconds,
-                                     frames: result.frameCount, hasAudio: interleaved != nil)
+                                     frames: result.frameCount, hasAudio: interleaved != nil, contentFilter: verdict)
                 var entry: [String: Any] = ["clip": index, "seed": NSNumber(value: seed), "out": target.outPath, "frames": result.frameCount,
                                             "hasAudio": interleaved != nil]
+                if let verdict { entry["contentFilter"] = verdict.json }
                 if let poster = target.posterPath { entry["poster"] = poster }
                 finished.append(entry)
                 lastClipStart = Date()

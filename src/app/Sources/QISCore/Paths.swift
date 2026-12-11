@@ -12,6 +12,10 @@ public struct Paths: Sendable, Equatable {
     public var postersDir: URL
     public var logsDir: URL
     public var settingsURL: URL
+    /// Where outputs wait until the content filter has decided (ADR 0008): NOT in the library. A private folder under the system
+    /// temporary directory (one per data root), emptied at launch. Outputs that pass are moved into `images/` / `clips/`;
+    /// hidden ones stay here until "Show anyway" or Delete.
+    public var quarantineDir: URL
 
     public init(
         root: URL,
@@ -21,7 +25,8 @@ public struct Paths: Sendable, Equatable {
         clipsDir: URL? = nil,
         postersDir: URL? = nil,
         logsDir: URL? = nil,
-        settingsURL: URL? = nil
+        settingsURL: URL? = nil,
+        quarantineDir: URL? = nil
     ) {
         self.root = root
         self.databaseURL = databaseURL ?? root.appendingPathComponent("qis.db", isDirectory: false)
@@ -31,6 +36,21 @@ public struct Paths: Sendable, Equatable {
         self.postersDir = postersDir ?? root.appendingPathComponent("posters", isDirectory: true)
         self.logsDir = logsDir ?? root.appendingPathComponent("logs", isDirectory: true)
         self.settingsURL = settingsURL ?? root.appendingPathComponent("settings.json", isDirectory: false)
+        self.quarantineDir = quarantineDir ?? Self.defaultQuarantine(for: root)
+    }
+
+    /// `$TMPDIR/com.exalandru.qis-held/<hash of the data root>`: one folder per data root, so tests and the real library never share.
+    static func defaultQuarantine(for root: URL) -> URL {
+        var h: UInt64 = 0xcbf29ce484222325
+        for b in root.standardizedFileURL.path.utf8 { h = (h ^ UInt64(b)) &* 0x100000001b3 }
+        return FileManager.default.temporaryDirectory
+            .appendingPathComponent("com.exalandru.qis-held", isDirectory: true)
+            .appendingPathComponent(String(h, radix: 16), isDirectory: true)
+    }
+
+    /// An output waiting in quarantine (an image, a clip or a poster): `<quarantineDir>/<filename>`.
+    public func quarantineURL(_ filename: String) -> URL {
+        quarantineDir.appendingPathComponent(filename, isDirectory: false)
     }
 
     public static func standard(

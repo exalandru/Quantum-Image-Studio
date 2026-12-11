@@ -217,7 +217,7 @@ final class QueueCancelEscalationTests: XCTestCase {
             quitGraceSeconds: 0.2, termGraceSeconds: 0.5, cancelGraceSeconds: 0.3))
         env.source.bind(engine: host)
         let store = try Store(paths: paths)
-        let queue = GenerationQueue(store: store, engine: host, models: env.source, paths: paths)
+        let queue = GenerationQueue.unfiltered(store: store, engine: host, models: env.source, paths: paths)
         try queue.start()
         let project = try store.createProject(title: "Hung")
         let hung = try store.appendGeneration(

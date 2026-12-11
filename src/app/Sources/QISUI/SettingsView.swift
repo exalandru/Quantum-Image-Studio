@@ -54,6 +54,37 @@ public struct SettingsView: View {
                 }
             }
 
+            // ADR 0008 / mockup `qis-content-filter.html`: on by default; the three licence-required models ignore it.
+            Section("Content filter") {
+                HStack(alignment: .top, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Content filter")
+                        Text("Blurs images that may contain nudity. Shown blurred with “Show anyway”; a hidden image is saved only once you show it.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        HStack(spacing: 6) {
+                            ForEach(ContentFilterPolicy.requiredModelLabels, id: \.self) { label in
+                                Text(label)
+                                    .font(.system(size: 12))
+                                    .padding(.horizontal, 9)
+                                    .frame(height: 22)
+                                    .background(Capsule().fill(Color.primary.opacity(0.1)))
+                            }
+                        }
+                        .padding(.top, 2)
+                        Text("Always on for these models: their licences require it.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 8)
+                    Toggle("Content filter", isOn: Binding(get: { app.contentFilterEnabled }, set: { app.contentFilterEnabled = $0 }))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .accessibilityIdentifier("settings.contentFilter")
+                }
+            }
+
             Section("Updates") {
                 Toggle("Tell me when a new version is available", isOn: Binding(get: { app.updates.isEnabled }, set: { app.updates.isEnabled = $0 }))
                     .accessibilityIdentifier("settings.updateCheck")
@@ -101,7 +132,7 @@ public struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 520, height: 440)
+        .frame(width: 520, height: 560)
         .onDisappear {
             app.saveSettings()
         }

@@ -30,7 +30,7 @@ struct LightTableWorkspaceView: View {
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                        if case .clip(let clip) = current {
+                        if case .clip(let clip) = current, clip.storedClip.hold == nil {
                             ClipTransportRow(app: app, item: clip)
                         }
 
@@ -104,7 +104,7 @@ struct LightTableWorkspaceView: View {
                     if case .clip(let clip) = frame {
                         ClipSoundLabel(hasAudio: clip.storedClip.hasAudio)
                     }
-                    if case .image = frame {
+                    if case .image(let zoomable) = frame, zoomable.storedImage.hold == nil {
                         OverlayIconButton(
                             symbol: "arrow.up.left.and.arrow.down.right",
                             help: app.lightTableZoomed ? "Zoom to fit" : "Zoom to 100 %",
@@ -159,7 +159,18 @@ struct LightTableWorkspaceView: View {
     private func stageImageContent(item: ProjectGroupImage) -> some View {
         let fullImg = ImageCache.fullImage(for: item.storedImage.filename, paths: app.paths)
             ?? ImageCache.thumbnail(for: item.storedImage.filename, paths: app.paths)
-        if let nsImg = fullImg {
+        if let reason = item.storedImage.hold {
+            // ADR 0008: hidden by the content filter: the blurred stand-in and "Show anyway" (mockup `.stage.flag`).
+            ZStack {
+                HeldBackdrop(image: fullImg, blur: 14)
+                HeldOverlay(
+                    style: .stage, reason: reason,
+                    onShow: { app.revealHeld(image: item) },
+                    onInstall: { app.installContentFilter() })
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .accessibilityIdentifier("lt.stage.held")
+        } else if let nsImg = fullImg {
             if app.lightTableZoomed {
                 let pixelSize = pixelDimensions(of: nsImg, fallbackW: item.width, fallbackH: item.height)
                 ScrollView([.horizontal, .vertical]) {
@@ -481,7 +492,8 @@ struct LightTableWorkspaceView: View {
                                 id: "lt.action.turnToVideo",
                                 symbol: "film.fill.badge.plus",
                                 title: "Turn to video",
-                                kind: .primary
+                                kind: .primary,
+                                disabled: item.storedImage.hold != nil
                             ) {
                                 app.turnToVideo(item: item)
                             }
@@ -506,7 +518,8 @@ struct LightTableWorkspaceView: View {
                                 actionButton(
                                     id: "lt.action.refine",
                                     symbol: "sparkles",
-                                    title: "Refine"
+                                    title: "Refine",
+                                    disabled: item.storedImage.hold != nil
                                 ) {
                                     app.refine(item: item)
                                 }
@@ -523,7 +536,8 @@ struct LightTableWorkspaceView: View {
                             actionButton(
                                 id: "lt.action.useAsReference",
                                 symbol: "photo.badge.plus",
-                                title: "Use as reference"
+                                title: "Use as reference",
+                                disabled: item.storedImage.hold != nil
                             ) {
                                 app.addReferenceImage(filename: item.storedImage.filename)
                             }
@@ -532,7 +546,8 @@ struct LightTableWorkspaceView: View {
                                 id: "lt.action.upscale",
                                 symbol: "arrow.up.left.and.arrow.down.right",
                                 title: "Upscale in Quantum Upscaler",
-                                kind: app.upscalerOffer?.controlID == "lt.action.upscale" ? .on : .normal
+                                kind: app.upscalerOffer?.controlID == "lt.action.upscale" ? .on : .normal,
+                                disabled: item.storedImage.hold != nil
                             ) {
                                 app.upscaleInQuantumUpscaler(
                                     image: item, controlID: "lt.action.upscale",
@@ -543,7 +558,8 @@ struct LightTableWorkspaceView: View {
                             actionButton(
                                 id: "lt.action.finder",
                                 symbol: "folder",
-                                title: "Show in Finder"
+                                title: "Show in Finder",
+                                disabled: item.storedImage.hold != nil
                             ) {
                                 app.showInFinder(filename: item.storedImage.filename)
                             }
@@ -551,7 +567,8 @@ struct LightTableWorkspaceView: View {
                             actionButton(
                                 id: "lt.action.copy",
                                 symbol: "doc.on.doc",
-                                title: "Copy image"
+                                title: "Copy image",
+                                disabled: item.storedImage.hold != nil
                             ) {
                                 app.copyImageToClipboard(filename: item.storedImage.filename)
                             }
@@ -564,6 +581,14 @@ struct LightTableWorkspaceView: View {
                             ) {
                                 app.confirmDeleteImage(item)
                             }
+                        }
+                        if let reason = item.storedImage.hold {
+                            Text(reason.panelNote)
+                                .font(Theme.fontXS())
+                                .foregroundStyle(Theme.muted)
+                                .lineSpacing(2)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("lt.info.heldNote")
                         }
                     }
                 }
@@ -603,6 +628,7 @@ struct LightTableWorkspaceView: View {
         symbol: String,
         title: String,
         kind: QISButtonStyle.Kind = .normal,
+        disabled: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -612,6 +638,8 @@ struct LightTableWorkspaceView: View {
             }
         }
         .buttonStyle(QISButtonStyle(kind: kind, size: .l, fill: true, leading: true))
+        .disabled(disabled)
+        .opacity(disabled ? 0.4 : 1)
         .accessibilityIdentifier(id)
         .trackControlFrame(id)
     }
@@ -687,11 +715,18 @@ private struct FilmstripTile: View {
                         Image(nsImage: nsImg)
                             .resizable()
                             .scaledToFill()
+                            // Hidden by the content filter: blurred and dimmed (mockup: blur 6px, brightness .7).
+                            .blur(radius: item.storedImage.hold != nil ? 6 : 0)
+                            .brightness(item.storedImage.hold != nil ? -0.3 : 0)
                     } else {
                         Theme.sunken
                     }
                 case .clip(let item):
-                    FillImage(image: PosterCache.shared.image(at: app.posterURL(item), maxEdge: 300))
+                    FillImage(
+                        image: item.storedClip.hold != nil
+                            ? ImageCache.heldPoster(named: item.storedClip.posterFilename, paths: app.paths)
+                            : PosterCache.shared.image(at: app.posterURL(item), maxEdge: 300),
+                        blur: item.storedClip.hold != nil ? 6 : 0)
                         .overlay(alignment: .bottomTrailing) {
                             if item.storedClip.hasAudio {
                                 Image(systemName: "speaker.wave.2.fill")

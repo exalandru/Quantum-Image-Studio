@@ -259,8 +259,30 @@ struct ClipTileView: View {
     private var showHover: Bool { hover || app.forceHoverClipID == item.id }
 
     var body: some View {
+        if let reason = item.storedClip.hold {
+            // ADR 0008: a clip with a flagged (or unchecked) sampled frame: blurred poster, "Show anyway"; no scrubbing, no actions.
+            ZStack {
+                HeldBackdrop(image: ImageCache.heldPoster(named: item.storedClip.posterFilename, paths: app.paths), blur: 6)
+                    .frame(width: width, height: height)
+                HeldOverlay(
+                    style: .tile, reason: reason,
+                    onShow: { app.revealHeld(clip: item) },
+                    onInstall: { app.installContentFilter() })
+            }
+            .frame(width: width, height: height)
+            .clipShape(RoundedRectangle(cornerRadius: Theme.radius))
+            .contentShape(RoundedRectangle(cornerRadius: Theme.radius))
+            .onTapGesture { app.openLightTable(filename: item.id) }
+            .pointerCursor()
+            .accessibilityIdentifier("clip.tile.held")
+        } else {
+            liveBody
+        }
+    }
+
+    private var liveBody: some View {
         let scrubbing = app.scrub.activeClipID == item.id
-        ZStack {
+        return ZStack {
             Theme.sunken
             if scrubbing, let f = app.scrub.frame {
                 Image(decorative: f, scale: 1).resizable().scaledToFill().frame(width: width, height: height).clipped()
@@ -469,8 +491,25 @@ struct ClipStageContent: View {
     let item: ProjectGroupClip
 
     var body: some View {
+        if let reason = item.storedClip.hold {
+            ZStack {
+                HeldBackdrop(image: ImageCache.heldPoster(named: item.storedClip.posterFilename, paths: app.paths), blur: 14)
+                HeldOverlay(
+                    style: .stage, reason: reason,
+                    onShow: { app.revealHeld(clip: item) },
+                    onInstall: { app.installContentFilter() })
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .accessibilityIdentifier("lt.stage.held")
+            .task(id: item.id) { app.player.unload() }
+        } else {
+            liveBody
+        }
+    }
+
+    private var liveBody: some View {
         let p = app.player
-        ZStack {
+        return ZStack {
             if let still = p.still, p.clipID == item.id {
                 Image(decorative: still, scale: 1).resizable().scaledToFit()
             } else {
@@ -641,20 +680,27 @@ struct ClipInfoPanel: View {
                     VStack(spacing: Theme.s1) {
                         action("lt.clip.action.reuseSettings", "arrow.uturn.backward", "Reuse settings") { app.reuseSettings(from: generation) }
                         action("lt.clip.action.reusePrompt", "text.quote", "Reuse prompt") { app.reuseClipPrompt(item.root.prompt) }
-                        action("lt.clip.action.lastToFirst", "arrow.right.to.line", "Last frame → first frame") { app.useLastFrameAsFirst(item) }
-                        action("lt.clip.action.frameAsReference", "photo.badge.plus", "Frame as reference") {
+                        action("lt.clip.action.lastToFirst", "arrow.right.to.line", "Last frame → first frame", disabled: item.storedClip.hold != nil) { app.useLastFrameAsFirst(item) }
+                        action("lt.clip.action.frameAsReference", "photo.badge.plus", "Frame as reference", disabled: item.storedClip.hold != nil) {
                             app.useClipFrameAsReference(item, at: app.player.clipID == item.id ? app.player.currentTime : nil)
                         }
                         action(
                             "lt.clip.action.upscale", "arrow.up.left.and.arrow.down.right", "Upscale in Quantum Upscaler",
-                            kind: app.upscalerOffer?.controlID == "lt.clip.action.upscale" ? .on : .normal
+                            kind: app.upscalerOffer?.controlID == "lt.clip.action.upscale" ? .on : .normal,
+                            disabled: item.storedClip.hold != nil
                         ) {
                             app.upscaleInQuantumUpscaler(
                                 clip: item, controlID: "lt.clip.action.upscale", anchor: upscaleProbe.windowFrame)
                         }
                         .probeFrame(upscaleProbe, registryID: "lt.clip.action.upscale")
-                        action("lt.clip.action.finder", "folder", "Show in Finder") { app.showInFinder(clip: item) }
+                        action("lt.clip.action.finder", "folder", "Show in Finder", disabled: item.storedClip.hold != nil) { app.showInFinder(clip: item) }
                         action("lt.clip.action.delete", "trash", "Delete", kind: .danger) { app.confirmDeleteClip(item) }
+                    }
+                    if let reason = item.storedClip.hold {
+                        Text(reason.panelNote.replacingOccurrences(of: "image", with: "clip"))
+                            .font(Theme.fontXS()).foregroundStyle(Theme.muted).lineSpacing(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("lt.info.heldNote")
                     }
                 }
             }
@@ -688,7 +734,8 @@ struct ClipInfoPanel: View {
     }
 
     private func action(
-        _ id: String, _ symbol: String, _ title: String, kind: QISButtonStyle.Kind = .normal, perform: @escaping () -> Void
+        _ id: String, _ symbol: String, _ title: String, kind: QISButtonStyle.Kind = .normal, disabled: Bool = false,
+        perform: @escaping () -> Void
     ) -> some View {
         Button(action: perform) {
             HStack(spacing: Theme.s2) {
@@ -697,6 +744,8 @@ struct ClipInfoPanel: View {
             }
         }
         .buttonStyle(QISButtonStyle(kind: kind, size: .l, fill: true, leading: true))
+        .disabled(disabled)
+        .opacity(disabled ? 0.4 : 1)
         .accessibilityIdentifier(id)
         .trackControlFrame(id)
     }

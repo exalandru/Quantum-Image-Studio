@@ -130,6 +130,14 @@ public final class JobLease: @unchecked Sendable {
         return variant
     }
 
+    /// True when a model of this job says `license.contentFilter: required` in its manifest (ADR 0008): the filter is then on whatever
+    /// the Settings switch says.
+    public var manifestRequiresContentFilter: Bool {
+        need.modelIds.contains { id in
+            (try? lease.resolved(id, variantFor(id)))?.manifest.license.contentFilter == .required
+        }
+    }
+
     /// Releases every lease taken for this job. Safe to call twice.
     public func release() async { await lease.release() }
 }

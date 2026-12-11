@@ -85,6 +85,8 @@ struct GenerateRequest {
     let loras: [JobLoRA]
     /// `ltx25` only (`images` is empty then).
     let video: VideoJob?
+    /// ADR 0008: when set, every output is scored after it is written and its `image` / `clip` event carries the verdict.
+    var contentFilter: ContentFilterSpec? = nil
 }
 
 /// Validated `convert` request parameters.
@@ -275,16 +277,19 @@ final class EventWriter {
         image: Int,
         seed: UInt64,
         out: String,
-        seconds: Double
+        seconds: Double,
+        contentFilter: ContentFilterVerdict? = nil
     ) {
-        emit([
+        var o: [String: Any] = [
             "event": "image",
             "id": id,
             "image": image,
             "seed": NSNumber(value: seed),
             "out": out,
             "seconds": seconds,
-        ])
+        ]
+        if let contentFilter { o["contentFilter"] = contentFilter.json }
+        emit(o)
     }
 
     func emitDone(
@@ -388,6 +393,31 @@ func parseStrictDouble(_ value: Any?) -> Double? {
 
 enum RequestValidator {
     static func parseAndValidateGenerate(_ obj: [String: Any]) throws -> GenerateRequest {
+        // The filter object is checked first: a malformed one is refused before any weight path is looked at.
+        var filter: ContentFilterSpec?
+        if let id = obj["id"] as? String, !id.isEmpty { filter = try parseContentFilter(obj, id: id) }
+        var req = try parseAndValidateGenerateFamily(obj)
+        req.contentFilter = filter
+        return req
+    }
+
+    /// `contentFilter`: `{"weights": "<abs path>", "threshold": 0.5?}` (optional; absent = the app did not ask for a verdict).
+    static func parseContentFilter(_ obj: [String: Any], id: String) throws -> ContentFilterSpec? {
+        guard let raw = obj["contentFilter"] else { return nil }
+        guard let o = raw as? [String: Any], let w = o["weights"] as? String, w.hasPrefix("/") else {
+            throw RequestValidationError(id: id, code: .invalid, message: "contentFilter must be an object with an absolute string 'weights'")
+        }
+        var threshold = ContentFilterSpec.defaultThreshold
+        if let t = o["threshold"] {
+            guard let d = parseStrictDouble(t), d > 0, d <= 1 else {
+                throw RequestValidationError(id: id, code: .invalid, message: "contentFilter.threshold must be a number in (0, 1]")
+            }
+            threshold = Float(d)
+        }
+        return ContentFilterSpec(weights: w, threshold: threshold)
+    }
+
+    private static func parseAndValidateGenerateFamily(_ obj: [String: Any]) throws -> GenerateRequest {
         guard let id = obj["id"] as? String, !id.isEmpty else {
             throw RequestValidationError(
                 id: nil,
@@ -1618,10 +1648,12 @@ extension EventWriter {
         emit(["event": "preview", "id": id, "clip": clip, "step": step, "steps": steps, "path": path])
     }
 
-    func emitClip(id: String, clip: Int, seed: UInt64, out: String, poster: String?, seconds: Double, frames: Int, hasAudio: Bool) {
+    func emitClip(id: String, clip: Int, seed: UInt64, out: String, poster: String?, seconds: Double, frames: Int, hasAudio: Bool,
+                  contentFilter: ContentFilterVerdict? = nil) {
         var o: [String: Any] = ["event": "clip", "id": id, "clip": clip, "seed": NSNumber(value: seed), "out": out, "seconds": seconds,
                                 "frames": frames, "hasAudio": hasAudio]
         if let poster { o["poster"] = poster }
+        if let contentFilter { o["contentFilter"] = contentFilter.json }
         emit(o)
     }
 

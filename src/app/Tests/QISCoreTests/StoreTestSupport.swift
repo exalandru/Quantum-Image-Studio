@@ -168,7 +168,7 @@ final class TestStoreEnv {
                                                          ("lora_high_noise", "lora_high_noise/model.safetensors"), ("lora_low_noise", "lora_low_noise/model.safetensors"), ("vae", "vae/Wan2.1_VAE.safetensors")]))])
     }
 
-    static func make(freeBytes: Int64 = 1 << 40, includeLTX: Bool = false, includeWan: Bool = false) async throws -> TestStoreEnv {
+    static func make(freeBytes: Int64 = 1 << 40, includeLTX: Bool = false, includeWan: Bool = false, includeContentFilter: Bool = false) async throws -> TestStoreEnv {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("qis-store-\(UUID().uuidString)", isDirectory: true)
         let transport = MemoryTransport()
         let cat = MemoryCatalogue(transport: transport)
@@ -193,6 +193,14 @@ final class TestStoreEnv {
         try addKreaStyles(to: cat)
         if includeLTX { try addLTX(to: cat) }
         if includeWan { try addWan(to: cat) }
+        if includeContentFilter {
+            // ADR 0008: the classifier, kind safety, one native variant (tiny stand-in bytes: the fake engine never loads it).
+            try cat.add(modelId: ContentFilterPolicy.storeModelID, displayName: "Content Filter (Freepik)", license: license("mit"), release: 1,
+                        variants: [.init(variant: .native, files: [
+                            .init(remote: "content-filter-freepik/model.safetensors", logical: "model.safetensors", component: "model",
+                                  data: data("content-filter-freepik:model.safetensors")),
+                        ])])
+        }
         try cat.publish()
         for file in animaSource.files { transport.register(try file.url().absoluteString, upstreamData(file)) }
         for file in h3Source.files { transport.register(try file.url().absoluteString, upstreamData(file)) }
@@ -221,4 +229,14 @@ final class TestStoreEnv {
 
     /// Every file the model's manifest lists is under the store root.
     func cleanUp() { try? FileManager.default.removeItem(at: root) }
+}
+
+extension GenerationQueue {
+    /// A queue as the tests written before ADR 0008 built it: the content filter bypassed (the Debug-only switch, set on the queue
+    /// itself so the suite does not depend on the environment). The filter has its own tests (`ContentFilterTests`).
+    static func unfiltered(store: Store, engine: EngineHost, models: ModelSource, paths: Paths? = nil) -> GenerationQueue {
+        let q = GenerationQueue(store: store, engine: engine, models: models, paths: paths)
+        q.contentFilterBypass = true
+        return q
+    }
 }

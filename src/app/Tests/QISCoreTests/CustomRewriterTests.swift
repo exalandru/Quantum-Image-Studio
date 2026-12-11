@@ -154,7 +154,7 @@ final class CustomRewriterTests: XCTestCase {
             environment: ["FAKE_ENGINE_LOG_FILE": logFile.path]
         ))
         let store = try Store(paths: paths)
-        let queue = GenerationQueue(store: store, engine: host, models: env.source, paths: paths)
+        let queue = GenerationQueue.unfiltered(store: store, engine: host, models: env.source, paths: paths)
         let folder = try makeFolder()
         queue.customRewriter = {
             do { return .success(try CustomRewriterFolder.engineWeights(folder: folder)) }
@@ -214,7 +214,7 @@ final class CustomRewriterTests: XCTestCase {
             environment: ["FAKE_ENGINE_LOG_FILE": tempRoot.appendingPathComponent("requests.jsonl").path]
         ))
         let store = try Store(paths: paths)
-        let queue = GenerationQueue(store: store, engine: host, models: env.source, paths: paths)
+        let queue = GenerationQueue.unfiltered(store: store, engine: host, models: env.source, paths: paths)
         let bad = tempRoot.appendingPathComponent("bad", isDirectory: true)
         queue.customRewriter = { .failure(.notAFolder(bad.path)) }
         try queue.start()

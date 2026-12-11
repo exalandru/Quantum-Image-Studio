@@ -151,6 +151,8 @@ public final class GenerationQueue: @unchecked Sendable {
     public var customRewriter: (@Sendable () -> Result<EngineWeights, CustomRewriterFolderError>?)?
     /// The shared model store: job leases (a job reads its models under a lease) and the warm engine's leases.
     public let models: ModelSource
+    /// ADR 0008 Am. 1: Debug builds only, `QUANTUM_CONTENT_FILTER=off`. Tests set it explicitly.
+    public var contentFilterBypass: Bool = ContentFilterPolicy.debugBypass()
 
     private let lock = NSLock()
     private var started = false
@@ -176,6 +178,52 @@ public final class GenerationQueue: @unchecked Sendable {
         self.models = models
         let loaded = (try? Settings.load(from: self.paths.settingsURL)) ?? Settings()
         self.paused = loaded.queuePaused
+    }
+
+
+    // MARK: - Content filter (ADR 0008)
+
+    /// What one job does about the content filter, decided once at its start.
+    struct ContentFilterPlan: Sendable {
+        /// The filter runs for this job: on in Settings, or the model's licence requires it (never off for those).
+        var applies: Bool
+        /// The classifier's model is installed and leased: the engine can be asked for verdicts.
+        var installed: Bool
+        var lease: JobLease?
+        /// Absolute `model.safetensors` of the classifier, when `installed`.
+        var weights: String?
+
+        static let off = ContentFilterPlan(applies: false, installed: false, lease: nil, weights: nil)
+
+        var request: EngineContentFilterRequest? { weights.map { EngineContentFilterRequest(weights: $0) } }
+    }
+
+    /// Decides whether the filter applies and, if so, leases the classifier. A missing or unreadable classifier does not stop the
+    /// job: its outputs are all hidden (`HoldReason.filterNotInstalled`), never shown unchecked.
+    private func makeContentFilterPlan(modelID: String, family: ModelFamily, manifestRequires: Bool) async -> ContentFilterPlan {
+        let settings = settingsProvider?() ?? ((try? Settings.load(from: paths.settingsURL)) ?? Settings())
+        let required = ContentFilterPolicy.isRequired(modelID: modelID, family: family, manifestRequires: manifestRequires)
+        guard ContentFilterPolicy.applies(settingEnabled: settings.contentFilterEnabled, required: required, bypass: contentFilterBypass) else {
+            return .off
+        }
+        var plan = ContentFilterPlan(applies: true, installed: false, lease: nil, weights: nil)
+        guard await models.isInstalled(.contentFilter), let lease = try? await models.acquire(.contentFilter) else { return plan }
+        if let weights = try? lease.engineWeights().models.first?.files.first(where: { $0.key.hasSuffix("model.safetensors") })?.value,
+           FileManager.default.fileExists(atPath: weights) {
+            plan.installed = true
+            plan.lease = lease
+            plan.weights = weights
+        } else {
+            await lease.release()
+        }
+        return plan
+    }
+
+    /// The engine's `out` for a file of a job that is filtered: the same name in quarantine (a private temp folder), not in the library.
+    private func quarantined(_ path: String) throws -> String {
+        try FileManager.default.createDirectory(
+            at: paths.quarantineDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        return paths.quarantineURL(URL(fileURLWithPath: path).lastPathComponent).path
     }
 
     // MARK: - State & Observers
@@ -713,6 +761,9 @@ public final class GenerationQueue: @unchecked Sendable {
             return
         }
         var styleLease: JobLease?
+        // ADR 0008: with the filter on, the engine writes into quarantine and measures; the library only ever gets what passed.
+        let filter = await makeContentFilterPlan(
+            modelID: model.id, family: model.family, manifestRequires: genLease.manifestRequiresContentFilter)
         do {
             var loras: [EngineLoRA] = []
             if let styleNeed {
@@ -720,16 +771,22 @@ public final class GenerationQueue: @unchecked Sendable {
                 styleLease = lease
                 loras = try lease.engineWeights().loras(weights: effectiveStyles)
             }
-            request = try Catalogue.buildGenerateRequest(
+            if filter.applies {
+                targets = try targets.map { EngineGenerateImageTarget(seed: $0.seed, out: try quarantined($0.out)) }
+            }
+            var built = try Catalogue.buildGenerateRequest(
                 model: model,
                 parameters: genParams,
                 weights: try genLease.engineWeights(),
                 images: targets,
                 loras: loras
             )
+            built.contentFilter = filter.request
+            request = built
         } catch {
             await styleLease?.release()
             await genLease.release()
+            await filter.lease?.release()
             finish(id: runningJob.id, status: .failed, error: error.localizedDescription)
             return
         }
@@ -759,16 +816,19 @@ public final class GenerationQueue: @unchecked Sendable {
         do {
             outcome = try await engine.generate(request) { [weak self] event in
                 guard let self else { return }
-                self.handleEngineEvent(event, job: runningJob, tracker: tracker)
+                self.handleEngineEvent(event, job: runningJob, tracker: tracker, filter: filter)
             }
         } catch {
             await styleLease?.release()
             await genLease.release()
+            await filter.lease?.release()
             finish(id: runningJob.id, status: .failed, error: error.localizedDescription)
             return
         }
         // The engine reads the adapter files while it loads them; the adapters stay in its memory, not the leases.
         await styleLease?.release()
+        // The classifier is resident in the engine after its first score; the file is not read again.
+        await filter.lease?.release()
 
         // The warm engine keeps this family loaded when it is still running: its lease stays until it unloads or exits (I5).
         if case .died = outcome { await genLease.release() } else { await keepWarm(genLease, in: .diffusion) }
@@ -988,14 +1048,23 @@ public final class GenerationQueue: @unchecked Sendable {
             }
         }
         let genLease: JobLease
-        let request: EngineVideoRequest
+        var request: EngineVideoRequest
         do {
             genLease = try await models.acquire(need)
         } catch {
             finish(id: runningJob.id, status: .failed, error: "code: weights — \(error.localizedDescription)")
             return
         }
+        // ADR 0008: the clips are written into quarantine and checked on sampled frames (first, last, every 8th); the library only
+        // ever gets a clip whose frames all passed.
+        let filter = await makeContentFilterPlan(
+            modelID: model.id, family: model.family, manifestRequires: genLease.manifestRequiresContentFilter)
         do {
+            if filter.applies {
+                targets = try targets.map {
+                    EngineClipTarget(seed: $0.seed, out: try quarantined($0.out), poster: try $0.poster.map(quarantined))
+                }
+            }
             let weights = try genLease.engineWeights()
             if spec.engineFamily == .wan22 {
                 // Wan 2.2: no decoder choice, no sound, no last frame, no preview map yet (PROTOCOL.md `wan22`).
@@ -1026,8 +1095,10 @@ public final class GenerationQueue: @unchecked Sendable {
                     videoDecoder: decoder
                 )
             }
+            request.contentFilter = filter.request
         } catch {
             await genLease.release()
+            await filter.lease?.release()
             finish(id: runningJob.id, status: .failed, error: error.localizedDescription)
             return
         }
@@ -1037,7 +1108,7 @@ public final class GenerationQueue: @unchecked Sendable {
             stage: nil, loadingComponent: nil, etaSeconds: nil, isVideo: true
         ))
         let tracker = ProgressTracker(generationID: runningJob.id, imageCount: count, defaultSteps: spec.totalSteps, isVideo: true)
-        let recorder = ClipRecorder(job: runningJob, fps: fps, store: store, paths: paths, clock: clock) { [weak self] in
+        let recorder = ClipRecorder(job: runningJob, fps: fps, store: store, paths: paths, filter: filter, clock: clock) { [weak self] in
             if let refreshed = try? self?.store.getGeneration(id: runningJob.id) { self?.notifyGeneration(refreshed) }
         }
 
@@ -1050,12 +1121,14 @@ public final class GenerationQueue: @unchecked Sendable {
             }
         } catch {
             await genLease.release()
+            await filter.lease?.release()
             await recorder.waitAll()
             recorder.removeUnrecorded(targets)
             finish(id: runningJob.id, status: .failed, error: error.localizedDescription)
             return
         }
         if case .died = outcome { await genLease.release() } else { await keepWarm(genLease, in: .diffusion) }
+        await filter.lease?.release()
         await recorder.waitAll()
         // Whatever the engine left for clips that were not recorded (a crash between the rename and the `clip` event).
         recorder.removeUnrecorded(targets)
@@ -1090,13 +1163,13 @@ public final class GenerationQueue: @unchecked Sendable {
             if let jpegData = try? Data(contentsOf: URL(fileURLWithPath: path)) {
                 updateProgress(tracker.recordPreview(image: clip, step: step, steps: steps, jpegData: jpegData))
             }
-        case .clip(_, let clip, let seed, let out, let poster, _, let frames, let hasAudio):
+        case .clip(_, let clip, let seed, let out, let poster, _, let frames, let hasAudio, let verdict):
             updateProgress(tracker.clearPreview())
-            recorder.record(clip: clip, seed: seed, out: out, poster: poster, frames: frames, hasAudio: hasAudio)
+            recorder.record(clip: clip, seed: seed, out: out, poster: poster, frames: frames, hasAudio: hasAudio, verdict: verdict)
         case .videoDone(_, _, _, _, _, _, _, let clips):
             // The terminal event lists every finished clip: any `clip` event that was lost is recorded here (same row, same files).
             for c in clips {
-                recorder.record(clip: c.clip, seed: c.seed, out: c.out, poster: c.poster, frames: c.frames, hasAudio: c.hasAudio)
+                recorder.record(clip: c.clip, seed: c.seed, out: c.out, poster: c.poster, frames: c.frames, hasAudio: c.hasAudio, verdict: c.contentFilter)
             }
         case .resident:
             break
@@ -1105,7 +1178,7 @@ public final class GenerationQueue: @unchecked Sendable {
         }
     }
 
-    private func handleEngineEvent(_ event: EngineEvent, job: Generation, tracker: ProgressTracker) {
+    private func handleEngineEvent(_ event: EngineEvent, job: Generation, tracker: ProgressTracker, filter: ContentFilterPlan) {
         switch event {
         case .loading(_, let component):
             let updated = tracker.setLoading(component)
@@ -1129,24 +1202,34 @@ public final class GenerationQueue: @unchecked Sendable {
                 updateProgress(updated)
             }
 
-        case .image(_, let imageIndex, let seed, let outPath, _):
+        case .image(_, let imageIndex, let seed, let outPath, _, let verdict):
             let cleared = tracker.clearPreview()
             updateProgress(cleared)
             let outURL = URL(fileURLWithPath: outPath)
             let filename = outURL.lastPathComponent
-            _ = try? store.addImage(
-                generationID: job.id,
-                position: imageIndex,
-                filename: filename,
-                seed: Int64(bitPattern: seed),
-                width: job.width,
-                height: job.height,
-                now: clock().timeIntervalSince1970
-            )
-            _ = try? ThumbnailGenerator.generate(
-                from: outURL,
-                to: paths.thumbnailURL(filename)
-            )
+            let seed64 = Int64(bitPattern: seed)
+            // The one decision (ADR 0008): publish into the library, or keep hidden. No verdict while the filter applies = hidden.
+            var decision = ContentFilterPolicy.decide(applies: filter.applies, filterInstalled: filter.installed, verdict: verdict)
+            if filter.applies, case .publish = decision {
+                // Passed: move it out of quarantine into the library, with its thumbnail and row.
+                do {
+                    _ = try store.publishImage(
+                        generationID: job.id, position: imageIndex, from: outURL, seed: seed64,
+                        width: job.width, height: job.height, now: clock().timeIntervalSince1970)
+                } catch {
+                    decision = .hold(.filterFailed)   // could not be moved: it stays in quarantine, hidden
+                }
+            } else if case .publish = decision {
+                _ = try? store.addImage(
+                    generationID: job.id, position: imageIndex, filename: filename, seed: seed64,
+                    width: job.width, height: job.height, now: clock().timeIntervalSince1970)
+                _ = try? ThumbnailGenerator.generate(from: outURL, to: paths.thumbnailURL(filename))
+            }
+            if case .hold(let reason) = decision {
+                store.holdImage(
+                    generationID: job.id, position: imageIndex, filename: filename, seed: seed64,
+                    width: job.width, height: job.height, reason: reason)
+            }
             if let refreshed = try? store.getGeneration(id: job.id) {
                 notifyGeneration(refreshed)
             }
@@ -1333,34 +1416,89 @@ private final class ClipRecorder: @unchecked Sendable {
     private let fps: Int
     private let store: Store
     private let paths: Paths
+    private let filter: GenerationQueue.ContentFilterPlan
     private let clock: @Sendable () -> Date
     private let onChange: @Sendable () -> Void
 
     init(
-        job: Generation, fps: Int, store: Store, paths: Paths, clock: @escaping @Sendable () -> Date, onChange: @escaping @Sendable () -> Void
+        job: Generation, fps: Int, store: Store, paths: Paths, filter: GenerationQueue.ContentFilterPlan,
+        clock: @escaping @Sendable () -> Date, onChange: @escaping @Sendable () -> Void
     ) {
-        self.job = job; self.fps = fps; self.store = store; self.paths = paths; self.clock = clock; self.onChange = onChange
+        self.job = job; self.fps = fps; self.store = store; self.paths = paths; self.filter = filter; self.clock = clock
+        self.onChange = onChange
     }
 
-    func record(clip: Int, seed: UInt64, out: String, poster: String?, frames: Int, hasAudio: Bool) {
+    /// `verdict`: the engine's content filter verdict for this clip (the whole clip: any sampled frame flagged = flagged).
+    func record(clip: Int, seed: UInt64, out: String, poster: String?, frames: Int, hasAudio: Bool, verdict: EngineFilterVerdict? = nil) {
         let isNew = lock.withLock { recorded.insert(clip).inserted }
         guard isNew else { return }
-        let outURL = URL(fileURLWithPath: out)
-        let posterURL = poster.map { URL(fileURLWithPath: $0) }
-            ?? paths.posterURL(outURL.deletingPathExtension().lastPathComponent + ".jpg")
+        var outURL = URL(fileURLWithPath: out)
+        let base = outURL.deletingPathExtension().lastPathComponent
+        var posterURL = poster.map { URL(fileURLWithPath: $0) }
+            ?? (filter.applies ? paths.quarantineURL(base + ".jpg") : paths.posterURL(base + ".jpg"))
+        let duration = Double(frames) / Double(max(1, fps))
+        let fm = FileManager.default
+
+        // ADR 0008: the one decision. A clip whose outputs are in quarantine only leaves it when it passed.
+        let decision = ContentFilterPolicy.decide(applies: filter.applies, filterInstalled: filter.installed, verdict: verdict)
+        if case .hold(let reason) = decision {
+            let hOut = outURL, hPoster = posterURL
+            let hold: @Sendable () -> Void = { [self] in
+                store.holdClip(
+                    generationID: job.id, position: clip, filename: hOut.lastPathComponent,
+                    posterFilename: FileManager.default.fileExists(atPath: hPoster.path) ? hPoster.lastPathComponent : nil, seed: Int64(bitPattern: seed),
+                    width: job.width, height: job.height, frames: frames, fps: fps, duration: duration, hasAudio: hasAudio, reason: reason)
+                onChange()
+            }
+            if fm.fileExists(atPath: posterURL.path) {
+                hold()
+            } else {
+                let target = posterURL, source = outURL
+                let task = Task {
+                    try? await Posters.writeJPEG(from: source, to: target)
+                    hold()
+                }
+                lock.withLock { pending.append(task) }
+            }
+            return
+        }
+        if filter.applies {
+            // Passed: out of quarantine into clips/ and posters/.
+            try? fm.createDirectory(at: paths.clipsDir, withIntermediateDirectories: true)
+            try? fm.createDirectory(at: paths.postersDir, withIntermediateDirectories: true)
+            let dst = paths.clipURL(outURL.lastPathComponent)
+            try? fm.removeItem(at: dst)
+            if (try? fm.moveItem(at: outURL, to: dst)) != nil {
+                outURL = dst
+            } else {
+                // Could not move it: it stays in quarantine, hidden.
+                store.holdClip(
+                    generationID: job.id, position: clip, filename: outURL.lastPathComponent, posterFilename: nil, seed: Int64(bitPattern: seed),
+                    width: job.width, height: job.height, frames: frames, fps: fps, duration: duration, hasAudio: hasAudio, reason: .filterFailed)
+                onChange()
+                return
+            }
+            let pdst = paths.posterURL(base + ".jpg")
+            if fm.fileExists(atPath: posterURL.path) {
+                try? fm.removeItem(at: pdst)
+                if (try? fm.moveItem(at: posterURL, to: pdst)) != nil { posterURL = pdst }
+            }
+            posterURL = pdst
+        }
+        let iOut = outURL, iPoster = posterURL
         let insert: @Sendable () -> Void = { [self] in
-            let hasPoster = FileManager.default.fileExists(atPath: posterURL.path)
+            let hasPoster = FileManager.default.fileExists(atPath: iPoster.path)
             _ = try? store.addClip(
                 generationID: job.id,
                 position: clip,
-                filename: outURL.lastPathComponent,
-                posterFilename: hasPoster ? posterURL.lastPathComponent : nil,
+                filename: iOut.lastPathComponent,
+                posterFilename: hasPoster ? iPoster.lastPathComponent : nil,
                 seed: Int64(bitPattern: seed),
                 width: job.width,
                 height: job.height,
                 frames: frames,
                 fps: fps,
-                duration: Double(frames) / Double(max(1, fps)),
+                duration: duration,
                 hasAudio: hasAudio,
                 now: clock().timeIntervalSince1970
             )
@@ -1370,8 +1508,9 @@ private final class ClipRecorder: @unchecked Sendable {
             // The common case: the engine wrote the poster, the row goes in right now.
             insert()
         } else {
+            let target = posterURL, source = outURL
             let task = Task {
-                try? await Posters.writeJPEG(from: outURL, to: posterURL)
+                try? await Posters.writeJPEG(from: source, to: target)
                 insert()
             }
             lock.withLock { pending.append(task) }

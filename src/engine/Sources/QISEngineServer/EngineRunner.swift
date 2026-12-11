@@ -28,6 +28,8 @@ final class EngineRunner {
     /// when a diffusion model needs the memory.
     private var residentRewriter: ResidentRewriter?
     let writer: EventWriter
+    /// ADR 0008: the content classifier, loaded on the first scored output and kept warm with the other resident models.
+    let contentFilter = ContentFilterRunner()
 
     init(writer: EventWriter) {
         self.writer = writer
@@ -63,6 +65,7 @@ final class EngineRunner {
     /// `unload`, `convert`: releases the resident family (announced as `resident`) and the rewriter.
     func unload() {
         residency.release(reason: .unload)
+        contentFilter.release()
         dropRewriter()
         Memory.clearCache()
     }
@@ -71,6 +74,7 @@ final class EngineRunner {
     /// was running has just ended and its terminal event follows.
     func releaseUnderMemoryPressure(announce: Bool = true) {
         residency.release(reason: .memoryPressure, announce: announce)
+        contentFilter.release()
         dropRewriter()
         Memory.clearCache()
     }
@@ -313,12 +317,16 @@ final class EngineRunner {
                 throw error
             }
             completed.append(index)
+            // The request asked for a verdict: score the file just written (`out`, which the app keeps out of the library until it
+            // has decided). A classifier that cannot run is reported as such, never as a pass.
+            let verdict = req.contentFilter.map { contentFilter.verdict(forImageAt: outURL, spec: $0) }
             writer.emitImage(
                 id: req.id,
                 image: index,
                 seed: seed,
                 out: target.outPath,
-                seconds: seconds
+                seconds: seconds,
+                contentFilter: verdict
             )
         }
 

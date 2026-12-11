@@ -27,7 +27,9 @@ final class VideoUITests: XCTestCase {
     private func makeApp(_ env: TestStoreEnv, name: String = "app") throws -> AppModel {
         let paths = Paths(root: tmp.appendingPathComponent(name, isDirectory: true))
         try paths.ensureDirectories()
-        return AppModel(paths: paths, modelSource: env.source)
+        let app = AppModel(paths: paths, modelSource: env.source)
+        app.queue.contentFilterBypass = true   // these tests are about clips, not the content filter (ContentFilterTests)
+        return app
     }
 
     private func fakeEngineURL() throws -> URL {

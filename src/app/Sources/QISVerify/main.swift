@@ -19,6 +19,10 @@ import SwiftUI
 ///   3. `QP_STORE_ROOT=<temp store> qis-verify --models-shots <out-dir>`
 ///      The Models sheet (`models.png`) and the sheet opened from the composer by a missing model (`models-needed.png`),
 ///      through the same `AppModel` calls the toolbar and the Generate button make. Loads no model.
+///   7. `QP_STORE_ROOT=<temp store> qis-verify --filter-shots <out-dir>`
+///      The content filter (`.hermes/mockups/qis-content-filter.html`): the Gallery with three blurred tiles, the Light Table on a hidden
+///      image, the Settings switch, the model menu note (`filter-*.png`). A fake classifier flags three of the mockup's own ordinary
+///      pictures; fresh data root, nothing is generated and no model is read.
 ///   6. `QP_STORE_ROOT=<temp store> qis-verify --upscale-shots <out-dir>`
 ///      The "Upscale in Quantum Upscaler" control: Light Table panels, tile hovers and the "not installed" popovers (`upscale-*.png`),
 ///      on a fresh data root with the video fixtures; a fake launcher stands for what is installed. Generates nothing.
@@ -51,6 +55,12 @@ enum QISVerifyCLI {
                 exit(2)
             }
             mode = .videoShots(outDir: URL(fileURLWithPath: args[2], isDirectory: true))
+        } else if args[1] == "--filter-shots" {
+            guard args.count >= 3 else {
+                fputs("Usage: QP_STORE_ROOT=<temp store> qis-verify --filter-shots <out-dir>\n", stderr)
+                exit(2)
+            }
+            mode = .filterShots(outDir: URL(fileURLWithPath: args[2], isDirectory: true))
         } else if args[1] == "--upscale-shots" {
             guard args.count >= 3 else {
                 fputs("Usage: QP_STORE_ROOT=<temp store> qis-verify --upscale-shots <out-dir>\n", stderr)
@@ -107,6 +117,7 @@ enum VerifyMode {
     case stylesShots(outDir: URL)
     case videoShots(outDir: URL)
     case upscaleShots(outDir: URL)
+    case filterShots(outDir: URL)
 }
 
 @MainActor
@@ -127,6 +138,7 @@ final class VerifyDelegate: NSObject, NSApplicationDelegate {
         if case .stylesShots = mode { freshRoot = true }
         if case .videoShots = mode { freshRoot = true }
         if case .upscaleShots = mode { freshRoot = true }
+        if case .filterShots = mode { freshRoot = true }
         if freshRoot {
             // A fresh app data root: no library, no generations.
             let tmp = FileManager.default.temporaryDirectory
@@ -171,6 +183,8 @@ final class VerifyDelegate: NSObject, NSApplicationDelegate {
                 await runVideoShotsCapture(app: model, win: win, outputDir: outDir)
             case .upscaleShots(let outDir):
                 await runUpscaleShotsCapture(app: model, win: win, outputDir: outDir)
+            case .filterShots(let outDir):
+                await runFilterShotsCapture(app: model, win: win, outputDir: outDir)
             }
         }
     }
@@ -178,6 +192,82 @@ final class VerifyDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         model?.shutdownOnQuit()
         if let tempRoot { try? FileManager.default.removeItem(at: tempRoot) }
+    }
+
+    /// The content filter states of the accepted mockup (`#gallery`, a blurred tile's Light Table, the gear's Settings, the model menu).
+    private func runFilterShotsCapture(app: AppModel, win: NSWindow, outputDir: URL) async {
+        try? FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
+        setWindowSize(win, width: 1440, height: 900)
+        try? await Task.sleep(nanoseconds: 450_000_000)
+        await app.modelSource.start()
+        try? app.queue.pause()
+        let lib: FilterFixtures.Library
+        do { lib = try FilterFixtures.build(app: app) } catch {
+            fputs("[qis-verify] filter fixtures failed: \(error)\n", stderr)
+            NSApp.terminate(nil)
+            return
+        }
+        app.reloadFromStore()
+        app.selectProject(lib.project.id)
+        app.previewBaseModelReady = true
+        app.selectModel("krea-2-turbo")
+        app.aspect = "16:9"
+        app.resolutionMP = 2.0
+        app.prompt = ""
+
+        func shot(_ name: String, wait: UInt64 = 1_000_000_000) async {
+            try? await Task.sleep(nanoseconds: wait)
+            app.toast = nil
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            captureWindowRegion(win: win, to: outputDir.appendingPathComponent("\(name).png"))
+            fputs("[qis-verify] captured \(name).png\n", stderr)
+        }
+        let hiddenName = lib.filenames[3]
+        // #gallery
+        app.setWorkspaceTab(.gallery)
+        app.galleryFilter = .all
+        await shot("filter-gallery", wait: 1_800_000_000)
+        // click a blurred tile: #lt on a hidden image
+        app.openLightTable(filename: hiddenName)
+        await shot("filter-lt-hidden")
+        // the same stage when the filter model is missing: fail closed, with the Install action
+        let g14 = lib.heldPositions[14]!
+        let img14 = app.store.holdImage(
+            generationID: g14.generationID, position: g14.position, filename: lib.filenames[14], seed: 1, width: 1920, height: 1072,
+            reason: .filterNotInstalled)
+        app.reloadFromStore()
+        app.openLightTable(filename: img14.filename)
+        await shot("filter-lt-not-installed")
+        // Show anyway on #3: it is in the library now
+        if let item = app.projectGroups.flatMap(\.images).first(where: { $0.storedImage.filename == hiddenName }) {
+            app.revealHeld(image: item)
+        }
+        app.openLightTable(filename: hiddenName)
+        await shot("filter-lt-shown")
+        // the model menu: Krea 2 with "content filter always on"
+        app.setWorkspaceTab(.prompts)
+        app.showModelMenu = true
+        await shot("filter-model-menu")
+        app.showModelMenu = false
+        // Settings (the app's Settings window)
+        let settings = NSWindow(
+            contentRect: NSRect(x: 80, y: 120, width: 520, height: 560), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        settings.title = "Quantum Image Studio Settings"
+        settings.contentView = NSHostingView(rootView: SettingsView(app: app))
+        settings.makeKeyAndOrderFront(nil)
+        try? await Task.sleep(nanoseconds: 900_000_000)
+        captureWindowRegion(win: settings, to: outputDir.appendingPathComponent("filter-settings.png"))
+        fputs("[qis-verify] captured filter-settings.png\n", stderr)
+        app.contentFilterEnabled = false
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        captureWindowRegion(win: settings, to: outputDir.appendingPathComponent("filter-settings-off.png"))
+        app.contentFilterEnabled = true
+        settings.close()
+
+        fputs("[qis-verify] captured filter shots (project \(lib.project.id))\n", stderr)
+        app.shutdownOnQuit()
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        NSApp.terminate(nil)
     }
 
     /// The Models sheet from the toolbar button, then from a composer Generate with Krea 2 Turbo not installed.

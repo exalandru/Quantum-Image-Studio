@@ -330,7 +330,7 @@ final class RefineTests: XCTestCase {
             ],
             readyTimeoutSeconds: 15
         ))
-        let queue = GenerationQueue(store: store, engine: host, models: env.source, paths: paths)
+        let queue = GenerationQueue.unfiltered(store: store, engine: host, models: env.source, paths: paths)
         try queue.start()
 
         let proj = try store.createProject(title: "Refine Queue Test")

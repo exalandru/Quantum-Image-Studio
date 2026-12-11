@@ -13,7 +13,31 @@ enum ImageCache {
     private static var thumbs: [String: NSImage] = [:]
     private static var full: [String: NSImage] = [:]
 
+    /// ADR 0008: a file waiting in quarantine (hidden by the content filter) is never loaded as a picture: views get its 40 px blurred
+    /// stand-in, for the thumbnail and for the full image alike. Once revealed, the file is in `images/` and loads as usual.
+    private static var heldStandIns: [String: NSImage] = [:]
+    private static func heldStandIn(for filename: String, paths: Paths) -> NSImage? {
+        let url = paths.quarantineURL(filename)
+        guard FileManager.default.fileExists(atPath: url.path) else { heldStandIns[url.path] = nil; return nil }
+        if let hit = heldStandIns[url.path] { return hit }
+        guard let cg = HeldBlur.standIn(of: url) else { return nil }
+        let img = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+        heldStandIns[url.path] = img
+        return img
+    }
+
+    /// A clip's poster in quarantine: same rule.
+    static func heldPoster(named name: String?, paths: Paths) -> NSImage? {
+        guard let name else { return nil }
+        return heldStandIn(for: name, paths: paths)
+    }
+
+    static func forgetHeld(_ filenames: [String], paths: Paths) {
+        for n in filenames { heldStandIns[paths.quarantineURL(n).path] = nil }
+    }
+
     static func thumbnail(for filename: String, paths: Paths) -> NSImage? {
+        if let held = heldStandIn(for: filename, paths: paths) { return held }
         let jpg = paths.thumbnailURL(filename)
         if let img = load(url: jpg, into: &thumbs, limit: 400) {
             return img
@@ -27,7 +51,8 @@ enum ImageCache {
     }
 
     static func fullImage(for filename: String, paths: Paths) -> NSImage? {
-        load(url: paths.imageURL(filename), into: &full, limit: 16)
+        if let held = heldStandIn(for: filename, paths: paths) { return held }
+        return load(url: paths.imageURL(filename), into: &full, limit: 16)
     }
 
     private static func load(url: URL, into cache: inout [String: NSImage], limit: Int) -> NSImage? {
@@ -306,6 +331,7 @@ public final class AppModel {
 
         let opened = Self.openStoreOrFallback(paths: paths)
         self.store = opened.store
+        opened.store.purgeQuarantine()   // hidden outputs of a previous session are gone (ADR 0008)
         self.launchError = opened.error
 
         let engineURL = Self.resolveEngineURL()
@@ -464,6 +490,7 @@ public final class AppModel {
     // MARK: - Lifecycle
 
     public func shutdownOnQuit() {
+        store.purgeQuarantine()   // hidden outputs were only kept for this session (ADR 0008)
         models.cancel()
         engine.stop(reason: .requested)
     }
@@ -1328,6 +1355,7 @@ public final class AppModel {
     }
 
     public func addReferenceImage(filename: String) {
+        guard !store.held.hasImage(filename: filename) else { return }   // hidden: nothing in the library to use
         guard !filename.isEmpty else { return }
         composerReferenceFilenames.append(filename)
         if selectedModel.capabilities.supportsImageToImage && composerReferenceFilenames.count == 1 {
@@ -1653,6 +1681,7 @@ public final class AppModel {
 
     /// "Upscale in Quantum Upscaler" on an image: opens its file in Quantum Upscaler, or offers to install it.
     public func upscaleInQuantumUpscaler(image item: ProjectGroupImage, controlID: String, anchor: CGRect?) {
+        guard item.storedImage.hold == nil else { return }
         handOffToUpscaler(
             file: paths.imageURL(item.storedImage.filename), missing: "Image file not found on disk",
             controlID: controlID, anchor: anchor)
@@ -1787,7 +1816,7 @@ public final class AppModel {
 
     /// True iff Refine (image-to-image) should be shown for `item`.
     public func canRefine(_ item: ProjectGroupImage) -> Bool {
-        guard item.generation.kind != "upscale" else { return false }
+        guard item.generation.kind != "upscale", item.storedImage.hold == nil else { return false }
         return Catalogue.supportsImageToImage(modelID: item.generation.modelID)
     }
 
@@ -1952,6 +1981,7 @@ public final class AppModel {
     }
 
     public func showInFinder(filename: String) {
+        guard !store.held.hasImage(filename: filename) else { return }
         let url = paths.imageURL(filename)
         if FileManager.default.fileExists(atPath: url.path) {
             NSWorkspace.shared.activateFileViewerSelecting([url])
@@ -1961,6 +1991,7 @@ public final class AppModel {
     }
 
     public func copyImageToClipboard(filename: String) {
+        guard !store.held.hasImage(filename: filename) else { return }
         let url = paths.imageURL(filename)
         guard let nsImg = ImageCache.fullImage(for: filename, paths: paths)
             ?? ImageCache.thumbnail(for: filename, paths: paths)
@@ -1999,6 +2030,43 @@ public final class AppModel {
             lightTableZoomed = false
         }
         showToast("Image deleted")
+    }
+
+    // MARK: - Content filter (ADR 0008)
+
+    /// "Show anyway" on an image: it moves into the library (file, thumbnail, row) and is shown like any output.
+    public func revealHeld(image item: ProjectGroupImage) {
+        do {
+            _ = try store.revealImage(generationID: item.storedImage.generationID, position: item.storedImage.position)
+            refreshProjects()
+            refreshQueue()
+            showToast("Image shown and saved")
+        } catch {
+            showToast(error.localizedDescription, duration: 3.5)
+        }
+    }
+
+    /// "Show anyway" on a clip.
+    func revealHeld(clip item: ProjectGroupClip) {
+        do {
+            _ = try store.revealClip(generationID: item.storedClip.generationID, position: item.storedClip.position)
+            refreshProjects()
+            refreshQueue()
+            showToast("Clip shown and saved")
+        } catch {
+            showToast(error.localizedDescription, duration: 3.5)
+        }
+    }
+
+    /// The tile's "Install" for a missing filter: the Models sheet on `content-filter-freepik`.
+    public func installContentFilter() {
+        openModels(focus: focus(for: .contentFilter, requestedBy: "The content filter"))
+    }
+
+    /// Settings → Content filter. Saved at once, so a job that starts next reads it.
+    public var contentFilterEnabled: Bool {
+        get { settings.contentFilterEnabled }
+        set { settings.contentFilterEnabled = newValue; saveSettings() }
     }
 
     private static func aspectRatio(_ text: String) -> Double {
