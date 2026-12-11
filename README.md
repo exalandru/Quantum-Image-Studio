@@ -7,13 +7,17 @@ your Mac. No account, no per-clip or per-image cost, and no prompt or image ever
 Silicon through MLX, inside a small engine process that ships in the app.
 
 - **Prompts**: a prompt box, a model picker and a feed of everything you generated, with live progress and cancel.
-- **Video**: LTX-2.5 clips from a prompt, a first frame, or a first and last frame, with sound. Image | Video switch in
+- **Video**: LTX-2.5 clips with sound, from a prompt, a first frame, or a first and last frame; Wan 2.2 clips without sound (TI2V-5B from a prompt or a first frame, I2V-A14B with Lightning from a first frame). Image | Video switch in
   the composer, projects that mix images and clips, a gallery filter, one queue. Quantum Film Maker was merged into QIS
   (one app, one engine); QFM is retired.
 - **Gallery**: every picture of a project in justified rows that keep each image's own shape.
 - **Light Table**: one image on a stage, the project as a filmstrip, prompt, settings and actions alongside.
-- Reference images for editing and image-to-image on the models that support them, a local **Enhance** prompt rewriter (Stylus 4B by default; Settings can point it at another local rewriter folder; it does not rewrite a request that asks for nude or sexual depictions of minors, and says so),
-  projects, a pausable generation queue. **Upscale in Quantum Upscaler** hands an image or a clip to Quantum Upscaler,
+- Reference images for editing and image-to-image on the models that support them, a local **Enhance** prompt rewriter (Stylus 4B by default, for images and video, behind an input guard that checks your request first; Settings can point it at another local rewriter folder; it does not rewrite a request that asks for nude or sexual depictions of minors, and says so),
+  projects, a pausable generation queue.
+- **Content filter**: every generated image and clip is checked on your Mac. A flagged one is held blurred and is saved
+  to your library only if you choose **Show anyway**. Settings can turn the filter off, except for models whose licence
+  requires it (Krea 2 and its styles, FLUX.3 klein, Ideogram 4.6).
+- **Quantum Portal** (optional) installs and updates the Quantum apps and manages the shared model store; QIS works without it. **Upscale in Quantum Upscaler** hands an image or a clip to Quantum Upscaler,
   the suite's upscaling app (QIS no longer upscales by itself).
 
 | Gallery | Light Table |
@@ -30,7 +34,7 @@ Silicon through MLX, inside a small engine process that ships in the app.
 | Model | Lowest precision fits in | q8 fits in | Disk, q4 → q8 |
 |---|---|---|---|
 | Anima | 16 GB~ (q4) | 16 GB | 4.2~ → 5.5 GB |
-| FLUX 3 Image Klein (planned: not installable yet) | 16 GB | 24 GB | 6.1 → 10.5 GB |
+| FLUX 3 Image Klein | 16 GB | 24 GB | 6.1 → 10.5 GB |
 | Krea 2 Turbo | 24 GB | 32 GB | 11.5 → 19.6 GB |
 | Qwen-Image 2.1 | 24 GB | 32 GB | 10.5 → 17.6 GB |
 | MOSS-Image | 24 GB~ | 24 GB~ | 9.1 → 15.1 GB~ |
@@ -38,6 +42,11 @@ Silicon through MLX, inside a small engine process that ships in the app.
 | Ideogram 4.6 Dev | 48 GB~ | 48 GB~ | 10.6 → 18.7 GB |
 | H3-Image | 32 GB | 48 GB~ | 36.7 → 67.2 GB~ |
 | LTX-2.5 (video with sound) | 64 GB~ | 96 GB | 33.1~ → 44.2 GB |
+
+Wan 2.2 is published at q8, q6 and q4. Measured peak generation memory on a 96 GB Mac (headroom not included): TI2V-5B 14.8 GB at
+832x480 and 32.4 GB at 1280x704, 121 frames; I2V-A14B Lightning 19.7 GB at 832x464 and 34.5 GB at 1248x720, 81 frames.
+Disk: TI2V-5B 15.4 / 13.0 / 10.6 GB, I2V-A14B 40.4 / 32.2 / 24.0 GB (q8 / q6 / q4). The content filter model is small and installs with the app's
+required models.
 
 Free disk space for the model plus its download (see below) is needed while installing.
 
@@ -49,10 +58,11 @@ Each model keeps its own licence; QIS shows it in the Models sheet and asks you 
 |---|---|---|
 | [Krea 2 Turbo](https://huggingface.co/krea/Krea-2-Turbo) | Krea | Krea |
 | [Qwen-Image 2.1](https://huggingface.co/Qwen/Qwen-Image-2.1) | Qwen | Qwen Research |
-| [FLUX 3 Image Klein](https://huggingface.co/black-forest-labs/flux-3-image-klein) (planned: not installable yet) | Black Forest Labs | FLUX Kommunity |
+| [FLUX 3 Image Klein](https://huggingface.co/black-forest-labs/flux-3-image-klein) | Black Forest Labs | FLUX Kommunity |
 | [Ideogram 4.6 Dev](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev) | Ideogram | Ideogram (click-through) |
 | [H3-Image](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image) | MiniMax | MiniMax Community |
 | [LTX-2.5 distilled](https://huggingface.co/Lightricks/LTX-2.5) (video with sound) | Lightricks | LTX-2.x Community License: free below a revenue threshold, commercial agreement above it; the model is gated on Hugging Face |
+| [Wan 2.2 TI2V-5B and I2V-A14B](https://huggingface.co/Wan-AI) (video, no sound; I2V uses the LightX2V Lightning LoRAs) | Alibaba (Wan-AI), LightX2V | Apache-2.0 |
 | [Anima](https://huggingface.co/circlestone-labs/Anima) | Circlestone Labs | Anima |
 | [Fibo 2.0](https://huggingface.co/briaai/Fibo-2.0-dev) | Bria | CC BY-NC 4.0 (non-commercial) |
 | [MOSS-Image](https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT) | OpenMOSS | Apache-2.0 |

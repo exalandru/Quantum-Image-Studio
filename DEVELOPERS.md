@@ -152,8 +152,7 @@ An unknown `promptFormat` is an error. `qis-rewrite --model <folder> --serve` de
    `footprints.json`, `quantum-requirements.json` and `rewrite/` inside the bundle.
 5. The app is ad-hoc signed, not notarized; say so in the release notes.
 
-Known gaps before a public build (code state, not a policy): the local content filter of suite ADR 0008 is not implemented
-(Krea 2 and its styles, FLUX 3 require it by licence).
+The local content filter (ADR 0008, section above) is implemented and forced on for the models whose licence requires it.
 
 `make app-icon` renders the flat SVG tiers in `assets/icons/` (`icon.svg`, `icon-32.svg`, `icon-16.svg`) into
 `assets/icons/png/` with headless Chrome, then repacks and round-trip-validates `assets/icons/icon.icns`.
