@@ -2520,7 +2520,7 @@
           "0.2" : [
             [
               "system",
-              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt."
+              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt.\n\nModel note: this Wan 2.2 model has no audio track, so the output has no dialogue, sound, music or audio lines of any kind, not even a line saying there is none; describe only what is seen."
             ],
             [
               "user",
@@ -2530,7 +2530,7 @@
           "4.6" : [
             [
               "system",
-              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt."
+              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt.\n\nModel note: this Wan 2.2 model has no audio track, so the output has no dialogue, sound, music or audio lines of any kind, not even a line saying there is none; describe only what is seen."
             ],
             [
               "user",
@@ -2540,7 +2540,7 @@
           "5.0" : [
             [
               "system",
-              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt."
+              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt.\n\nModel note: this Wan 2.2 model has no audio track, so the output has no dialogue, sound, music or audio lines of any kind, not even a line saying there is none; describe only what is seen."
             ],
             [
               "user",
@@ -2550,7 +2550,7 @@
           "inf" : [
             [
               "system",
-              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt."
+              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt.\n\nModel note: this Wan 2.2 model has no audio track, so the output has no dialogue, sound, music or audio lines of any kind, not even a line saying there is none; describe only what is seen."
             ],
             [
               "user",
@@ -2560,7 +2560,7 @@
           "nil" : [
             [
               "system",
-              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt."
+              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt.\n\nModel note: this Wan 2.2 model has no audio track, so the output has no dialogue, sound, music or audio lines of any kind, not even a line saying there is none; describe only what is seen."
             ],
             [
               "user",
@@ -2586,7 +2586,7 @@
           "0.2" : [
             [
               "system",
-              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt."
+              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt.\n\nModel note: this Wan 2.2 model has no audio track, so the output has no dialogue, sound, music or audio lines of any kind, not even a line saying there is none; describe only what is seen."
             ],
             [
               "user",
@@ -2596,7 +2596,7 @@
           "4.6" : [
             [
               "system",
-              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt."
+              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt.\n\nModel note: this Wan 2.2 model has no audio track, so the output has no dialogue, sound, music or audio lines of any kind, not even a line saying there is none; describe only what is seen."
             ],
             [
               "user",
@@ -2606,7 +2606,7 @@
           "5.0" : [
             [
               "system",
-              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt."
+              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt.\n\nModel note: this Wan 2.2 model has no audio track, so the output has no dialogue, sound, music or audio lines of any kind, not even a line saying there is none; describe only what is seen."
             ],
             [
               "user",
@@ -2616,7 +2616,7 @@
           "inf" : [
             [
               "system",
-              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt."
+              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt.\n\nModel note: this Wan 2.2 model has no audio track, so the output has no dialogue, sound, music or audio lines of any kind, not even a line saying there is none; describe only what is seen."
             ],
             [
               "user",
@@ -2626,7 +2626,7 @@
           "nil" : [
             [
               "system",
-              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt."
+              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt.\n\nModel note: this Wan 2.2 model has no audio track, so the output has no dialogue, sound, music or audio lines of any kind, not even a line saying there is none; describe only what is seen."
             ],
             [
               "user",
@@ -2652,7 +2652,7 @@
           "0.2" : [
             [
               "system",
-              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt."
+              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt.\n\nModel note: this Wan 2.2 model has no audio track, so the output has no dialogue, sound, music or audio lines of any kind, not even a line saying there is none; describe only what is seen."
             ],
             [
               "user",
@@ -2662,7 +2662,7 @@
           "4.6" : [
             [
               "system",
-              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt."
+              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt.\n\nModel note: this Wan 2.2 model has no audio track, so the output has no dialogue, sound, music or audio lines of any kind, not even a line saying there is none; describe only what is seen."
             ],
             [
               "user",
@@ -2672,7 +2672,7 @@
           "5.0" : [
             [
               "system",
-              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt."
+              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt.\n\nModel note: this Wan 2.2 model has no audio track, so the output has no dialogue, sound, music or audio lines of any kind, not even a line saying there is none; describe only what is seen."
             ],
             [
               "user",
@@ -2682,7 +2682,7 @@
           "inf" : [
             [
               "system",
-              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt."
+              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt.\n\nModel note: this Wan 2.2 model has no audio track, so the output has no dialogue, sound, music or audio lines of any kind, not even a line saying there is none; describe only what is seen."
             ],
             [
               "user",
@@ -2692,7 +2692,7 @@
           "nil" : [
             [
               "system",
-              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt."
+              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt.\n\nModel note: this Wan 2.2 model has no audio track, so the output has no dialogue, sound, music or audio lines of any kind, not even a line saying there is none; describe only what is seen."
             ],
             [
               "user",
@@ -2718,7 +2718,7 @@
           "0.2" : [
             [
               "system",
-              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt."
+              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt.\n\nModel note: this Wan 2.2 model has no audio track, so the output has no dialogue, sound, music or audio lines of any kind, not even a line saying there is none; describe only what is seen."
             ],
             [
               "user",
@@ -2728,7 +2728,7 @@
           "4.6" : [
             [
               "system",
-              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt."
+              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt.\n\nModel note: this Wan 2.2 model has no audio track, so the output has no dialogue, sound, music or audio lines of any kind, not even a line saying there is none; describe only what is seen."
             ],
             [
               "user",
@@ -2738,7 +2738,7 @@
           "5.0" : [
             [
               "system",
-              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt."
+              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt.\n\nModel note: this Wan 2.2 model has no audio track, so the output has no dialogue, sound, music or audio lines of any kind, not even a line saying there is none; describe only what is seen."
             ],
             [
               "user",
@@ -2748,7 +2748,7 @@
           "inf" : [
             [
               "system",
-              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt."
+              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt.\n\nModel note: this Wan 2.2 model has no audio track, so the output has no dialogue, sound, music or audio lines of any kind, not even a line saying there is none; describe only what is seen."
             ],
             [
               "user",
@@ -2758,7 +2758,7 @@
           "nil" : [
             [
               "system",
-              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt."
+              "You are Stylus, a prompt rewriter for generative models. The first line names the target model and its options; rewrite the request that follows into the prompt that model expects. Output only that prompt.\n\nModel note: this Wan 2.2 model has no audio track, so the output has no dialogue, sound, music or audio lines of any kind, not even a line saying there is none; describe only what is seen."
             ],
             [
               "user",

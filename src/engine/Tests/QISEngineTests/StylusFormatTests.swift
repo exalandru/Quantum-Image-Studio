@@ -61,22 +61,37 @@ final class StylusFormatTests: XCTestCase {
         XCTAssertEqual(StylusPrompts.maxTokens(for: .ltx25), 1100)
     }
 
-    func testReferenceSubjectNoteIsInTheUserTurnOnceAndNeverForPlainWan() throws {
-        let note = StylusPrompts.referenceSubjectInstruction
-        XCTAssertFalse(note.contains("\""), "no double quotes: the quoted-text guarantee would demand them in the output")
-        let plain = StylusPrompts.userTurn(target: .wan22, prompt: "the fox runs", durationSeconds: 5)
-        XCTAssertEqual(plain, "Target: wan, 5 s\n\nthe fox runs")
-        XCTAssertFalse(plain.contains(note))
-        let ref = StylusPrompts.userTurn(target: .wan22, prompt: "the fox runs", durationSeconds: 5, referenceSubject: true)
-        XCTAssertEqual(ref, "Target: wan, 5 s\n\nthe fox runs\n\n" + note)
-        XCTAssertEqual(ref.components(separatedBy: note).count - 1, 1)
-        // the system prompt is the frozen one in both cases, the note rides in the user turn only
-        let a = StylusPrompts.messages(target: .wan22, prompt: "he waves", durationSeconds: 5)
-        let b = StylusPrompts.messages(target: .wan22, prompt: "he waves", durationSeconds: 5, referenceSubject: true)
-        XCTAssertEqual(roleContents(a)[0].content, roleContents(b)[0].content)
-        XCTAssertEqual(roleContents(b).filter { $0.content.contains(note) }.count, 1)
-        XCTAssertEqual(roleContents(a).filter { $0.content.contains(note) }.count, 0)
-        XCTAssertEqual(StylusPrompts.idea("x", referenceSubject: false), "x")
+    func testWanModelNotesAreInTheSystemPromptOnceInAFixedOrderAndNeverElsewhere() throws {
+        let silent = StylusPrompts.silentModelNote
+        let ref = StylusPrompts.referenceSubjectInstruction
+        XCTAssertFalse(silent.contains("\""))
+        XCTAssertFalse(ref.contains("\""), "no double quotes: the quoted-text guarantee would demand them in the output")
+        func count(_ s: String, _ n: String) -> Int { s.components(separatedBy: n).count - 1 }
+
+        // wan22, no flag: the silent note only; the frozen system prompt stays a verbatim prefix; one blank line before the note
+        let plain = roleContents(StylusPrompts.messages(target: .wan22, prompt: "he waves", durationSeconds: 5))
+        XCTAssertEqual(plain[0].content, StylusFormat.systemPrompt + "\n\n" + silent)
+        XCTAssertEqual(count(plain[0].content, silent), 1)
+        XCTAssertEqual(count(plain[0].content, ref), 0)
+        // wan22 + referenceSubject: silent note, then the reference note, each once, one blank line apart
+        let both = roleContents(StylusPrompts.messages(target: .wan22, prompt: "he waves", durationSeconds: 5, referenceSubject: true))
+        XCTAssertEqual(both[0].content, StylusFormat.systemPrompt + "\n\n" + silent + "\n\n" + ref)
+        XCTAssertEqual(count(both[0].content, silent), 1)
+        XCTAssertEqual(count(both[0].content, ref), 1)
+        // the user turn never carries a note: the target line and the idea only
+        XCTAssertEqual(plain[1].content, "Target: wan, 5 s\n\nhe waves")
+        XCTAssertEqual(both[1].content, plain[1].content)
+        XCTAssertEqual(StylusPrompts.userTurn(target: .wan22, prompt: "he waves", durationSeconds: 5), plain[1].content)
+        // every other target: the verbatim system prompt, no note (the flag is rejected for them at the protocol, and ignored here)
+        for target in RewriteTarget.allCases where target != .wan22 {
+            let m = roleContents(StylusPrompts.messages(target: target, prompt: "x", durationSeconds: 5, referenceSubject: true))
+            XCTAssertEqual(m[0].content, StylusFormat.systemPrompt, "\(target)")
+            XCTAssertEqual(StylusPrompts.systemNotes(target: target, referenceSubject: true), [])
+        }
+        // the generic format: notes appended the same way to the canonical system prompt
+        XCTAssertEqual(StylusPrompts.withNotes("BASE", target: .wan22, referenceSubject: false), "BASE\n\n" + silent)
+        XCTAssertEqual(StylusPrompts.withNotes("BASE", target: .wan22, referenceSubject: true), "BASE\n\n" + silent + "\n\n" + ref)
+        XCTAssertEqual(StylusPrompts.withNotes("BASE", target: .ltx25, referenceSubject: false), "BASE")
     }
 
     func testWanTurnCarriesTheClipLengthAndTheVideoBudget() throws {

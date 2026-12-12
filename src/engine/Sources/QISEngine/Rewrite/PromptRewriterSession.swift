@@ -304,10 +304,9 @@ public final class PromptRewriterSession: @unchecked Sendable {
                 promptsDirectory: promptsDirectory
             )
             // The official LTX helper wraps the idea as `user prompt: <idea>`; the image targets send it bare.
-            let idea = StylusPrompts.idea(prompt, referenceSubject: referenceSubject)
             messages = [
-                .system(systemPrompt),
-                .user(target == .ltx25 ? "user prompt: \(idea)" : idea),
+                .system(StylusPrompts.withNotes(systemPrompt, target: target, referenceSubject: referenceSubject)),
+                .user(target == .ltx25 ? "user prompt: \(prompt)" : prompt),
             ]
             maxTokens = target.maxTokens
             temperature = target.temperature

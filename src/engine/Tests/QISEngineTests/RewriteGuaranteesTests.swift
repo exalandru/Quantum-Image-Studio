@@ -199,4 +199,30 @@ final class RewriteGuaranteesTests: XCTestCase {
         )
         XCTAssertEqual(ideoSys, "BASE")
     }
+
+    func testWanDropsSoundOnlySentencesAndNothingElse() {
+        let drop = RewriteGuarantees.dropSoundSentences
+        let body = "A fox runs through snow. The camera tracks it."
+        XCTAssertEqual(drop(body + "\n\nNo dialogue.\n\nStyle and mood: calm."), body + "\n\nStyle and mood: calm.")
+        XCTAssertEqual(drop(body + " No dialogue. Sound of crunching snow, wind. No background music."), body)
+        XCTAssertEqual(drop(body + "\n\nSound: snow crunching.\nAudio: wind.\nMusic: none.\nDialogue: none."), body)
+        XCTAssertEqual(drop(body + "\n\nSound design: a thud. No dialogue."), body)
+        XCTAssertEqual(drop(body + "\n\nNo dialogue. No music. No sound effects. "), body)
+        XCTAssertEqual(drop(body + "\n\nSounds of rain fill the air.\n\nNegative prompt list: No subtitles."), body + "\n\nNegative prompt list: No subtitles.")
+        // other sentences are never touched, even when they mention a sound word
+        let keep = "A man speaks to the camera in a quiet room. The sound stage is dark. Music stands line the wall. She hums a tune while the dialogue scene is shot. No subtitles."
+        XCTAssertEqual(drop(keep), keep)
+        let plain = "A fox runs.\n\nStyle and mood: calm.\n\nNegative prompt list: No subtitles. No text overlays."
+        XCTAssertEqual(drop(plain), plain, "unchanged text is returned byte for byte")
+        // a sentence with a quote is the user's text: kept
+        XCTAssertEqual(drop(body + " Sound: \"hello\"."), body + " Sound: \"hello\".")
+        // nothing else would remain: keep the output
+        XCTAssertEqual(drop("No dialogue."), "No dialogue.")
+        // verify applies it to wan22 only
+        let raw = "A fox runs through the snow in the morning light, with soft steps.\n\nNo dialogue.\n\nSound of crunching snow."
+        guard case .valid(let wan) = RewriteGuarantees.verify(target: .wan22, userPrompt: "a fox", rawOutput: raw) else { return XCTFail("valid") }
+        XCTAssertEqual(wan, "A fox runs through the snow in the morning light, with soft steps.")
+        guard case .valid(let ltx) = RewriteGuarantees.verify(target: .ltx25, userPrompt: "a fox", rawOutput: raw) else { return XCTFail("valid") }
+        XCTAssertEqual(ltx, raw)
+    }
 }

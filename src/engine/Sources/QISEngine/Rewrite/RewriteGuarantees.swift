@@ -215,6 +215,49 @@ public enum RewriteGuarantees {
         return parts.isEmpty ? jsonText : parts.joined(separator: " ")
     }
 
+    /// Sentences that are only about sound or dialogue, in the forms Stylus's `wan` format writes them: `No dialogue.`, `No background
+    /// music.`, `No sound effects.`, `Sound: ...`, `Sound of ...`, `Sound design: ...`, `Dialogue: ...`, `Audio: ...`, `Music: ...`,
+    /// `Ambient sound ...`. Anchored at the sentence start, so a visual sentence that merely mentions a sound word is kept.
+    private static let soundSentencePattern = try! NSRegularExpression(
+        pattern: #"^(no\s+(background\s+)?(music|dialogue|sound(\s+effects?)?|voice-?overs?|speech|audio)\b|dialogue\s*:|audio\s*:|(background\s+)?music\s*:|(ambient\s+)?sounds?\s*(:|of\b|design\b|effects?\b)|sound\s*track\s*:|soundtrack\s*:|ambient\s+sounds?\b)"#,
+        options: [.caseInsensitive]
+    )
+
+    /// Wan only: drops the whole sentences that are only about sound or dialogue (see `soundSentencePattern`) and nothing else. A
+    /// sentence with a quote character is kept (the user's verbatim quoted text must survive), and so is the whole output when
+    /// nothing else would remain. Lines left empty vanish, with one blank line kept between paragraphs.
+    public static func dropSoundSentences(_ text: String) -> String {
+        var keptLines: [String] = []
+        var changed = false
+        for line in text.components(separatedBy: "\n") {
+            guard !line.trimmingCharacters(in: .whitespaces).isEmpty else { keptLines.append(""); continue }
+            var kept: [String] = []
+            var rest = Substring(line)
+            // split into sentences at ., ! or ? followed by whitespace
+            var sentences: [String] = []
+            while let r = rest.range(of: #"(?<=[.!?])\s+"#, options: .regularExpression) {
+                sentences.append(String(rest[..<r.lowerBound]))
+                rest = rest[r.upperBound...]
+            }
+            sentences.append(String(rest))
+            for sentence in sentences {
+                let t = sentence.trimmingCharacters(in: .whitespaces)
+                let range = NSRange(t.startIndex..., in: t)
+                let isSound = soundSentencePattern.firstMatch(in: t, options: [], range: range) != nil
+                    && !t.contains("\"") && !t.contains("\u{201C}") && !t.contains("\u{201D}")
+                if isSound { changed = true } else { kept.append(t) }
+            }
+            if !kept.isEmpty { keptLines.append(kept.joined(separator: " ")) }
+        }
+        guard changed else { return text }
+        var out: [String] = []
+        for l in keptLines {
+            if l.isEmpty { if let last = out.last, !last.isEmpty { out.append("") } } else { out.append(l) }
+        }
+        let result = out.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        return result.isEmpty ? text : result
+    }
+
     /// Verifies all guarantees for a single rewriter output.
     public static func verify(
         target: RewriteTarget,
@@ -264,7 +307,12 @@ public enum RewriteGuarantees {
             finalOutput = text
             englishCheckText = text
 
-        case .krea2, .flux3, .h3image, .anima, .moss, .ltx25, .wan22:
+        case .wan22:
+            // Wan 2.2 / SkyReels V3 are silent; Stylus's `wan` target (trained for the audio Wan 3.0) may still write sound lines.
+            finalOutput = dropSoundSentences(stripped)
+            englishCheckText = finalOutput
+
+        case .krea2, .flux3, .h3image, .anima, .moss, .ltx25:
             finalOutput = stripped
             englishCheckText = stripped
         }
