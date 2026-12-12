@@ -163,6 +163,7 @@ final class VideoQueueTests: XCTestCase {
         let reqs = try allRequests(rig)
         XCTAssertEqual(reqs.compactMap { $0["cmd"] as? String }, ["rewrite", "generate"])
         XCTAssertEqual(reqs[0]["target"] as? String, "wan22")
+        XCTAssertNil(reqs[0]["referenceSubject"], "plain Wan never carries the reference-subject flag")
         XCTAssertEqual(reqs[0]["prompt"] as? String, "A red fox in snow")
         XCTAssertNotNil(reqs[0]["durationSeconds"] as? Double)
         XCTAssertEqual(reqs[1]["prompt"] as? String, done.rewrittenPrompt)

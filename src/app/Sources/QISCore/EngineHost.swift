@@ -407,15 +407,20 @@ public struct EngineRewriteRequest: Codable, Equatable, Sendable {
     public var prompt: String
     /// The clip length of a video target (`ltx25`), in seconds; omitted for images (PROTOCOL.md `durationSeconds`).
     public var durationSeconds: Double?
+    /// `wan22` only: the subject comes from reference images the rewriter cannot see (SkyReels R2V); omitted when false
+    /// (PROTOCOL.md `referenceSubject`).
+    public var referenceSubject: Bool?
 
     public init(
         id: String,
         weights: EngineWeights,
         target: String,
         prompt: String,
-        durationSeconds: Double? = nil
+        durationSeconds: Double? = nil,
+        referenceSubject: Bool = false
     ) {
         self.durationSeconds = durationSeconds
+        self.referenceSubject = referenceSubject ? true : nil
         self.cmd = "rewrite"
         self.id = id
         self.weights = weights

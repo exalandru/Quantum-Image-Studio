@@ -231,7 +231,7 @@ public enum VideoCatalogue {
         sendsSteps: false,
         maxReferences: 4,
         requiresReferences: true,
-        supportsEnhance: false,
+        supportsEnhance: true,      // the Wan rewrite target plus the reference-subject note (PROTOCOL.md `referenceSubject`)
         hintWithoutFrame: referenceHint,
         hintWithFrame: referenceHint
     )

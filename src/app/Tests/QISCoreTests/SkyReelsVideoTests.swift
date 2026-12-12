@@ -110,11 +110,12 @@ final class SkyReelsVideoTests: XCTestCase {
         XCTAssertThrowsError(try none.makeGeneration(projectID: "p"), "a clip without a reference image cannot be queued")
     }
 
-    func testEstimateIsNotPromisedAndEnhanceIsRefused() {
+    func testEstimateIsNotPromisedAndEnhanceIsAccepted() {
         var c = VideoComposerState(prompt: "A fox", references: ["r1.png"], enhance: true)
         c.select(model: id)
         XCTAssertNil(c.estimateSeconds)
-        XCTAssertEqual(c.problems.map(\.code), [.enhanceUnsupported], "the rewriter has no SkyReels prompts")
+        XCTAssertTrue(VideoCatalogue.skyreelsR2VSpec.supportsEnhance, "the Wan rewrite target plus the reference-subject note")
+        XCTAssertTrue(c.problems.isEmpty, "Enhance on is no problem for SkyReels any more: \(c.problems.map(\.code))")
     }
 
     func testStoreRequirementRow() throws {
@@ -145,7 +146,7 @@ final class SkyReelsVideoTests: XCTestCase {
         try queue.start()
         let project = try store.createProject(title: "Sky")
         addTeardownBlock { await queue.shutdown(); await env.cleanUp(); try? FileManager.default.removeItem(at: root) }
-        let rig = WanRig(paths: paths, queue: queue, store: store, requestLog: log, project: project)
+        let rig = WanRig(paths: paths, queue: queue, store: store, requestLog: log, project: project, env: env)
         try paths.ensureDirectories()
         var names: [String] = []
         for v in [100, 160] {
@@ -162,7 +163,7 @@ final class SkyReelsVideoTests: XCTestCase {
     }
 
     struct WanRig {
-        let paths: Paths, queue: GenerationQueue, store: Store, requestLog: URL, project: Project
+        let paths: Paths, queue: GenerationQueue, store: Store, requestLog: URL, project: Project, env: TestStoreEnv
         func generateRequests() throws -> [[String: Any]] {
             guard let text = try? String(contentsOf: requestLog, encoding: .utf8) else { return [] }
             return text.split(separator: "\n").compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }.filter { $0["cmd"] as? String == "generate" }
@@ -183,6 +184,29 @@ final class SkyReelsVideoTests: XCTestCase {
         let g = try XCTUnwrap(rig.store.getGeneration(id: "r1"))
         XCTAssertEqual(g.status, .completed, g.error ?? ""); XCTAssertEqual(g.kind, "ref2vid"); XCTAssertEqual(g.clips.count, 1)
         XCTAssertEqual(g.params.referenceImages, images)
+    }
+
+    func testEnhancedClipJobRewritesWithTheWanTargetAndTheReferenceSubjectFlag() async throws {
+        let (rig, images) = try await makeRig()
+        try await rig.env.install("stylus-4b")
+        var c = VideoComposerState(prompt: "the fox runs through a snowy forest", durationSeconds: 2, references: images, seed: 5, enhance: true)
+        c.select(model: id)
+        let gen = try c.makeGeneration(projectID: rig.project.id, id: "r-enh", createdAt: 1)
+        XCTAssertEqual(gen.params.enhance, true)
+        try rig.queue.enqueue(gen)
+        await rig.queue.waitUntilIdle()
+        let done = try XCTUnwrap(rig.store.getGeneration(id: "r-enh"))
+        XCTAssertEqual(done.status, .completed, done.error ?? "")
+        XCTAssertNil(done.rewriteError)
+        XCTAssertEqual(done.prompt, "the fox runs through a snowy forest", "the stored prompt stays the user's text")
+        let text = try String(contentsOf: rig.requestLog, encoding: .utf8)
+        let reqs = text.split(separator: "\n").compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
+        XCTAssertEqual(reqs.compactMap { $0["cmd"] as? String }, ["rewrite", "generate"])
+        XCTAssertEqual(reqs[0]["target"] as? String, "wan22")
+        XCTAssertEqual(reqs[0]["referenceSubject"] as? Bool, true)
+        XCTAssertEqual(reqs[0]["prompt"] as? String, "the fox runs through a snowy forest", "the note is added by the engine, not by the app")
+        XCTAssertEqual(reqs[1]["prompt"] as? String, done.rewrittenPrompt)
+        XCTAssertEqual(reqs[1]["references"] as? [String], images.map { rig.paths.imageURL($0).path })
     }
 
     func testAMissingReferenceFileFailsTheJobWithAPlainReason() async throws {

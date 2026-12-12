@@ -124,6 +124,7 @@ final class EngineRunner {
                     target: req.target,
                     prompt: req.prompt,
                     durationSeconds: req.durationSeconds,
+                    referenceSubject: req.referenceSubject,
                     shouldCancel: shouldCancel
                 )
                 box.result = .success(result)

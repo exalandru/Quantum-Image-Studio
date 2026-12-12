@@ -12,18 +12,34 @@ public enum StylusPrompts {
         return "\(max(1, Int(durationSeconds.rounded()))) s"
     }
 
+    /// The fixed English note appended to the idea (user turn only; the Stylus system prompt stays verbatim) when the clip's subject comes
+    /// from reference images the rewriter cannot see (`referenceSubject`, SkyReels R2V). It keeps Stylus from inventing the subject's look.
+    /// No examples and no double quotes on purpose: examples ("the fox") leaked into unrelated rewrites, and the quoted-text guarantee
+    /// would demand them verbatim in the output.
+    public static let referenceSubjectInstruction =
+        "The subject comes from reference images the reader cannot see: refer to it only in the words of the idea, and never describe or add its appearance, species, age, clothing, hair or colours; describe action, motion, camera, setting and light."
+
+    /// The idea as the user turn carries it: unchanged, or followed by one blank line and `referenceSubjectInstruction`.
+    public static func idea(_ prompt: String, referenceSubject: Bool) -> String {
+        referenceSubject ? prompt + "\n\n" + referenceSubjectInstruction : prompt
+    }
+
     /// The user turn: the target line (`Target: ltx, 5 s`), one blank line, the idea.
-    public static func userTurn(target: RewriteTarget, prompt: String, durationSeconds: Double? = nil) -> String {
+    public static func userTurn(
+        target: RewriteTarget, prompt: String, durationSeconds: Double? = nil, referenceSubject: Bool = false
+    ) -> String {
         StylusFormat.userTurn(
             target: target.stylusName,
             options: options(target: target, durationSeconds: durationSeconds).map { [$0] } ?? [],
-            idea: prompt
+            idea: idea(prompt, referenceSubject: referenceSubject)
         )
     }
 
     /// The full message list of a Stylus rewrite (system prompt + `Target:` turn).
-    public static func messages(target: RewriteTarget, prompt: String, durationSeconds: Double? = nil) -> [Chat.Message] {
-        [.system(StylusFormat.systemPrompt), .user(userTurn(target: target, prompt: prompt, durationSeconds: durationSeconds))]
+    public static func messages(
+        target: RewriteTarget, prompt: String, durationSeconds: Double? = nil, referenceSubject: Bool = false
+    ) -> [Chat.Message] {
+        [.system(StylusFormat.systemPrompt), .user(userTurn(target: target, prompt: prompt, durationSeconds: durationSeconds, referenceSubject: referenceSubject))]
     }
 
     /// The token budget per target (HF-USAGE): 1,800 for the JSON-caption targets, 700 for the prose image targets, 1,100 for video.

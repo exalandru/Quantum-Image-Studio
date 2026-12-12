@@ -61,6 +61,24 @@ final class StylusFormatTests: XCTestCase {
         XCTAssertEqual(StylusPrompts.maxTokens(for: .ltx25), 1100)
     }
 
+    func testReferenceSubjectNoteIsInTheUserTurnOnceAndNeverForPlainWan() throws {
+        let note = StylusPrompts.referenceSubjectInstruction
+        XCTAssertFalse(note.contains("\""), "no double quotes: the quoted-text guarantee would demand them in the output")
+        let plain = StylusPrompts.userTurn(target: .wan22, prompt: "the fox runs", durationSeconds: 5)
+        XCTAssertEqual(plain, "Target: wan, 5 s\n\nthe fox runs")
+        XCTAssertFalse(plain.contains(note))
+        let ref = StylusPrompts.userTurn(target: .wan22, prompt: "the fox runs", durationSeconds: 5, referenceSubject: true)
+        XCTAssertEqual(ref, "Target: wan, 5 s\n\nthe fox runs\n\n" + note)
+        XCTAssertEqual(ref.components(separatedBy: note).count - 1, 1)
+        // the system prompt is the frozen one in both cases, the note rides in the user turn only
+        let a = StylusPrompts.messages(target: .wan22, prompt: "he waves", durationSeconds: 5)
+        let b = StylusPrompts.messages(target: .wan22, prompt: "he waves", durationSeconds: 5, referenceSubject: true)
+        XCTAssertEqual(roleContents(a)[0].content, roleContents(b)[0].content)
+        XCTAssertEqual(roleContents(b).filter { $0.content.contains(note) }.count, 1)
+        XCTAssertEqual(roleContents(a).filter { $0.content.contains(note) }.count, 0)
+        XCTAssertEqual(StylusPrompts.idea("x", referenceSubject: false), "x")
+    }
+
     func testWanTurnCarriesTheClipLengthAndTheVideoBudget() throws {
         XCTAssertEqual(StylusPrompts.userTurn(target: .wan22, prompt: "a fox", durationSeconds: 5), "Target: wan, 5 s\n\na fox")
         XCTAssertEqual(StylusPrompts.userTurn(target: .wan22, prompt: "a fox"), "Target: wan\n\na fox")

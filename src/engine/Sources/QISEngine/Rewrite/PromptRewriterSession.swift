@@ -282,6 +282,7 @@ public final class PromptRewriterSession: @unchecked Sendable {
         target: RewriteTarget,
         prompt: String,
         durationSeconds: Double? = nil,
+        referenceSubject: Bool = false,
         promptsDirectory: URL? = nil,
         shouldCancel: (@Sendable () -> Bool)? = nil
     ) async throws -> RewriteResult {
@@ -303,15 +304,16 @@ public final class PromptRewriterSession: @unchecked Sendable {
                 promptsDirectory: promptsDirectory
             )
             // The official LTX helper wraps the idea as `user prompt: <idea>`; the image targets send it bare.
+            let idea = StylusPrompts.idea(prompt, referenceSubject: referenceSubject)
             messages = [
                 .system(systemPrompt),
-                .user(target == .ltx25 ? "user prompt: \(prompt)" : prompt),
+                .user(target == .ltx25 ? "user prompt: \(idea)" : idea),
             ]
             maxTokens = target.maxTokens
             temperature = target.temperature
             repetition = nil
         case .stylus:
-            messages = StylusPrompts.messages(target: target, prompt: prompt, durationSeconds: durationSeconds)
+            messages = StylusPrompts.messages(target: target, prompt: prompt, durationSeconds: durationSeconds, referenceSubject: referenceSubject)
             maxTokens = StylusPrompts.maxTokens(for: target)
             // Greedy decoding is what the Stylus evaluation uses (HF-USAGE).
             temperature = 0

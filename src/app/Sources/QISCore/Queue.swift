@@ -951,7 +951,7 @@ public final class GenerationQueue: @unchecked Sendable {
     /// store Stylus 4B otherwise. The input guard (`InputGuard`) screens the idea first: a refused idea never reaches either rewriter. The caller holds the GPU slot. A rewrite that cannot run or fails leaves the job on the user's prompt.
     private func runRewritePhase(
         job: Generation, target: String, idea: String, imageCount: Int, steps: Int, isVideo: Bool,
-        durationSeconds: Double?
+        durationSeconds: Double?, referenceSubject: Bool = false
     ) async -> RewritePhase {
         if lock.withLock({ cancelledActiveID == job.id }) { return .cancelled }
 
@@ -1000,12 +1000,14 @@ public final class GenerationQueue: @unchecked Sendable {
             let request: EngineRewriteRequest
             if case .some(.success(let weights)) = custom {
                 // A folder job has no store lease: the engine keeps the rewriter resident like any other.
-                request = EngineRewriteRequest(id: job.id, weights: weights, target: target, prompt: idea, durationSeconds: durationSeconds)
+                request = EngineRewriteRequest(id: job.id, weights: weights, target: target, prompt: idea, durationSeconds: durationSeconds,
+                    referenceSubject: referenceSubject)
             } else {
                 let lease = try await models.acquire(.rewriter)
                 rewriterLease = lease
                 request = EngineRewriteRequest(
-                    id: job.id, weights: try lease.engineWeights(), target: target, prompt: idea, durationSeconds: durationSeconds)
+                    id: job.id, weights: try lease.engineWeights(), target: target, prompt: idea, durationSeconds: durationSeconds,
+                    referenceSubject: referenceSubject)
             }
             outcome = try await engine.rewrite(request) { event in
                 if case .loading(_, let comp) = event {
@@ -1131,7 +1133,8 @@ public final class GenerationQueue: @unchecked Sendable {
         if runningJob.params.enhance == true {
             switch await runRewritePhase(
                 job: runningJob, target: model.family.rawValue, idea: runningJob.prompt, imageCount: count, steps: spec.totalSteps,
-                isVideo: true, durationSeconds: spec.seconds(frames: frames)
+                isVideo: true, durationSeconds: spec.seconds(frames: frames),
+                referenceSubject: !referencePaths.isEmpty   // SkyReels R2V: the rewriter cannot see the subject's images
             ) {
             case .rewritten(let text): effectivePrompt = text
             case .unchanged: break

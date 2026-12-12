@@ -114,6 +114,9 @@ struct RewriteRequest {
     let prompt: String
     /// The clip length of a video target (`ltx25`); Stylus puts it in the `Target:` line (`ltx, 5 s`).
     let durationSeconds: Double?
+    /// `wan22` only: the subject comes from reference images the rewriter cannot see (SkyReels R2V); the user turn carries
+    /// `StylusPrompts.referenceSubjectInstruction`.
+    let referenceSubject: Bool
 }
 
 /// Validated `check` request: score files that already exist (the app re-checks outputs it held), no generation.
@@ -1176,6 +1179,17 @@ enum RequestValidator {
             durationSeconds = n.doubleValue
         }
 
+        var referenceSubject = false
+        if let raw = obj["referenceSubject"], !(raw is NSNull) {
+            guard let n = raw as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else {
+                throw RequestValidationError(id: id, code: .invalid, message: "'referenceSubject' must be a boolean")
+            }
+            referenceSubject = n.boolValue
+            if referenceSubject && target != .wan22 {
+                throw RequestValidationError(id: id, code: .invalid, message: "'referenceSubject' applies to the 'wan22' target only")
+            }
+        }
+
         do {
             try PromptRewriterSession.validate(jobWeights.models[0].files)
         } catch {
@@ -1187,7 +1201,8 @@ enum RequestValidator {
             model: rewriteModel,
             target: target,
             prompt: prompt,
-            durationSeconds: durationSeconds
+            durationSeconds: durationSeconds,
+            referenceSubject: referenceSubject
         )
     }
 

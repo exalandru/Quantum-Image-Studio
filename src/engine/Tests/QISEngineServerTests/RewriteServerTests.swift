@@ -219,6 +219,18 @@ final class RewriteServerTests: XCTestCase {
         let e7 = try XCTUnwrap(proc.nextEvent())
         XCTAssertEqual(e7["id"] as? String, "v7")
         XCTAssertEqual(e7["code"] as? String, "weights", "ltx25 + durationSeconds validate; only the files are missing")
+
+        // 6. `referenceSubject` is a boolean and belongs to `wan22` only
+        for (n, target, value) in [("v8", "wan22", "yes" as Any), ("v9", "ltx25", true), ("v10", "krea2", true)] {
+            try proc.sendJSON(["cmd": "rewrite", "id": n, "weights": rewriterJob(snapshot: "/tmp"), "target": target, "prompt": "a fox", "referenceSubject": value])
+            let e = try XCTUnwrap(proc.nextEvent())
+            XCTAssertEqual(e["id"] as? String, n)
+            XCTAssertEqual(e["code"] as? String, "invalid", "\(target) \(value)")
+        }
+        try proc.sendJSON(["cmd": "rewrite", "id": "v11", "weights": rewriterJob(snapshot: "/nonexistent/rewriter"), "target": "wan22", "prompt": "a fox", "referenceSubject": true])
+        let e11 = try XCTUnwrap(proc.nextEvent())
+        XCTAssertEqual(e11["id"] as? String, "v11")
+        XCTAssertEqual(e11["code"] as? String, "weights", "wan22 + referenceSubject validate; only the files are missing")
     }
 
     func testRewriteBusyAndCancelWithRealStylus() throws {
