@@ -15,6 +15,8 @@ public struct VideoComposerState: Equatable, Sendable {
     /// First and last frame: filenames in `images/` (`ContextInputs`, or any library image).
     public var firstFrame: String?
     public var lastFrame: String?
+    /// SkyReels R2V: the reference images (filenames in `images/`), 1...4: the subject to keep. Empty for every other model.
+    public var references: [String]
     /// The seed of the first clip (the others follow); nil = the queue draws one.
     public var seed: Int64?
     /// The LTX decoder the next clip request asks for (per job; captured into the job at Generate). Default Fast.
@@ -32,6 +34,7 @@ public struct VideoComposerState: Equatable, Sendable {
         clipCount: Int = 1,
         firstFrame: String? = nil,
         lastFrame: String? = nil,
+        references: [String] = [],
         seed: Int64? = nil,
         decoder: LTXVideoDecoderPreference = .fast,
         enhance: Bool = false
@@ -45,6 +48,7 @@ public struct VideoComposerState: Equatable, Sendable {
         self.clipCount = clipCount
         self.firstFrame = firstFrame
         self.lastFrame = lastFrame
+        self.references = references
         self.seed = seed
         self.decoder = decoder
         self.enhance = enhance
@@ -64,6 +68,15 @@ public struct VideoComposerState: Equatable, Sendable {
         if !sp.durations.contains(durationSeconds) { durationSeconds = sp.durations[0] }
         if !sp.supportsSound { sound = false }
         if !sp.supportsLastFrame { lastFrame = nil }
+        if sp.maxReferences > 0 {
+            // reference-image model: no first / last frame; a lone first frame (Turn to video) becomes the first reference
+            if let f = firstFrame, references.isEmpty { references = [f] }
+            firstFrame = nil
+            lastFrame = nil
+            references = Array(references.prefix(sp.maxReferences))
+        } else {
+            references = []
+        }
         clipCount = min(clipCount, sp.maxClips)
     }
     public var sizePreset: VideoSizePreset { spec.sizes[min(max(0, sizeIndex), spec.sizes.count - 1)] }
@@ -73,9 +86,10 @@ public struct VideoComposerState: Equatable, Sendable {
     public var seconds: Double { spec.seconds(frames: frames) }
 
     /// What the request starts from: text, one frame, or a first and a last frame.
-    public enum InputMode: String, Sendable { case text, image, firstLast }
+    public enum InputMode: String, Sendable { case text, image, firstLast, references }
 
     public var inputMode: InputMode {
+        if !references.isEmpty { return .references }
         if lastFrame != nil { return .firstLast }
         return firstFrame != nil ? .image : .text
     }
@@ -86,6 +100,7 @@ public struct VideoComposerState: Equatable, Sendable {
         case .text: return "txt2vid"
         case .image: return "img2vid"
         case .firstLast: return "flf2vid"
+        case .references: return "ref2vid"
         }
     }
 
@@ -107,7 +122,7 @@ public struct VideoComposerState: Equatable, Sendable {
         let c = canvas
         var p = spec.validate(
             prompt: prompt, width: c.width, height: c.height, frames: frames, fps: fps,
-            firstFrame: firstFrame, lastFrame: lastFrame, clips: clipCount
+            firstFrame: firstFrame, lastFrame: lastFrame, clips: clipCount, references: references.count
         )
         if enhance && !spec.supportsEnhance {
             p.append(VideoProblem(code: .enhanceUnsupported, message: "Enhance has no prompts for \(spec.label) yet: switch it off"))
@@ -152,6 +167,7 @@ public struct VideoComposerState: Equatable, Sendable {
             clipCount: min(max(1, generation.n), spec.maxClips),
             firstFrame: generation.params.firstFrame ?? generation.contextImage,
             lastFrame: generation.params.lastFrame,
+            references: spec.maxReferences > 0 ? (generation.params.referenceImages ?? []) : [],
             seed: generation.seeds.first,
             decoder: generation.params.effectiveVideoDecoder,
             enhance: generation.params.enhance ?? false
@@ -194,8 +210,8 @@ public struct VideoComposerState: Equatable, Sendable {
             height: c.height,
             steps: spec.totalSteps,
             params: GenerationParams(
-                aspect: aspect.rawValue, enhance: enhance ? true : nil, frames: frames, fps: fps, audio: sound, firstFrame: firstFrame,
-                lastFrame: lastFrame, videoDecoder: spec.engineFamily == .ltx25 ? decoder : nil
+                aspect: aspect.rawValue, referenceImages: references.isEmpty ? nil : references, enhance: enhance ? true : nil, frames: frames, fps: fps, audio: sound,
+                firstFrame: firstFrame, lastFrame: lastFrame, videoDecoder: spec.engineFamily == .ltx25 ? decoder : nil
             ),
             seeds: seeds,
             contextImage: firstFrame,

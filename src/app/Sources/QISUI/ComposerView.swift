@@ -16,7 +16,7 @@ struct ComposerView: View {
     /// The Context / References row shows in the full composer, and in the compact one only while something is attached.
     private var showsContextRow: Bool {
         guard compact else { return true }
-        return isVideo ? app.videoComposer.firstFrame != nil || app.videoComposer.lastFrame != nil : !app.composerReferenceFilenames.isEmpty
+        return isVideo ? app.videoComposer.firstFrame != nil || app.videoComposer.lastFrame != nil || !app.videoComposer.references.isEmpty : !app.composerReferenceFilenames.isEmpty
     }
 
     var body: some View {
@@ -261,6 +261,18 @@ struct ComposerView: View {
                     Tag(text: mode, style: .acc)
                         .layoutPriority(2)
                         .accessibilityIdentifier("composer.modeTag")
+                }
+                ForEach(Array(app.videoComposer.references.enumerated()), id: \.offset) { idx, filename in
+                    ReferenceChipView(
+                        filename: filename,
+                        label: "Reference \(idx + 1)",
+                        isWarn: false,
+                        paths: app.paths,
+                        onRemove: { app.removeVideoReference(at: idx) }
+                    )
+                    .layoutPriority(2)
+                    .accessibilityIdentifier("composer.videoRefChip.\(idx)")
+                    .trackControlFrame("composer.videoRefChip.\(idx)")
                 }
                 ForEach(app.videoFrameSlots, id: \.self) { slot in
                     if let file = app.videoFrame(slot) {

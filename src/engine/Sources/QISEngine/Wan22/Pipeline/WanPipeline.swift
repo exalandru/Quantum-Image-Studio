@@ -2,29 +2,33 @@ import Foundation
 import MLX
 import MLXRandom
 
-/// The three Wan 2.2 models the engine runs, with the official defaults of `wan/configs/*.py`.
+/// The Wan models the engine runs: the three Wan 2.2 ones with the official defaults of `wan/configs/*.py`, and SkyReels V3 R2V (a Wan 2.1 14B
+/// denoiser, one expert, with reference images appended on the frame axis; defaults of `SkyReels-V3/generate_video.py`).
 public enum WanVariant: String, Sendable, CaseIterable {
-    case ti2v5B = "ti2v-5b", t2vA14B = "t2v-a14b", i2vA14B = "i2v-a14b"
+    case ti2v5B = "ti2v-5b", t2vA14B = "t2v-a14b", i2vA14B = "i2v-a14b", skyreelsR2V = "skyreels-v3-r2v"
 
     public var config: WanDiTConfig {
-        switch self { case .ti2v5B: return .ti2v5B; case .t2vA14B: return .t2vA14B; case .i2vA14B: return .i2vA14B }
+        switch self { case .ti2v5B: return .ti2v5B; case .t2vA14B, .skyreelsR2V: return .t2vA14B; case .i2vA14B: return .i2vA14B }
     }
     public var vaeKind: WanVAEKind { self == .ti2v5B ? .v22 : .v21 }
-    public var fps: Int { self == .ti2v5B ? 24 : 16 }
-    public var defaultSteps: Int { self == .ti2v5B ? 50 : 40 }
+    public var fps: Int { switch self { case .ti2v5B, .skyreelsR2V: return 24; default: return 16 } }
+    public var defaultSteps: Int { switch self { case .ti2v5B: return 50; case .skyreelsR2V: return 8; default: return 40 } }
     public var shift: Double { self == .t2vA14B ? 12 : 5 }
-    /// Guidance scales `(low noise expert, high noise expert)`; TI2V-5B has one.
+    /// Guidance scales `(low noise expert, high noise expert)`; TI2V-5B and SkyReels have one (SkyReels: 1 = no CFG, the script default).
     public var guidance: (low: Float, high: Float) {
-        switch self { case .ti2v5B: return (5, 5); case .t2vA14B: return (3, 4); case .i2vA14B: return (3.5, 3.5) }
+        switch self { case .ti2v5B: return (5, 5); case .t2vA14B: return (3, 4); case .i2vA14B: return (3.5, 3.5); case .skyreelsR2V: return (1, 1) }
     }
     /// Boundary of the expert switch on the 0...1000 timestep scale (A14B only).
-    public var boundary: Float? { switch self { case .ti2v5B: return nil; case .t2vA14B: return 0.875 * 1000; case .i2vA14B: return 0.9 * 1000 } }
-    public var hasTwoExperts: Bool { self != .ti2v5B }
-    /// Pixel divisor of the output size: VAE stride x patch (TI2V-5B 16 x 2, A14B 8 x 2).
+    public var boundary: Float? { switch self { case .t2vA14B: return 0.875 * 1000; case .i2vA14B: return 0.9 * 1000; default: return nil } }
+    public var hasTwoExperts: Bool { self == .t2vA14B || self == .i2vA14B }
+    /// Pixel divisor of the output size: VAE stride x patch (TI2V-5B 16 x 2, the 16-channel VAE models 8 x 2).
     public var sizeDivisor: Int { self == .ti2v5B ? 32 : 16 }
     /// `generate.py` runs T2V (A14B) / I2V (A14B) / both (5B: image optional).
-    public var acceptsImage: Bool { self != .t2vA14B }
+    public var acceptsImage: Bool { self == .ti2v5B || self == .i2vA14B }
     public var requiresImage: Bool { self == .i2vA14B }
+    /// SkyReels R2V: 1...4 reference images (the subject to keep, not a first frame), required.
+    public var acceptsReferences: Bool { self == .skyreelsR2V }
+    public static let maxReferences = 4
 }
 
 public enum WanDefaults {
@@ -72,9 +76,10 @@ public final class WanSource {
         _ = probe
         switch inDim {
         case 48?: variant = .ti2v5B
-        case 16?: variant = .t2vA14B
+        case 16? where single.isEmpty: variant = .t2vA14B
+        case 16?: variant = .skyreelsR2V
         case 36?: variant = .i2vA14B
-        default: throw QISWeightsError("cannot tell the Wan variant: patch_embedding.weight input channels \(inDim.map(String.init) ?? "not found") (expected 48, 16 or 36)")
+        default: throw QISWeightsError("cannot tell the Wan variant: patch_embedding.weight input channels \(inDim.map(String.init) ?? "not found") (expected 48, 16 or 36; 16 with one transformer/ folder = SkyReels R2V)")
         }
         if variant.hasTwoExperts != single.isEmpty { throw QISWeightsError("the \(variant.rawValue) files are laid out for a different variant") }
         loraHighNoise = (try? f.requiredURLs(under: "lora_high_noise/", suffix: ".safetensors"))?.first
@@ -99,6 +104,10 @@ public struct WanGenerationRequest {
     public var seed: UInt64 = 42
     /// First frame (image-to-video): TI2V-5B: optional; I2V-A14B: required; T2V-A14B: refused.
     public var image: StillImage?
+    /// SkyReels R2V: 1...4 reference images, required for it and refused for the other variants.
+    public var references: [StillImage] = []
+    /// SkyReels R2V: guidance of the image condition (`guidance_scale_img`); `guidance` is the text scale. Both 1 = no CFG (one forward per step).
+    public var guidanceImage: Float?
     /// Lightning 4-step LoRAs (A14B): steps = 4, CFG 1 (set by phase 3).
     public var lightning = false
     /// Compute dtype of every module (bf16 in production; float32 for parity / bisection runs).
@@ -133,11 +142,12 @@ public final class WanPipeline {
     public init(source: WanSource) { self.source = source }
 
     public static func validate(_ req: WanGenerationRequest, variant: WanVariant) throws {
-        try validate(width: req.width, height: req.height, frames: req.frames, hasImage: req.image != nil, lightning: req.lightning, variant: variant)
+        try validate(width: req.width, height: req.height, frames: req.frames, hasImage: req.image != nil, lightning: req.lightning, variant: variant,
+                     references: req.references.count)
     }
 
     /// The refusals of a request for `variant` (also used by the engine's protocol validation, before any weights are read).
-    public static func validate(width: Int, height: Int, frames: Int, hasImage: Bool, lightning: Bool, variant: WanVariant) throws {
+    public static func validate(width: Int, height: Int, frames: Int, hasImage: Bool, lightning: Bool, variant: WanVariant, references: Int = 0) throws {
         let d = variant.sizeDivisor
         guard width > 0, height > 0, width % d == 0, height % d == 0 else {
             throw WanError.message("width and height must be positive multiples of \(d) for \(variant.rawValue), got \(width)x\(height)")
@@ -145,17 +155,22 @@ public final class WanPipeline {
         guard frames >= 5, (frames - 1) % 4 == 0 else { throw WanError.message("frames must be 4k+1 (>= 5), got \(frames)") }
         if variant.requiresImage && !hasImage { throw WanError.message("\(variant.rawValue) is image-to-video: it needs a first-frame image") }
         if !variant.acceptsImage && hasImage { throw WanError.message("\(variant.rawValue) is text-to-video: it takes no first-frame image") }
+        if variant.acceptsReferences {
+            guard (1...WanVariant.maxReferences).contains(references) else {
+                throw WanError.message("\(variant.rawValue) needs 1 to \(WanVariant.maxReferences) reference images, got \(references)")
+            }
+        } else if references > 0 { throw WanError.message("\(variant.rawValue) takes no reference images (they are for SkyReels R2V)") }
         if lightning && !variant.hasTwoExperts { throw WanError.message("Lightning (4-step LoRA) exists for the A14B models only, not \(variant.rawValue)") }
     }
 
-    func encodePrompts(_ req: WanGenerationRequest, hooks: WanPipelineHooks, needNegative: Bool = true) throws -> (cond: MLXArray, uncond: MLXArray) {
+    func encodePrompts(_ req: WanGenerationRequest, hooks: WanPipelineHooks, needNegative: Bool = true, defaultNegative: String = WanDefaults.negativePrompt) throws -> (cond: MLXArray, uncond: MLXArray) {
         hooks.loading("text encoder")
         let t0 = Date()
         let tok = try WanTokenizer(files: source.files, prefix: "tokenizer/")
         let enc = try UMT5Encoder(weights: try LTXWeights.load(files: source.textEncoderFiles), dtype: req.computeDType)
         hooks.loaded("text encoder", Date().timeIntervalSince(t0))
         let cond = enc.encode(tok.encode(req.prompt)).output
-        let uncond = needNegative ? enc.encode(tok.encode(req.negativePrompt?.isEmpty == false ? req.negativePrompt! : WanDefaults.negativePrompt)).output : cond
+        let uncond = needNegative ? enc.encode(tok.encode(req.negativePrompt?.isEmpty == false ? req.negativePrompt! : defaultNegative)).output : cond
         eval(cond, uncond)
         return (cond, uncond)
     }
@@ -166,6 +181,7 @@ public final class WanPipeline {
         let variant = source.variant
         try Self.validate(req, variant: variant)
         if variant.hasTwoExperts { return try generateA14B(req, hooks: hooks, noise: noiseOverride, log: log) }
+        if variant == .skyreelsR2V { return try generateR2V(req, hooks: hooks, noise: noiseOverride, log: log) }
         var stages: [(String, Double)] = []
         var peak = 0
         func stage<T>(_ name: String, _ body: () throws -> T) rethrows -> T {

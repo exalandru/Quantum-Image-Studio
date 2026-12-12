@@ -45,6 +45,7 @@ extension EngineRunner {
             }
             var image: StillImage?
             if let f = video.firstFrame { image = try StillImage.load(url: f) }
+            let references = try req.references.map { try StillImage.load(url: $0) }     // SkyReels R2V: 1...4 images, decoded once for every clip
             Memory.peakMemory = 0
             var hooks = WanPipelineHooks()
             hooks.isCancelled = shouldCancel
@@ -71,6 +72,7 @@ extension EngineRunner {
                 wan.guidance = req.guidance > 0 ? req.guidance : nil
                 wan.lightning = video.lightning
                 wan.image = image
+                wan.references = references
                 let result = try pipeline.generate(wan, hooks: hooks, log: { logError($0) })
                 writer.emitVideoStage(id: req.id, clip: index, stage: "write")
                 let part = target.outPath + ".part"

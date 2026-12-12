@@ -2,6 +2,13 @@ Quantum Image Studio engine, third-party notices
 
 Dependencies (see Package.resolved for the exact pins): mlx-swift 0.33.0, mlx-swift-lm 3.33.0, swift-transformers 1.4.0 (MIT / Apache-2.0).
 
+SkyReels V3 R2V (variant of family `wan22`, `Sources/QISEngine/Wan22/Pipeline/SkyReelsR2V.swift`)
+- SkyworkAI/SkyReels-V3 (code, commit 28c771e8456341be6a213e3d1133ed1fd19bf75d, Skywork): the reference the port was written against and checked against
+  (`tools/goldens/skyreels_capture.py`, `SkyReelsR2VTests.swift`). No code is copied.
+- Model weights: Skywork/SkyReels-V3-R2V-14B (revision 8df04fa97e062099633b366d19a6b0b2dabd5a69), Skywork Community License. Products built with it show
+  "Skywork Inside"; the converted weights are published at quantum-suite/SkyReels-V3-R2V-Quantum-MLX with the license file and a notice. Its text encoder, tokenizer
+  and VAE are the Wan ones (Apache-2.0).
+
 LTX-2.5 (family `ltx25`, `Sources/QISEngine/LTX25/`)
 - Lightricks/LTX-2 (Apache-2.0), commit c3a7efb18256cba2d76cc32f5b47811d7c9ad642: the reference of truth for every port in `LTX25/`. Each port was
   written against that code and verified against goldens produced by it (`tools/goldens/ltx25_capture.py`).

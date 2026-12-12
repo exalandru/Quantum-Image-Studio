@@ -9,8 +9,8 @@ final class WanVideoTests: XCTestCase {
     private func clip(_ n: Int = 0) -> EngineClipTarget { EngineClipTarget(seed: 5, out: "/tmp/qis-wan/c\(n).mp4", poster: "/tmp/qis-wan/c\(n).jpg") }
 
     func testTwoWanRowsAreInTheVideoCatalogueNextToLTXAndNotInTheImagePicker() {
-        XCTAssertEqual(VideoCatalogue.models.map(\.id), ["ltx-2.5-distilled", "wan-2.2-ti2v-5b", "wan-2.2-i2v-a14b"])
-        XCTAssertEqual(VideoCatalogue.models.map(\.label), ["LTX-2.5", "Wan 2.2 · TI2V-5B", "Wan 2.2 · I2V-A14B Lightning"])
+        XCTAssertEqual(VideoCatalogue.models.map(\.id), ["ltx-2.5-distilled", "wan-2.2-ti2v-5b", "wan-2.2-i2v-a14b", "skyreels-v3-r2v"])
+        XCTAssertEqual(VideoCatalogue.models.map(\.label), ["LTX-2.5", "Wan 2.2 · TI2V-5B", "Wan 2.2 · I2V-A14B Lightning", "SkyReels V3 · R2V"])
         XCTAssertNil(Catalogue.models.first { $0.family == .wan22 }, "the image picker never lists video models")
         XCTAssertEqual(Catalogue.resolveForHistory(modelID: "wan-2.2-i2v-a14b").family, .wan22)
         XCTAssertEqual(VideoCatalogue.defaultModel.id, "ltx-2.5-distilled")

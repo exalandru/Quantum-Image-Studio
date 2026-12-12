@@ -70,6 +70,7 @@ public struct VideoSizePreset: Equatable, Sendable {
 public struct VideoProblem: Equatable, Sendable {
     public enum Code: String, Sendable {
         case missingPrompt, lastWithoutFirst, badSize, badFrames, badFPS, badClipCount, notAvailable, missingFirstFrame, lastFrameUnsupported, enhanceUnsupported
+        case missingReferences, tooManyReferences, firstFrameUnsupported
     }
     public var code: Code
     public var message: String
@@ -104,6 +105,13 @@ public struct VideoFamilySpec: Sendable {
     public var lightning = false
     /// Wan 2.2 TI2V-5B: the denoise step count is the model's default, sent on the wire (LTX and Lightning schedules are fixed by the engine).
     public var sendsSteps = false
+    /// SkyReels V3 R2V: 1...`maxReferences` reference images (the subject to keep, not a first frame; `references` on the wire). 0 = the model takes
+    /// first / last frames instead.
+    public var maxReferences = 0
+    /// R2V cannot run without a reference image.
+    public var requiresReferences = false
+    /// The model starts clips from a first frame (everything but the reference-image model).
+    public var takesFrames: Bool { maxReferences == 0 }
     /// The local rewriter has a target for every video family (`ltx25`, `wan22`; Stylus `ltx`, `wan`).
     public var supportsEnhance = true
     /// Context-row hints of the accepted mockup for models that take a first frame only (empty = the LTX first-and-last wording).
@@ -133,11 +141,23 @@ public struct VideoFamilySpec: Sendable {
 
     /// Everything wrong with a request, in the order the composer should flash the areas. Empty = ready.
     public func validate(
-        prompt: String, width: Int, height: Int, frames: Int, fps requestedFPS: Int, firstFrame: String?, lastFrame: String?, clips: Int = 1
+        prompt: String, width: Int, height: Int, frames: Int, fps requestedFPS: Int, firstFrame: String?, lastFrame: String?, clips: Int = 1,
+        references: Int = 0
     ) -> [VideoProblem] {
         var p: [VideoProblem] = []
         if prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             p.append(VideoProblem(code: .missingPrompt, message: "Describe the scene first"))
+        }
+        if maxReferences > 0 {
+            if firstFrame != nil || lastFrame != nil {
+                p.append(VideoProblem(code: .firstFrameUnsupported, message: "\(label) takes reference images, not a first or last frame: remove the frame"))
+            }
+            if requiresReferences && references == 0 {
+                p.append(VideoProblem(code: .missingReferences, message: "\(label) needs 1 to \(maxReferences) reference images: add the subject to keep"))
+            }
+            if references > maxReferences {
+                p.append(VideoProblem(code: .tooManyReferences, message: "\(label) takes at most \(maxReferences) reference images (got \(references))"))
+            }
         }
         if lastFrame != nil && !supportsLastFrame {
             p.append(VideoProblem(code: .lastFrameUnsupported, message: "\(label) takes a first frame only: remove the last frame"))
@@ -184,6 +204,40 @@ public enum VideoCatalogue {
     /// mockup, so it is not offered here until the owner decides its row.
     public static let wanTI2VStoreModelID = "wan-2.2-ti2v-5b"
     public static let wanI2VStoreModelID = "wan-2.2-i2v-a14b"
+    /// SkyReels V3 R2V (Skywork; the Wan 2.1 14B denoiser with 1 to 4 reference images): store model `skyreels-v3-r2v`, engine family `wan22`.
+    public static let skyreelsR2VStoreModelID = "skyreels-v3-r2v"
+
+    /// SkyReels V3 R2V: 1...4 reference images + text, no sound, 24 fps, the official 8 steps without guidance. The images are the subject to keep: they
+    /// are not first frames. 480p is the practical size on this Mac (5 s at 720p takes over an hour).
+    public static let skyreelsR2VSpec = VideoFamilySpec(
+        label: "SkyReels V3 · R2V",
+        summary: "1 to 4 reference images + text · no sound · 8 steps",
+        multiple: 16,
+        grid: FrameGrid(step: 4, offset: 1),
+        fps: 24,
+        durations: [2, 3, 5],
+        sizes: [
+            VideoSizePreset(id: "480", shortEdge: 480, label: "480p", note: ""),
+            VideoSizePreset(id: "720", shortEdge: 720, label: "720p", note: "slow"),
+        ],
+        denoiseSteps: 8,
+        refineSteps: 0,
+        maxClips: 8,
+        engineFamily: .wan22,
+        supportsSound: false,
+        supportsLastFrame: false,
+        requiresFirstFrame: false,
+        lightning: false,
+        sendsSteps: false,
+        maxReferences: 4,
+        requiresReferences: true,
+        supportsEnhance: false,
+        hintWithoutFrame: referenceHint,
+        hintWithFrame: referenceHint
+    )
+
+    /// The context row's hint for the reference-image model.
+    public static let referenceHint = "Reference images: the subject to keep — not a first frame"
 
     /// Wan 2.2 TI2V-5B (mockup row `ti2v`): text or a first image, no sound, 704p at 24 fps, 30 steps (the mockup's free step count, official default 50).
     public static let wanTI2VSpec = VideoFamilySpec(
@@ -265,6 +319,7 @@ public enum VideoCatalogue {
         ),
         wanEntry(id: wanTI2VStoreModelID, spec: wanTI2VSpec, subtitle: "Alibaba · text or first image to video · no sound"),
         wanEntry(id: wanI2VStoreModelID, spec: wanI2VLightningSpec, subtitle: "Alibaba · first image to video · 4-step Lightning · no sound"),
+        wanEntry(id: skyreelsR2VStoreModelID, spec: skyreelsR2VSpec, subtitle: "Skywork · 1 to 4 reference images to video · keeps the subject · no sound"),
     ]
 
     private static func wanEntry(id: String, spec: VideoFamilySpec, subtitle: String) -> ModelEntry {
@@ -298,6 +353,7 @@ public enum VideoCatalogue {
         case (.ltx25, _): return ltx25Spec
         case (.wan22, wanTI2VStoreModelID): return wanTI2VSpec
         case (.wan22, wanI2VStoreModelID): return wanI2VLightningSpec
+        case (.wan22, skyreelsR2VStoreModelID): return skyreelsR2VSpec
         default: return nil
         }
     }
@@ -314,6 +370,7 @@ public enum VideoCatalogue {
         fps: Int,
         steps: Int?,
         firstFrame: String?,
+        references: [String] = [],
         clips: [EngineClipTarget],
         weights: EngineWeights
     ) throws -> EngineVideoRequest {
@@ -328,6 +385,15 @@ public enum VideoCatalogue {
         guard (1...120).contains(fps) else { throw CatalogueRequestError.invalidDimension("fps (\(fps)) must be in 1...120") }
         if spec.requiresFirstFrame && firstFrame == nil { throw CatalogueRequestError.invalidDimension("\(spec.label) needs a first frame") }
         if let path = firstFrame { guard path.hasPrefix("/") else { throw CatalogueRequestError.invalidReferenceImagePath(path) } }
+        if spec.maxReferences > 0 {
+            guard firstFrame == nil else { throw CatalogueRequestError.invalidDimension("\(spec.label) takes reference images, not a first frame") }
+            guard (1...spec.maxReferences).contains(references.count) else {
+                throw CatalogueRequestError.invalidDimension("\(spec.label) needs 1 to \(spec.maxReferences) reference images (got \(references.count))")
+            }
+            for path in references { guard path.hasPrefix("/") else { throw CatalogueRequestError.invalidReferenceImagePath(path) } }
+        } else if !references.isEmpty {
+            throw CatalogueRequestError.invalidDimension("\(spec.label) takes no reference images")
+        }
         guard (1...spec.maxClips).contains(clips.count) else { throw CatalogueRequestError.invalidImageCount(clips.count) }
         var seen = Set<String>()
         for c in clips {
@@ -341,7 +407,7 @@ public enum VideoCatalogue {
         return EngineVideoRequest(
             id: id, family: .wan22, weights: weights, prompt: prompt, width: width, height: height, frames: frames, fps: fps, audio: nil,
             firstFrame: firstFrame, clips: clips, preview: false, steps: spec.sendsSteps ? (steps ?? spec.denoiseSteps) : nil,
-            lightning: spec.lightning ? true : nil
+            lightning: spec.lightning ? true : nil, references: references.isEmpty ? nil : references
         )
     }
 
@@ -455,14 +521,17 @@ public struct EngineVideoRequest: Codable, Equatable, Sendable {
     /// `wan22` only: the denoise step count (TI2V-5B), the Lightning switch (A14B); nil = omitted.
     public var steps: Int?
     public var lightning: Bool?
+    /// `wan22` SkyReels R2V only: 1 to 4 absolute image paths, the subject to keep (not first frames); nil = omitted.
+    public var references: [String]?
     /// ADR 0008: ask the engine for a content filter verdict on each clip (sampled frames); nil = none requested.
     public var contentFilter: EngineContentFilterRequest?
 
     public init(
         id: String, family: ModelFamily = .ltx25, weights: EngineWeights, prompt: String, width: Int, height: Int, frames: Int, fps: Int, audio: Bool?,
         firstFrame: String? = nil, lastFrame: String? = nil, clips: [EngineClipTarget], preview: Bool? = nil,
-        videoDecoder: String? = nil, steps: Int? = nil, lightning: Bool? = nil
+        videoDecoder: String? = nil, steps: Int? = nil, lightning: Bool? = nil, references: [String]? = nil
     ) {
+        self.references = references
         self.cmd = "generate"
         self.id = id
         self.family = family.rawValue

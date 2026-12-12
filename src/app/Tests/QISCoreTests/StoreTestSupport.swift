@@ -166,6 +166,8 @@ final class TestStoreEnv {
         try cat.add(modelId: VideoCatalogue.wanI2VStoreModelID, displayName: "Wan 2.2 I2V-A14B", license: license("apache-2.0"), release: 2, variants: [.init(variant: .q8, files: files(
             VideoCatalogue.wanI2VStoreModelID, common + [("transformer_high_noise", "transformer_high_noise/model-00001.safetensors"), ("transformer_low_noise", "transformer_low_noise/model-00001.safetensors"),
                                                          ("lora_high_noise", "lora_high_noise/model.safetensors"), ("lora_low_noise", "lora_low_noise/model.safetensors"), ("vae", "vae/Wan2.1_VAE.safetensors")]))])
+        try cat.add(modelId: VideoCatalogue.skyreelsR2VStoreModelID, displayName: "SkyReels V3 R2V", license: license("skywork-community"), release: 2, variants: [.init(variant: .q8, files: files(
+            VideoCatalogue.skyreelsR2VStoreModelID, common + [("transformer", "transformer/model-00001.safetensors"), ("vae", "vae/Wan2.1_VAE.safetensors")]))])
     }
 
     static func make(freeBytes: Int64 = 1 << 40, includeLTX: Bool = false, includeWan: Bool = false, includeContentFilter: Bool = false) async throws -> TestStoreEnv {

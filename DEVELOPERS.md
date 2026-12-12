@@ -18,7 +18,7 @@ src/app/                 SwiftPM package "QIS" (macOS 14+)
   Info.plist  Makefile   bundle metadata (version 3.1.0; build = git commit count) and the .app assembly
 src/engine/              SwiftPM package: MLX engine
   Sources/QISEngine      model families (Krea2 (+LoRA), Qwen21, Flux3, Ideogram46 (+IdeogramShared), H3Image, Anima,
-                         Fibo2, Moss), LTX25 (video + audio), VAE, text encoders, Rewrite (prompt rewriter session,
+                         Fibo2, Moss), LTX25 (video + audio), Wan22 (Wan 2.2 and SkyReels V3 R2V, video), VAE, text encoders, Rewrite (prompt rewriter session,
                          guarantees, prompts), converter, latent previews
   Sources/QISEngineServer  `qis-engine --serve`, JSON lines on stdio (see PROTOCOL.md)
   Sources/QISRewrite     `qis-rewrite`: dev CLI around the engine's Rewrite module; prompts live in Resources/rewrite/*.txt

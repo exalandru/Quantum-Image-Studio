@@ -204,6 +204,7 @@ enum Theme {
     static func modelColor(forModelID id: String) -> Color {
         // the mockup gives the A14B row its own accent (`--m-a14b` #a78bfa) next to TI2V-5B's green
         if id == VideoCatalogue.wanI2VStoreModelID { return Color(red: 0.655, green: 0.545, blue: 0.98) }
+        if id == VideoCatalogue.skyreelsR2VStoreModelID { return Color(red: 0.98, green: 0.62, blue: 0.25) }     // SkyReels: its own accent, next to the Wan green and violet
         return modelColor(for: Catalogue.resolveForHistory(modelID: id).family)
     }
 }

@@ -481,14 +481,20 @@ func runLTX(_ obj: [String: Any]) {
 func runWan(_ obj: [String: Any]) {
     let id = (obj["id"] as? String) ?? "unknown"
     func invalid(_ message: String) { emit(["event": "error", "id": id, "code": "invalid", "message": message]) }
-    for key in ["audio", "lastFrame", "videoDecoder", "references", "init", "loras", "sampler", "preset", "variant", "minArea", "images"] where obj[key] != nil {
+    for key in ["audio", "lastFrame", "videoDecoder", "init", "loras", "sampler", "preset", "variant", "minArea", "images"] where obj[key] != nil {
         invalid("\(key) is not supported by family wan22")
         return
     }
     let modelId = (((obj["weights"] as? [String: Any])?["models"] as? [[String: Any]])?.first?["modelId"] as? String) ?? ""
     let i2v = modelId.contains("i2v-a14b")
+    let r2v = modelId.contains("skyreels")      // SkyReels V3 R2V: references (1...4) instead of a first frame, the 16 grid
+    let references = obj["references"] as? [String]
+    if obj["references"] != nil && (references == nil || !r2v || !(1...4).contains(references!.count)) { invalid("references must be 1...4 image paths and only SkyReels R2V takes them"); return }
+    if r2v && references == nil { invalid("skyreels-v3-r2v needs 1 to 4 reference images"); return }
+    if let refs = references { for p in refs where !p.hasPrefix("/") || !FileManager.default.fileExists(atPath: p) { invalid("reference is not absolute or does not exist: \(p)"); return } }
+    if r2v && obj["firstFrame"] != nil { invalid("skyreels-v3-r2v takes reference images, not a first frame"); return }
     guard let prompt = obj["prompt"] as? String, !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { invalid("prompt is empty"); return }
-    let multiple = i2v ? 16 : 32
+    let multiple = i2v || r2v ? 16 : 32
     guard let width = obj["width"] as? Int, let height = obj["height"] as? Int, width > 0, height > 0, width % multiple == 0, height % multiple == 0 else {
         invalid("width and height must be positive multiples of \(multiple)")
         return

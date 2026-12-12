@@ -1097,7 +1097,14 @@ public final class GenerationQueue: @unchecked Sendable {
         }
         let first = framePath(runningJob.params.firstFrame ?? runningJob.contextImage, "First frame")
         let last = framePath(runningJob.params.lastFrame, "Last frame")
-        if let e = first.error ?? last.error {
+        // SkyReels R2V: the reference images (1...4), checked on disk like the frames
+        var referencePaths: [String] = []
+        var referenceError: String?
+        for name in runningJob.params.referenceImages ?? [] {
+            let r = framePath(name, "Reference image")
+            if let e = r.error { referenceError = referenceError ?? e } else if let p = r.path { referencePaths.append(p) }
+        }
+        if let e = first.error ?? last.error ?? referenceError {
             finish(id: runningJob.id, status: .failed, error: e)
             return
         }
@@ -1160,7 +1167,7 @@ public final class GenerationQueue: @unchecked Sendable {
                 // Wan 2.2: no decoder choice, no sound, no last frame, no preview map yet (PROTOCOL.md `wan22`).
                 request = try VideoCatalogue.buildWanRequest(
                     id: runningJob.id, spec: spec, prompt: effectivePrompt, width: runningJob.width, height: runningJob.height, frames: frames, fps: fps,
-                    steps: runningJob.steps, firstFrame: first.path, clips: targets, weights: weights
+                    steps: runningJob.steps, firstFrame: first.path, references: referencePaths, clips: targets, weights: weights
                 )
             } else {
                 // The decoder the job captured at enqueue. The installed model must have its file: the job fails rather than

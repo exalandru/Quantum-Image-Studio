@@ -1326,6 +1326,7 @@ public final class Store: @unchecked Sendable {
                 var candidates = rootFilenames + derived.filenames
                 if let ctx = gen.contextImage { candidates.append(ctx) }
                 candidates += [gen.params.firstFrame, gen.params.lastFrame].compactMap { $0 }
+                if gen.medium == .video { candidates += gen.params.referenceImages ?? [] }     // SkyReels R2V reference images
 
                 try deleteDerivedRows(derived)
 

@@ -883,7 +883,7 @@ public final class AppModel {
             }
         case .wan22:
             if let spec = VideoCatalogue.spec(for: model) {
-                parts.append(spec.requiresFirstFrame ? "Needs a first image" : "Text or a first image")
+                parts.append(spec.maxReferences > 0 ? "1 to \(spec.maxReferences) reference images" : (spec.requiresFirstFrame ? "Needs a first image" : "Text or a first image"))
                 parts.append("no sound")
                 parts.append(spec.stepsNote)
             }

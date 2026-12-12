@@ -1578,14 +1578,15 @@ extension RequestValidator {
 // MARK: - wan22 (video)
 
 extension RequestValidator {
-    private static let wan22RejectedKeys = ["references", "init", "loras", "sampler", "preset", "variant", "minArea", "images", "audio", "lastFrame", "videoDecoder"]
+    private static let wan22RejectedKeys = ["init", "loras", "sampler", "preset", "variant", "minArea", "images", "audio", "lastFrame", "videoDecoder"]
 
-    /// `generate` for family `wan22`: `{width, height, frames, fps, negativePrompt?, steps?, guidance?, lightning?, firstFrame?, clips: [{seed, out, poster?}], preview?}`.
-    /// The variant comes from the model files (`WanSource`): TI2V-5B (first frame optional), T2V-A14B (no first frame), I2V-A14B (first frame required).
+    /// `generate` for family `wan22`: `{width, height, frames, fps, negativePrompt?, steps?, guidance?, lightning?, firstFrame?, references?, clips: [{seed, out, poster?}], preview?}`.
+    /// The variant comes from the model files (`WanSource`): TI2V-5B (first frame optional), T2V-A14B (no first frame), I2V-A14B (first frame required),
+    /// SkyReels V3 R2V (`references`: 1 to 4 absolute image paths, required; no first frame).
     static func parseAndValidateWan22(_ obj: [String: Any], id: String, weights: WeightsSpec, prompt: String) throws -> GenerateRequest {
         func bad(_ m: String) -> RequestValidationError { RequestValidationError(id: id, code: .invalid, message: m) }
         for k in wan22RejectedKeys where obj[k] != nil {
-            throw bad("'\(k)' is not supported by family wan22 (no sound, no last frame, no reference slots; results are 'clips')")
+            throw bad("'\(k)' is not supported by family wan22 (no sound, no last frame; results are 'clips')")
         }
         guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw bad("missing or empty string field 'prompt'") }
         guard let width = parseStrictInt(obj["width"]), let height = parseStrictInt(obj["height"]),
@@ -1622,6 +1623,18 @@ extension RequestValidator {
             first = URL(fileURLWithPath: p)
         }
 
+        var refs: [URL] = []
+        if let raw = obj["references"] {
+            guard let arr = raw as? [Any], (1 ... WanVariant.maxReferences).contains(arr.count) else {
+                throw bad("references must be an array of 1...\(WanVariant.maxReferences) absolute image paths")
+            }
+            for (i, e) in arr.enumerated() {
+                guard let p = e as? String, p.hasPrefix("/"), p.count > 1 else { throw bad("references[\(i)] must be an absolute path string") }
+                guard FileManager.default.fileExists(atPath: p) else { throw bad("references[\(i)] file not found: \(p)") }
+                refs.append(URL(fileURLWithPath: p))
+            }
+        }
+
         guard let raw = obj["clips"] as? [Any], (1 ... 8).contains(raw.count) else { throw bad("clips must be an array of 1...8 entries") }
         var clips: [ClipTarget] = []
         var seen = Set<String>()
@@ -1652,13 +1665,13 @@ extension RequestValidator {
             if lightning && (source.loraHighNoise == nil || source.loraLowNoise == nil) { throw bad("lightning: the model has no lora_high_noise/ + lora_low_noise/ files") }
         } catch let e as RequestValidationError { throw e } catch { throw RequestValidationError(id: id, code: .weights, message: "\(error)") }
         do {
-            try WanPipeline.validate(width: width, height: height, frames: frames, hasImage: first != nil, lightning: lightning, variant: variant)
+            try WanPipeline.validate(width: width, height: height, frames: frames, hasImage: first != nil, lightning: lightning, variant: variant, references: refs.count)
         } catch { throw bad("\(error)") }
 
         return GenerateRequest(
             id: id, family: .wan22, weights: weights, prompt: prompt, negativePrompt: negative, width: width, height: height, images: [],
             steps: steps, sampler: .erSDE, preset: "", variant: nil, fibo2Variant: nil, minArea: H3ImageConstants.defaultMinGenerationArea,
-            guidance: guidance, initImage: nil, references: [], preview: preview, loras: [],
+            guidance: guidance, initImage: nil, references: refs, preview: preview, loras: [],
             video: VideoJob(frames: frames, fps: fps, audio: false, firstFrame: first, lastFrame: nil, clips: clips, videoDecoder: nil, lightning: lightning))
     }
 }

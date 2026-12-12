@@ -33,6 +33,38 @@ public enum WanQuantPredicate {
     }
 }
 
+/// SkyReels V3 R2V ships the Wan 2.1 14B denoiser in the diffusers layout (`condition_embedder.*`, `blocks.N.attn1.to_q`, ...); the engine reads the original
+/// Wan names. The converter renames while it converts (the map is a bijection on the tensors of the file; unknown names are refused, never passed through).
+public enum WanKeyMap {
+    /// `true` when the file uses the diffusers names of `WanTransformer3DModel`.
+    public static func isDiffusers(_ keys: some Collection<String>) -> Bool { keys.contains { $0.hasPrefix("condition_embedder.") } }
+
+    private static let top: [(String, String)] = [
+        ("condition_embedder.text_embedder.linear_1.", "text_embedding.0."), ("condition_embedder.text_embedder.linear_2.", "text_embedding.2."),
+        ("condition_embedder.time_embedder.linear_1.", "time_embedding.0."), ("condition_embedder.time_embedder.linear_2.", "time_embedding.2."),
+        ("condition_embedder.time_proj.", "time_projection.1."), ("proj_out.", "head.head."), ("patch_embedding.", "patch_embedding."),
+    ]
+    private static let block: [(String, String)] = [
+        ("attn1.to_q.", "self_attn.q."), ("attn1.to_k.", "self_attn.k."), ("attn1.to_v.", "self_attn.v."), ("attn1.to_out.0.", "self_attn.o."),
+        ("attn1.norm_q.", "self_attn.norm_q."), ("attn1.norm_k.", "self_attn.norm_k."),
+        ("attn2.to_q.", "cross_attn.q."), ("attn2.to_k.", "cross_attn.k."), ("attn2.to_v.", "cross_attn.v."), ("attn2.to_out.0.", "cross_attn.o."),
+        ("attn2.norm_q.", "cross_attn.norm_q."), ("attn2.norm_k.", "cross_attn.norm_k."),
+        ("ffn.net.0.proj.", "ffn.0."), ("ffn.net.2.", "ffn.2."), ("norm2.", "norm3."),
+    ]
+
+    /// The original Wan name of a diffusers tensor name, or nil when the name is not one of the Wan denoiser's.
+    public static func originalName(_ k: String) -> String? {
+        for (a, b) in top where k.hasPrefix(a) { return b + k.dropFirst(a.count) }
+        if k == "scale_shift_table" { return "head.modulation" }
+        guard k.hasPrefix("blocks.") else { return nil }
+        let parts = k.split(separator: ".", maxSplits: 2).map(String.init)
+        guard parts.count == 3, Int(parts[1]) != nil else { return nil }
+        if parts[2] == "scale_shift_table" { return "blocks.\(parts[1]).modulation" }
+        for (a, b) in block where parts[2].hasPrefix(a) { return "blocks.\(parts[1])." + b + parts[2].dropFirst(a.count) }
+        return nil
+    }
+}
+
 public struct WanConvertedFile: Codable, Sendable, Equatable {
     public var source: String
     public var sourceSHA256: String
@@ -58,6 +90,8 @@ public enum WanConverter {
         public var outDir: URL             // the component directory
         public var bits = 8
         public var firstShard = 1
+        /// Rename the tensors of a diffusers-layout denoiser (SkyReels V3) to the original Wan names. nil = detect from the keys.
+        public var diffusersLayout: Bool?
         public init(source: URL, component: String, outDir: URL) { self.source = source; self.component = component; self.outDir = outDir }
     }
 
@@ -94,10 +128,18 @@ public enum WanConverter {
             shardSize = 0
             Memory.clearCache()
         }
-        for k in keys {
+        let renameDiffusers = o.component == "transformer" && (o.diffusersLayout ?? WanKeyMap.isDiffusers(keys))
+        var seenNames = Set<String>()
+        for srcKey in keys {
             if isCancelled() { throw QISCancelled() }
-            let e = file.tensors[k]!
-            let w = try file.readTensor(k)
+            let e = file.tensors[srcKey]!
+            var k = srcKey
+            if renameDiffusers {
+                guard let n = WanKeyMap.originalName(srcKey) else { throw WanError.message("\(o.source.lastPathComponent): tensor \(srcKey) is not a Wan denoiser tensor (diffusers layout)") }
+                k = n
+            }
+            guard seenNames.insert(k).inserted else { throw WanError.message("\(o.source.lastPathComponent): two tensors map to \(k)") }
+            let w = try file.readTensor(srcKey)
             var parts: [(String, MLXArray)]
             if quantizeComponent, WanQuantPredicate.shouldQuantize(component: o.component, key: k, shape: e.shape) {
                 let wb = w.dtype == .bfloat16 ? w : w.asType(.bfloat16)

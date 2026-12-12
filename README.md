@@ -7,7 +7,7 @@ your Mac. No account, no per-clip or per-image cost, and no prompt or image ever
 Silicon through MLX, inside a small engine process that ships in the app.
 
 - **Prompts**: a prompt box, a model picker and a feed of everything you generated, with live progress and cancel.
-- **Video**: LTX-2.5 clips with sound, from a prompt, a first frame, or a first and last frame; Wan 2.2 clips without sound (TI2V-5B from a prompt or a first frame, I2V-A14B with Lightning from a first frame). Image | Video switch in
+- **Video**: LTX-2.5 clips with sound, from a prompt, a first frame, or a first and last frame; Wan 2.2 clips without sound (TI2V-5B from a prompt or a first frame, I2V-A14B with Lightning from a first frame); SkyReels V3 R2V clips without sound from one to four reference images (the subject to keep, not a first frame). Image | Video switch in
   the composer, projects that mix images and clips, a gallery filter, one queue. Quantum Film Maker was merged into QIS
   (one app, one engine); QFM is retired.
 - **Gallery**: every picture of a project in justified rows that keep each image's own shape.
@@ -45,7 +45,7 @@ Silicon through MLX, inside a small engine process that ships in the app.
 
 Wan 2.2 is published at q8, q6 and q4. Measured peak generation memory on a 96 GB Mac (headroom not included): TI2V-5B 14.8 GB at
 832x480 and 32.4 GB at 1280x704, 121 frames; I2V-A14B Lightning 19.7 GB at 832x464 and 34.5 GB at 1248x720, 81 frames.
-Disk: TI2V-5B 15.4 / 13.0 / 10.6 GB, I2V-A14B 40.4 / 32.2 / 24.0 GB (q8 / q6 / q4). The content filter model is small and installs with the app's
+Disk: TI2V-5B 15.4 / 13.0 / 10.6 GB, I2V-A14B 40.4 / 32.2 / 24.0 GB (q8 / q6 / q4). SkyReels V3 R2V is published at q8, q6 and q4 too: 22.9 / 18.2 / 13.5 GB on disk; measured peak generation memory 22.5 GB at 848x480, 49 frames, 8 steps (about 11 minutes on the test Mac). The content filter model is small and installs with the app's
 required models.
 
 Free disk space for the model plus its download (see below) is needed while installing.
@@ -63,6 +63,7 @@ Each model keeps its own licence; QIS shows it in the Models sheet and asks you 
 | [H3-Image](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image) | MiniMax | MiniMax Community |
 | [LTX-2.5 distilled](https://huggingface.co/Lightricks/LTX-2.5) (video with sound) | Lightricks | LTX-2.x Community License: free below a revenue threshold, commercial agreement above it; the model is gated on Hugging Face |
 | [Wan 2.2 TI2V-5B and I2V-A14B](https://huggingface.co/Wan-AI) (video, no sound; I2V uses the LightX2V Lightning LoRAs) | Alibaba (Wan-AI), LightX2V | Apache-2.0 |
+| [SkyReels V3 R2V](https://huggingface.co/Skywork/SkyReels-V3-R2V-14B) (video from reference images, no sound; Skywork Inside) | Skywork | Skywork Community License (click-through; read it before commercial use) |
 | [Anima](https://huggingface.co/circlestone-labs/Anima) | Circlestone Labs | Anima |
 | [Fibo 2.0](https://huggingface.co/briaai/Fibo-2.0-dev) | Bria | CC BY-NC 4.0 (non-commercial) |
 | [MOSS-Image](https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT) | OpenMOSS | Apache-2.0 |

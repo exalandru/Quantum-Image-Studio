@@ -132,6 +132,15 @@
       "role": "First image to video · 4-step Lightning · no sound · Apache-2.0"
     },
     {
+      "modelId": "skyreels-v3-r2v",
+      "minRelease": 1,
+      "defaultVariant": "q8",
+      "optional": true,
+      "section": "Video models",
+      "sectionHint": "install the ones you make clips with",
+      "role": "1 to 4 reference images to video · keeps the subject · no sound · Skywork Inside"
+    },
+    {
       "modelId": "content-filter-freepik",
       "minRelease": 1,
       "defaultVariant": "native",

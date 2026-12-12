@@ -48,14 +48,20 @@ extension AppModel {
     var composerPlaceholder: String {
         switch composerMedium {
         case .image: return "Describe the image…"
-        case .video: return videoComposer.firstFrame == nil ? "Describe the scene…" : "What happens next?"
+        case .video:
+            if videoComposer.spec.maxReferences > 0 { return videoComposer.references.isEmpty ? "Describe the scene…" : "What does the subject do?" }
+            return videoComposer.firstFrame == nil ? "Describe the scene…" : "What happens next?"
         }
     }
 
-    var contextRowTitle: String { composerMedium == .video ? "Context" : "References" }
+    /// The selected video model takes reference images (SkyReels R2V) instead of a first / last frame.
+    var videoTakesReferences: Bool { composerMedium == .video && videoComposer.spec.maxReferences > 0 }
+
+    var contextRowTitle: String { composerMedium == .video && !videoTakesReferences ? "Context" : "References" }
 
     var addImageHelp: String {
-        composerMedium == .video ? "Add a first or last frame (library, file, drag & drop or paste ⌘V)" : "Add reference image (or drag & drop / paste ⌘V)"
+        if videoTakesReferences { return "Add reference images, 1 to \(videoComposer.spec.maxReferences): the subject to keep (library, file, drag & drop or paste ⌘V)" }
+        return composerMedium == .video ? "Add a first or last frame (library, file, drag & drop or paste ⌘V)" : "Add reference image (or drag & drop / paste ⌘V)"
     }
 
     /// The settings button's text.
@@ -107,7 +113,7 @@ extension AppModel {
 
     func resetVideoSettings() {
         let keepPrompt = videoComposer
-        videoComposer = VideoComposerState(firstFrame: keepPrompt.firstFrame, lastFrame: keepPrompt.lastFrame)
+        videoComposer = VideoComposerState(firstFrame: keepPrompt.firstFrame, lastFrame: keepPrompt.lastFrame, references: keepPrompt.references)
         videoComposer.select(model: keepPrompt.modelID)
         videoSeedRandom = true
         videoSeedText = ""
@@ -123,7 +129,8 @@ extension AppModel {
 
     /// The frame slots of the selected model: first only for Wan 2.2 (no last frame), first and last for LTX.
     var videoFrameSlots: [VideoFrameSlot] {
-        VideoFrameSlot.allCases.filter { $0 == .first || videoComposer.spec.supportsLastFrame }
+        if videoTakesReferences { return [] }
+        return VideoFrameSlot.allCases.filter { $0 == .first || videoComposer.spec.supportsLastFrame }
     }
 
     func videoFrame(_ slot: VideoFrameSlot) -> String? {
@@ -149,8 +156,17 @@ extension AppModel {
         slot == .first && videoFirstFromImage ? "First frame · from image" : slot.label
     }
 
-    /// `Mode · First frame` / `Mode · First + last frame`; nil when no frame is attached (text to video).
+    func removeVideoReference(at index: Int) {
+        guard videoComposer.references.indices.contains(index) else { return }
+        videoComposer.references.remove(at: index)
+    }
+
+    /// `Mode · First frame` / `Mode · First + last frame`; nil when no frame is attached (text to video). Reference images: `Mode · 2 references`.
     var videoModeTag: String? {
+        if videoTakesReferences {
+            let n = videoComposer.references.count
+            return n == 0 ? nil : "Mode · \(n) reference\(n == 1 ? "" : "s")"
+        }
         switch (videoComposer.firstFrame != nil, videoComposer.lastFrame != nil) {
         case (false, false): return nil
         case (false, true): return "Mode · Last frame"
@@ -160,6 +176,11 @@ extension AppModel {
     }
 
     var videoContextRowHint: String {
+        if videoTakesReferences {
+            let n = videoComposer.references.count, max = videoComposer.spec.maxReferences
+            if let blocker = videoBlocker, blocker.code != .missingReferences { return blocker.message }
+            return n == 0 ? VideoCatalogue.referenceHint : "\(n) of \(max) · the subject to keep — not a first frame"
+        }
         if let blocker = videoBlocker, blocker.code != .lastWithoutFirst { return blocker.message }   // the frame hints below already say it
         let label = videoComposer.spec.label
         if !videoComposer.spec.supportsLastFrame {
@@ -179,7 +200,8 @@ extension AppModel {
     }
 
     var videoContextHintIsWarning: Bool {
-        videoBlocker != nil || (videoComposer.firstFrame == nil && videoComposer.lastFrame != nil)
+        if videoTakesReferences { return videoBlocker.map { $0.code != .missingReferences && $0.code != .missingPrompt } ?? false }
+        return videoBlocker != nil || (videoComposer.firstFrame == nil && videoComposer.lastFrame != nil)
     }
 
     /// What stops the clip request as the composer stands (the typed prompt and the Enhance state included); nil = ready.
@@ -194,6 +216,17 @@ extension AppModel {
     /// A third picture is ignored (toast).
     func placeVideoFrames(_ filenames: [String]) {
         guard !filenames.isEmpty else { return }
+        if videoTakesReferences {
+            let room = videoComposer.spec.maxReferences - videoComposer.references.count
+            let take = Array(filenames.filter { !videoComposer.references.contains($0) }.prefix(Swift.max(0, room)))
+            videoComposer.references += take
+            if take.count < filenames.count {
+                showToast("\(videoComposer.spec.label) takes up to \(videoComposer.spec.maxReferences) reference images — extra pictures were ignored", duration: 3.0)
+            } else {
+                showToast("Added as reference image\(take.count == 1 ? "" : "s")")
+            }
+            return
+        }
         var order: [VideoFrameSlot] = []
         for slot in videoFrameSlots where videoFrame(slot) == nil { order.append(slot) }
         for slot in videoFrameSlots where videoFrame(slot) != nil { order.append(slot) }
@@ -460,7 +493,7 @@ extension AppModel {
     }
 
     var refPickerFootnote: String {
-        composerMedium == .video
+        videoTakesReferences ? "Images and clip frames of the library are the subject to keep" : composerMedium == .video
             ? "Images and clips of the library can open or end a clip"
             : "Images and clip frames of the library can guide an image"
     }
@@ -530,6 +563,7 @@ extension AppModel {
         switch job.kind {
         case "img2vid": what = "clip from an image"
         case "flf2vid": what = "clip from two frames"
+        case "ref2vid": what = "clip from reference images"
         default: what = "clip from text"
         }
         let fps = Double(max(1, job.params.fps ?? 24))

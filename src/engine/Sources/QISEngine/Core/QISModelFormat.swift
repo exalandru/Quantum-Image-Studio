@@ -56,10 +56,8 @@ public enum QISQuantizationPredicate {
         switch family {
         case .anima:
             return AnimaConstants.allowedQuantizationBits
-        case .krea2, .ideogram46, .h3image, .qwen21, .flux3, .fibo2, .moss, .ltx25:
-            return supportedBits
-        case .wan22:
-            return [8]   // `WanConverter`: q8 only (predicate version 1)
+        case .krea2, .ideogram46, .h3image, .qwen21, .flux3, .fibo2, .moss, .ltx25, .wan22:
+            return supportedBits   // Wan 2.2 / SkyReels: `WanConverter --bits 8|6|4` (`5425c1b`)
         }
     }
 
