@@ -9,7 +9,7 @@ PYTHON ?= $(firstword $(wildcard $(ROOT)/build/goldens-venv/bin/python $(ROOT)/.
 # ruff: the repo venv's, else one on PATH.
 RUFF   ?= $(firstword $(wildcard $(ROOT)/.venv/bin/ruff) ruff)
 
-.PHONY: help build build-engine build-app test test-engine test-engine-real test-app lint install build-dmg \
+.PHONY: release help build build-engine build-app test test-engine test-engine-real test-app lint install build-dmg \
 	dmg-background dmg-preview app-icon clean
 
 help:
@@ -100,6 +100,12 @@ dmg-preview:
 app-icon:
 	node "$(ROOT)/scripts/render-app-icon.mjs"
 	node "$(ROOT)/scripts/pack-app-icon.mjs"
+
+# The only way to build what gets published: the kind of release is explicit (PRERELEASE=rc.N, or PRERELEASE= for a final), the tree is
+# committed, and ../QuantumKit sits on the tag of QUANTUMKIT_VERSION (scripts/release-guard.sh).
+release:
+	@scripts/release-guard.sh "$(origin PRERELEASE)"
+	$(MAKE) build-dmg
 
 clean:
 	rm -rf "$(DIST)" "$(ENGINEDIR)/.build" "$(APPDIR)/.build"
