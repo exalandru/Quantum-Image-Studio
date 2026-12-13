@@ -74,6 +74,11 @@ test-app: TEST_MEM_LIMIT_GB ?= 8
 test-app:
 	cd "$(APPDIR)" && TEST_MEM_LIMIT_GB=$(TEST_MEM_LIMIT_GB) "$(GUARD)"
 
+# Pure check on the app bundle recipe (nothing is built): it must copy LICENSE and THIRD-PARTY-NOTICES.md into Contents/Resources.
+check-notices:
+	"$(ROOT)/scripts/check-bundle-notices.sh" --self-test
+	"$(ROOT)/scripts/check-bundle-notices.sh"
+
 lint:
 	"$(RUFF)" check --config "$(ROOT)/ruff.toml" "$(ROOT)/tools" "$(ROOT)/scripts"
 

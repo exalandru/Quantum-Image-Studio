@@ -3,9 +3,10 @@ import QISUI
 import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    /// A model downloading: warn first (Quit pauses it, the next launch offers Resume; Keep downloading stays).
+    /// Outputs hidden by the content filter are discarded at quit: ask first. Then a model downloading: warn (Quit pauses it, the next
+    /// launch offers Resume; Keep downloading stays).
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        MainActor.assumeIsolated { AppModel.shared.models.terminateReply() }
+        MainActor.assumeIsolated { AppModel.shared.terminateReply() }
     }
 
     func applicationWillTerminate(_ notification: Notification) {

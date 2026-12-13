@@ -300,6 +300,7 @@ extension AppModel {
             return
         }
         promptError = false
+        guard contentFilterPreflightAllows(model: model) else { return }
         do {
             let gen = try request.makeGeneration(projectID: projectID)
             _ = try queue.enqueue(gen)

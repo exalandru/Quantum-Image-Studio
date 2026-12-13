@@ -1,9 +1,13 @@
 # Developing Quantum Image Studio
 
 QIS is a SwiftUI app (`src/app`) that talks to a persistent MLX engine process (`src/engine`) over pipes. Product
-documentation is in [README.md](README.md). The app package depends on the suite's shared package **`../QuantumKit`**
-(QuantumStore, QuantumModels, QuantumUI; `src/app/Package.swift`, path `../../../QuantumKit`): clone it as a sibling of
-this repository before building the app.
+documentation is in [README.md](README.md). Both packages depend on the suite's shared package **`../QuantumKit`**
+(https://github.com/exalandru/Quantum-Kit), taken by relative path (`.package(path: "../../../QuantumKit")`): clone it as a sibling
+directory of this repository before building anything. From the Kit, the app uses the products QuantumStore, QuantumModels,
+QuantumRewriting, QuantumSafety, QuantumUI and QuantumUpdates (`src/app/Package.swift`); the engine uses QuantumRewriting and, from the
+nested package `../QuantumKit/ContentFilter` (`.package(path: "../../../QuantumKit/ContentFilter")`), the product QuantumContentFilter
+(`src/engine/Package.swift`). The Kit's `ContentFilter` directory must therefore be present too; it comes with the Kit checkout. No Kit
+revision is pinned yet: build a release tag with the Kit at the commit it was released with.
 
 ## Layout
 

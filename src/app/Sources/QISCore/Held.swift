@@ -16,6 +16,8 @@ public final class HeldOutputs: @unchecked Sendable {
 
     public var generationIDs: [String] { lock.withLock { Array(Set(images.keys).union(clips.keys)) } }
     public var isEmpty: Bool { lock.withLock { images.isEmpty && clips.isEmpty } }
+    /// How many outputs are hidden right now (images and clips).
+    public var count: Int { lock.withLock { images.values.reduce(0) { $0 + $1.count } + clips.values.reduce(0) { $0 + $1.count } } }
 
     public func hasImage(filename: String) -> Bool {
         lock.withLock { images.values.contains { $0.values.contains { $0.filename == filename } } }

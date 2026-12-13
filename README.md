@@ -117,7 +117,7 @@ Everything is under `~/Library/Application Support/com.exalandru.qis/`:
 | `settings.json` | preferences |
 | `logs/engine.log` | engine log |
 
-Set `QIS_DATA_ROOT` to use another root. Models live in the shared model store, not in this folder: the index is at `QP_STORE_ROOT` when set, otherwise in `~/Library/Application Support/com.exalandru.common`, and the model files are wherever the Portal's Move Store put them (one setting for every Quantum app). The only network traffic is model downloads from Hugging Face.
+Set `QIS_DATA_ROOT` to use another root. Models live in the shared model store, not in this folder: the index is at `QP_STORE_ROOT` when set, otherwise in `~/Library/Application Support/com.exalandru.common`, and the model files are wherever the Portal's Move Store put them (one setting for every Quantum app). The only network traffic is model downloads from Hugging Face and, unless you switch it off, one release check a day against api.github.com (it asks for the latest release and installs nothing). Turn the check off in **Settings → Updates → Tell me when a new version is available**.
 
 ## Importing a Quantum Diffusion Server library
 
@@ -129,4 +129,4 @@ anything.
 
 ## Building from source
 
-See [DEVELOPERS.md](DEVELOPERS.md).
+See [DEVELOPERS.md](DEVELOPERS.md). The app and the engine take the suite's shared package from a sibling directory: check out [Quantum-Kit](https://github.com/exalandru/Quantum-Kit) as `../QuantumKit` (next to this repository), including its `ContentFilter` sub-package, before you build.

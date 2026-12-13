@@ -226,6 +226,14 @@ struct ClipEntryCard: View {
                     .font(Theme.fontXS())
                     .foregroundStyle(Theme.faint)
             }
+            // A finished generation with nothing left to show: say why instead of an empty row.
+            ForEach(group.generations.filter { EmptyGenerationNote.text(for: $0) != nil }) { _ in
+                Text(EmptyGenerationNote.text)
+                    .font(Theme.fontSM())
+                    .foregroundStyle(Theme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("feed.emptyGenerationNote")
+            }
         }
         .padding(Theme.s3)
         .frame(maxWidth: .infinity, alignment: .leading)

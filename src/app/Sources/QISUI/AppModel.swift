@@ -165,6 +165,8 @@ public final class AppModel {
 
     // Current project feed
     public var groups: [GenerationGroup] = []
+    /// Rows of the selected project this version could not read (skipped, left in the library untouched).
+    public var unreadableItemCount: Int = 0
     var scrollToBottomToken: Int = 0
 
     // Light Table state (view-local per project; resets on project switch)
@@ -304,7 +306,13 @@ public final class AppModel {
         do {
             return (try Store(paths: paths), nil)
         } catch {
-            let message = "Could not open the library at \(paths.databaseURL.path): \(error). Quantum Image Studio is running on an empty temporary library; nothing you create now is kept."
+            let reason: String
+            if let storeError = error as? QISCore.StoreError, case .newerSchema = storeError {
+                reason = QISCore.StoreError.newerSchemaMessage
+            } else {
+                reason = "Could not open the library at \(paths.databaseURL.path): \(error)."
+            }
+            let message = "\(reason) Quantum Image Studio is running on an empty temporary library; nothing you create now is kept."
             let tmp = FileManager.default.temporaryDirectory
                 .appendingPathComponent("qis-fallback-\(UUID().uuidString)", isDirectory: true)
             do {
@@ -491,6 +499,27 @@ public final class AppModel {
 
     // MARK: - Lifecycle
 
+    /// The answer for `applicationShouldTerminate`. Outputs the content filter holds are discarded at quit, so with at least one the
+    /// user is asked first (Quit / Cancel); then the download question of the model store, as before. `ask` is the alert (a test
+    /// passes its answer). Cancelling the first question changes nothing, so the download alert comes second.
+    public func terminateReply(ask: (@MainActor (QuitPrompt) -> Bool)? = nil) -> NSApplication.TerminateReply {
+        let running = activeGenerations.filter { $0.status == .running || $0.status == .queued }.count
+        if let prompt = QuitGuard.prompt(runningJobs: running, heldCount: store.held.count) {
+            guard (ask ?? Self.heldQuitAlert)(prompt) else { return .terminateCancel }
+        }
+        return models.terminateReply()
+    }
+
+    private static let heldQuitAlert: @MainActor (QuitPrompt) -> Bool = { prompt in
+        let a = NSAlert()
+        a.alertStyle = .warning
+        a.messageText = prompt.message
+        a.informativeText = prompt.detail
+        a.addButton(withTitle: "Quit")
+        a.addButton(withTitle: "Cancel")
+        return a.runModal() == .alertFirstButtonReturn
+    }
+
     public func shutdownOnQuit() {
         store.purgeQuarantine()   // hidden outputs were only kept for this session (ADR 0008)
         models.cancel()
@@ -647,9 +676,12 @@ public final class AppModel {
     func loadSelectedProjectFeed() {
         guard let id = selectedProjectID else {
             groups = []
+            unreadableItemCount = 0
             return
         }
-        groups = (try? store.listGenerationGroups(projectID: id)) ?? []
+        let report = try? store.listGenerationGroupsReport(projectID: id)
+        groups = report?.groups ?? []
+        unreadableItemCount = report?.unreadable ?? 0
     }
 
     @discardableResult
@@ -1626,6 +1658,7 @@ public final class AppModel {
             styles: effectiveComposerStyles
         )
 
+        guard contentFilterPreflightAllows(model: model) else { return }
         do {
             _ = try queue.enqueue(gen)
             refreshProjects()
@@ -1853,6 +1886,7 @@ public final class AppModel {
             styles: sourceGen.styles
         )
 
+        guard contentFilterPreflightAllows(model: resolvedModel) else { return nil }
         do {
             let queued = try queue.enqueue(gen)
             refreshProjects()
@@ -1949,6 +1983,7 @@ public final class AppModel {
             styles: generation.styles
         )
 
+        guard contentFilterPreflightAllows(model: resolvedModel) else { return nil }
         do {
             let queued = try queue.enqueue(gen)
             refreshProjects()
@@ -2073,6 +2108,28 @@ public final class AppModel {
         retryContentFilterCheck()
     }
 
+    /// Pre-flight (QIS-16): false, with the sentence and the Models sheet on the filter, when `model` requires the content filter and
+    /// the filter is not installed. Called before every enqueue; nothing is queued when it returns false.
+    func contentFilterPreflightAllows(model: ModelEntry) -> Bool {
+        let decision = FilterPreflight.decide(
+            modelID: model.id, family: model.family, filter: modelSource.availability(of: .contentFilter),
+            bypass: queue.contentFilterBypass)
+        guard decision == .installFilterFirst else { return true }
+        showToast(FilterPreflight.sentence, duration: 4)
+        installContentFilter()
+        return false
+    }
+
+    /// The same check for jobs already waiting (a restored queue): true when none of them is blocked.
+    func queuedJobsPassContentFilterPreflight() -> Bool {
+        let queued = (try? store.listQueuedGenerations()) ?? []
+        for gen in queued {
+            let model = Catalogue.resolveForHistory(modelID: gen.modelID)
+            if !contentFilterPreflightAllows(model: model) { return false }
+        }
+        return true
+    }
+
     /// The tile's "Install" for a missing filter: the Models sheet on `content-filter-freepik`.
     public func installContentFilter() {
         openModels(focus: focus(for: .contentFilter, requestedBy: "The content filter"))
@@ -2115,6 +2172,8 @@ public final class AppModel {
     public func togglePause() {
         do {
             if queuePaused {
+                // A restored queue starts here: a waiting job whose model needs a missing filter keeps the queue paused.
+                guard queuedJobsPassContentFilterPreflight() else { return }
                 try queue.resume()
             } else {
                 try queue.pause()

@@ -445,6 +445,11 @@ public enum StoreError: Error, LocalizedError, Equatable {
     case groupNotInProject(groupID: String, projectID: String)
     case invalidStatusTransition(from: GenerationStatus, to: GenerationStatus)
     case corruptedData(String)
+    /// The library was written by a newer build (`user_version` above `Store.latestSchemaVersion`): not opened.
+    case newerSchema(found: Int32, known: Int32)
+
+    /// The sentence the user reads when the library is refused for being newer.
+    public static let newerSchemaMessage = "This library was last opened by a newer version of Quantum Image Studio. Update the app to open it."
 
     public var errorDescription: String? {
         switch self {
@@ -460,6 +465,8 @@ public enum StoreError: Error, LocalizedError, Equatable {
             return "Forbidden generation status transition: \(from.rawValue) -> \(to.rawValue)"
         case .corruptedData(let msg):
             return "Corrupted store data: \(msg)"
+        case .newerSchema:
+            return Self.newerSchemaMessage
         }
     }
 }
@@ -603,6 +610,9 @@ public final class Store: @unchecked Sendable {
         self.db = handle
 
         do {
+            // A library written by a newer build is refused before anything is written to it (no pragma, no migration).
+            let found = try readUserVersion()
+            if found > Self.latestSchemaVersion { throw StoreError.newerSchema(found: found, known: Self.latestSchemaVersion) }
             try exec("PRAGMA foreign_keys = ON;")
             try exec("PRAGMA journal_mode = WAL;")
             try exec("PRAGMA busy_timeout = 5000;")
@@ -932,7 +942,8 @@ public final class Store: @unchecked Sendable {
                 let rc = sqlite3_step(stmt)
                 if rc == SQLITE_DONE { break }
                 guard rc == SQLITE_ROW else { throw lastError(rc) }
-                results.append(try decodeGenerationRow(stmt))
+                // One unreadable row is skipped, never deleted or rewritten; the others still load.
+                if let gen = try? decodeGenerationRow(stmt) { results.append(gen) }
             }
             let imagesByGen = try fetchImages(forGenerationIDs: results.map(\.id))
             let clipsByGen = try fetchClips(forGenerationIDs: results.map(\.id))
@@ -956,15 +967,19 @@ public final class Store: @unchecked Sendable {
                     status, error, created_at, started_at, finished_at, styles, medium
                 FROM generations
                 WHERE status = 'queued'
-                ORDER BY created_at ASC, rowid ASC
-                LIMIT 1;
+                ORDER BY created_at ASC, rowid ASC;
                 """
             )
             defer { sqlite3_finalize(stmt) }
-            let rc = sqlite3_step(stmt)
-            if rc == SQLITE_DONE { return nil }
-            guard rc == SQLITE_ROW else { throw lastError(rc) }
-            var gen = try decodeGenerationRow(stmt)
+            // The oldest queued row this version can read; an unreadable one stays in the table, untouched.
+            var found: Generation?
+            while found == nil {
+                let rc = sqlite3_step(stmt)
+                if rc == SQLITE_DONE { return nil }
+                guard rc == SQLITE_ROW else { throw lastError(rc) }
+                found = try? decodeGenerationRow(stmt)
+            }
+            guard var gen = found else { return nil }
             gen.images = try fetchImages(forGenerationIDs: [gen.id])[gen.id] ?? []
             gen.clips = try fetchClips(forGenerationIDs: [gen.id])[gen.id] ?? []
             return gen
@@ -992,7 +1007,8 @@ public final class Store: @unchecked Sendable {
                 let rc = sqlite3_step(stmt)
                 if rc == SQLITE_DONE { break }
                 guard rc == SQLITE_ROW else { throw lastError(rc) }
-                results.append(try decodeGenerationRow(stmt))
+                // One unreadable row is skipped, never deleted or rewritten; the others still load.
+                if let gen = try? decodeGenerationRow(stmt) { results.append(gen) }
             }
             let imagesByGen = try fetchImages(forGenerationIDs: results.map(\.id))
             let clipsByGen = try fetchClips(forGenerationIDs: results.map(\.id))
@@ -1267,6 +1283,12 @@ public final class Store: @unchecked Sendable {
 
     /// Lists generations of a project grouped by `group_id` in creation order.
     public func listGenerationGroups(projectID: String) throws -> [GenerationGroup] {
+        try listGenerationGroupsReport(projectID: projectID).groups
+    }
+
+    /// The readable generations of a project grouped by `group_id`, and how many rows of the project this version could not read
+    /// (an unknown status, damaged params / seeds / styles JSON). Those rows are skipped: never deleted, never rewritten.
+    public func listGenerationGroupsReport(projectID: String) throws -> (groups: [GenerationGroup], unreadable: Int) {
         try withLock {
             let stmt = try prepare(
                 """
@@ -1284,11 +1306,12 @@ public final class Store: @unchecked Sendable {
             bindText(stmt, 1, projectID)
 
             var generations: [Generation] = []
+            var unreadable = 0
             while true {
                 let rc = sqlite3_step(stmt)
                 if rc == SQLITE_DONE { break }
                 guard rc == SQLITE_ROW else { throw lastError(rc) }
-                generations.append(try decodeGenerationRow(stmt))
+                if let gen = try? decodeGenerationRow(stmt) { generations.append(gen) } else { unreadable += 1 }
             }
 
             let imagesByGen = try fetchImages(forGenerationIDs: generations.map(\.id))
@@ -1307,9 +1330,10 @@ public final class Store: @unchecked Sendable {
                 }
             }
 
-            return groupOrder.map { gid in
+            let groups = groupOrder.map { gid in
                 GenerationGroup(groupID: gid, generations: grouped[gid] ?? [])
             }
+            return (groups, unreadable)
         }
     }
 

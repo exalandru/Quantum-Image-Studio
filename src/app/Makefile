@@ -47,6 +47,7 @@ app: engine
 	cp "$(ROOT)/assets/icons/icon.icns" "$(APP)/Contents/Resources/AppIcon.icns"
 	cp Sources/QISCore/Resources/footprints.json Sources/QISCore/Resources/quantum-requirements.json "$(APP)/Contents/Resources/"
 	cp Sources/QISCore/Resources/krea-styles.json Sources/QISCore/Resources/krea-style-*.jpg "$(APP)/Contents/Resources/"
+	cp "$(ROOT)/LICENSE" "$(ROOT)/THIRD-PARTY-NOTICES.md" "$(APP)/Contents/Resources/"
 	rm -rf "$(APP)/Contents/Resources/rewrite"
 	cp -R "$(ENGINEDIR)/Resources/rewrite" "$(APP)/Contents/Resources/rewrite"
 	codesign --force --deep -s - "$(APP)"

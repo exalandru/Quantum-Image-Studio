@@ -10,6 +10,13 @@ struct PromptsWorkspaceView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: Theme.s3) {
+                        if let unreadable = UnreadableItemsNote.text(count: app.unreadableItemCount) {
+                            Text(unreadable)
+                                .font(Theme.fontSM())
+                                .foregroundStyle(Theme.muted)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .accessibilityIdentifier("feed.unreadableItemsNote")
+                        }
                         if app.groups.isEmpty {
                             emptyState
                         } else {
@@ -421,6 +428,14 @@ private struct FeedEntryCard: View {
                 Text("Generation cancelled")
                     .font(Theme.fontXS())
                     .foregroundStyle(Theme.faint)
+            }
+            // A finished generation with nothing left to show: say why instead of an empty row.
+            ForEach(group.generations.filter { EmptyGenerationNote.text(for: $0) != nil }) { _ in
+                Text(EmptyGenerationNote.text)
+                    .font(Theme.fontSM())
+                    .foregroundStyle(Theme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("feed.emptyGenerationNote")
             }
         }
         .padding(Theme.s3)
