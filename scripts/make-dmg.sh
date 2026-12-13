@@ -247,9 +247,8 @@ hdiutil convert "$RW" -format UDZO -imagekey zlib-level=9 -quiet -o "$DMG"
 # Ad-hoc, exactly as the app inside it is, and for the same reason: this is not
 # a notarized release. The README tells the user how to clear the quarantine
 # attribute, which is the honest thing to do rather than implying otherwise.
-codesign --force --sign - "$DMG" >/dev/null 2>&1 || {
-  echo "warning: ad-hoc signing the image failed; it still mounts"
-}
+# With a Developer ID identity (scripts/sign.sh) the image is signed with it, and notarized and stapled on a release.
+"$ROOT/scripts/sign.sh" dmg "$DMG"
 
 # The volume icon has to survive everything above. It is the one dressing step
 # with no visible failure mode: a volume flagged `-a C` whose `.VolumeIcon.icns`

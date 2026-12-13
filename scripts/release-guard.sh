@@ -20,4 +20,10 @@ WANT="$(tr -d '[:space:]' < "$ROOT/QUANTUMKIT_VERSION")"
 [ -z "$(git -C "$KIT" status --porcelain)" ] || fail "QuantumKit has uncommitted changes"
 HAVE="$(git -C "$KIT" describe --tags --exact-match HEAD 2>/dev/null)" || fail "QuantumKit is not on a tag (QUANTUMKIT_VERSION asks for $WANT)"
 [ "$HAVE" = "$WANT" ] || fail "QuantumKit is on $HAVE, QUANTUMKIT_VERSION asks for $WANT"
-echo "release guard: QuantumKit $HAVE, PRERELEASE='${PRERELEASE-}'"
+# 4. A final is signed with a Developer ID and notarized; a test version may still be ad-hoc.
+case "${QUANTUM_SIGN_IDENTITY:-}" in
+  "Developer ID Application: "*) ;;
+  "") [ -n "${PRERELEASE-}" ] || fail "a final needs QUANTUM_SIGN_IDENTITY=\"Developer ID Application: NAME (TEAMID)\"" ;;
+  *) fail "QUANTUM_SIGN_IDENTITY must be a 'Developer ID Application' identity" ;;
+esac
+echo "release guard: QuantumKit $HAVE, PRERELEASE='${PRERELEASE-}', signature: ${QUANTUM_SIGN_IDENTITY:-ad-hoc}"

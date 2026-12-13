@@ -50,7 +50,7 @@ app: engine
 	cp "$(ROOT)/LICENSE" "$(ROOT)/THIRD-PARTY-NOTICES.md" "$(APP)/Contents/Resources/"
 	rm -rf "$(APP)/Contents/Resources/rewrite"
 	cp -R "$(ENGINEDIR)/Resources/rewrite" "$(APP)/Contents/Resources/rewrite"
-	codesign --force --deep -s - "$(APP)"
+	"$(ROOT)/scripts/sign.sh" app "$(APP)"
 	@# The packaged engine must find its own resources (no weights, no GPU); a failure here fails the build.
 	"$(APP)/Contents/MacOS/qis-engine" --self-check
 	@echo "built $(APP)"
