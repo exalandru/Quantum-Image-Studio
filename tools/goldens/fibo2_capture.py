@@ -26,13 +26,25 @@ import exact_rope
 import mlx.core as mx
 import numpy as np
 
-DEFAULT_DEV_PATH = (
-    "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/"
+def _dev_data(sub: str) -> str:
+    """`$QUANTUM_DEV_DATA/<sub>`: the root of the developer data (goldens, upstream checkpoints, converted models)."""
+    import os
+    import sys
+
+    root = os.environ.get("QUANTUM_DEV_DATA")
+    if not root:
+        sys.exit("QUANTUM_DEV_DATA is not set: set it to the folder that holds the developer data "
+                 f"(this tool needs {sub!r} below it), or pass the path explicitly")
+    return os.path.join(root, sub)
+
+
+DEFAULT_DEV_REL = (
+    "AI Models/Diffusion/hub/"
     "models--briaai--Fibo-2.0-dev/snapshots/"
     "b01e5a34a0a9540c65f585c2c281535deabac16d"
 )
-DEFAULT_TURBO_PATH = (
-    "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/"
+DEFAULT_TURBO_REL = (
+    "AI Models/Diffusion/hub/"
     "models--briaai--Fibo-2.0-edit-turbo/snapshots/"
     "f14db8d1c94a314a5cb803d2fafb9db5664e1ddc"
 )
@@ -470,9 +482,13 @@ def capture_turbo_edit(turbo_path: str, out: Path, meta: dict) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", required=True)
-    parser.add_argument("--dev-path", default=DEFAULT_DEV_PATH)
-    parser.add_argument("--turbo-path", default=DEFAULT_TURBO_PATH)
+    parser.add_argument("--dev-path", default=None, help="default: $QUANTUM_DEV_DATA/" + DEFAULT_DEV_REL)
+    parser.add_argument("--turbo-path", default=None, help="default: $QUANTUM_DEV_DATA/" + DEFAULT_TURBO_REL)
     args = parser.parse_args()
+    if args.dev_path is None:
+        args.dev_path = _dev_data(DEFAULT_DEV_REL)
+    if args.turbo_path is None:
+        args.turbo_path = _dev_data(DEFAULT_TURBO_REL)
 
     t0 = time.time()
     exact_rope.install()

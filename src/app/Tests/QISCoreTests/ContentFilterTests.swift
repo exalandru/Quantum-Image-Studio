@@ -490,7 +490,7 @@ final class ContentFilterQueueTests: XCTestCase {
         XCTAssertFalse(rig.env.source.resident.holds(anyOf: [ContentFilterPolicy.storeModelID]))
     }
 
-    // MARK: Which path says "not installed" (owner bug: installed, yet "Content filter not installed")
+    // MARK: Which path says "not installed" (regression: installed, yet "Content filter not installed")
 
     /// The cached Models rows were the only truth for "installed": a stale row (first job after launch, an install made by another
     /// process or app, a reload that raced) hid every output as "not installed" although the store had the model. Required models

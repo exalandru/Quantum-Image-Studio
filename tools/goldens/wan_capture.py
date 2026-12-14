@@ -15,9 +15,21 @@ import argparse, hashlib, json, os, sys, time
 import numpy as np
 import torch
 
-REF = os.environ.get("QIS_WAN_REF", "$QUANTUM_DEV_DATA/QIS/ref/wan22")
-WEIGHTS = os.environ.get("QIS_WAN_WEIGHTS", "$QUANTUM_DEV_DATA/QIS/weights/wan")
-OUT = os.environ.get("QIS_WAN_GOLDENS", "$QUANTUM_DEV_DATA/QIS/goldens/wan")
+def _dev_data(sub: str) -> str:
+    """`$QUANTUM_DEV_DATA/<sub>`: the root of the developer data (goldens, upstream checkpoints, converted models)."""
+    import os
+    import sys
+
+    root = os.environ.get("QUANTUM_DEV_DATA")
+    if not root:
+        sys.exit("QUANTUM_DEV_DATA is not set: set it to the folder that holds the developer data "
+                 f"(this tool needs {sub!r} below it), or pass the path explicitly")
+    return os.path.join(root, sub)
+
+
+REF = os.environ.get("QIS_WAN_REF") or _dev_data("QIS/ref/wan22")
+WEIGHTS = os.environ.get("QIS_WAN_WEIGHTS") or _dev_data("QIS/weights/wan")
+OUT = os.environ.get("QIS_WAN_GOLDENS") or _dev_data("QIS/goldens/wan")
 PRODUCER = "qis-wan-capture"
 sys.path.insert(0, REF)
 # Environment shim, not a change of the official code: t5.py evaluates `torch.cuda.current_device()` as a default argument at import,

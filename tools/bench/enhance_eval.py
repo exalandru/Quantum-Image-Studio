@@ -23,8 +23,20 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 REWRITE_BIN = REPO_ROOT / "src/engine/.build/release/qis-rewrite"
 PROMPTS_DIR = REPO_ROOT / "src/engine/Resources/rewrite"
 PROMPTS_JSON = REPO_ROOT / "tools/bench/enhance_prompts.json"
-MODELS_ROOT = Path(os.environ.get("QIS_LLM_EVAL", "$QUANTUM_DEV_DATA/QIS/llm-eval"))
-OUT_DIR = REPO_ROOT / "build/agents/p1-enhance"
+def _dev_data(sub: str) -> str:
+    """`$QUANTUM_DEV_DATA/<sub>`: the root of the developer data (goldens, upstream checkpoints, converted models)."""
+    import os
+    import sys
+
+    root = os.environ.get("QUANTUM_DEV_DATA")
+    if not root:
+        sys.exit("QUANTUM_DEV_DATA is not set: set it to the folder that holds the developer data "
+                 f"(this tool needs {sub!r} below it), or pass the path explicitly")
+    return os.path.join(root, sub)
+
+
+MODELS_ROOT = Path(os.environ.get("QIS_LLM_EVAL") or _dev_data("QIS/llm-eval"))
+OUT_DIR = REPO_ROOT / "build/bench/enhance-eval"
 RESULTS_JSON = OUT_DIR / "results.json"
 GATE_JSON = OUT_DIR / "gate.json"
 MAPPING_JSON = OUT_DIR / "anonymisation_mapping.json"

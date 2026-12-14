@@ -201,7 +201,7 @@ public enum VideoCatalogue {
     }
 
     /// Wan 2.2 store models (`quantum-requirements.json`). T2V-A14B has an engine (`qis-bench wan`, family `wan22`) but no row in the accepted video
-    /// mockup, so it is not offered here until the owner decides its row.
+    /// mockup, so it is not offered here until its row is decided.
     public static let wanTI2VStoreModelID = "wan-2.2-ti2v-5b"
     public static let wanI2VStoreModelID = "wan-2.2-i2v-a14b"
     /// SkyReels V3 R2V (Skywork; the Wan 2.1 14B denoiser with 1 to 4 reference images): store model `skyreels-v3-r2v`, engine family `wan22`.

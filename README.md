@@ -129,4 +129,4 @@ anything.
 
 ## Building from source
 
-See [DEVELOPERS.md](DEVELOPERS.md). The app and the engine take the suite's shared package from a sibling directory: check out [Quantum-Kit](https://github.com/exalandru/Quantum-Kit) as `../QuantumKit` (next to this repository), including its `ContentFilter` sub-package, before you build.
+See [DEVELOPERS.md](DEVELOPERS.md). The app and the engine take the suite's shared package from a sibling directory: check out [Quantum-Kit](https://github.com/exalandru/Quantum-Kit) as `../QuantumKit` (next to this repository), including its `ContentFilter` sub-package, before you build. Parity tests and golden captures need upstream checkpoints: set `QUANTUM_DEV_DATA` to the folder that holds them; without it those tests skip.

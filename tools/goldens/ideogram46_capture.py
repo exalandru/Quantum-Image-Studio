@@ -1,10 +1,10 @@
-"""Dump Ideogram 4.6 dev goldens from the PyTorch reference, the ground truth of the MLX Swift port (plan track I, step I2l).
+"""Dump Ideogram 4.6 dev goldens from the PyTorch reference, the ground truth of the MLX Swift port.
 
 Dev tooling only. Run part by part (`--part vae`, `prompt`, `text`, `refs`, `block`, `sampler`, `e2e`); every part that comes out of a pipeline call reruns the pipeline. It needs a torch environment (torch, transformers >= 5.8, safetensors, pillow, numpy, opencv-python-headless):
 the mflux virtualenv (`build/goldens-venv`) is MLX-only and has no 4.6 model, so a separate venv is required, e.g.
 
     uv venv --python 3.12 build/ideo46-venv && uv pip install --python build/ideo46-venv/bin/python torch "transformers>=5.8" safetensors pillow numpy opencv-python-headless accelerate einops sentencepiece requests peft bitsandbytes
-    git -C ~/.notes/cache/scratch/ideo46/gh rev-parse HEAD     # must print 8d4685de27e2ba222dee8c757842c923f4cbb67d
+    git -C <ref-repo> rev-parse HEAD     # a clone of github.com/ideogram-oss/ideogram4.6 (--ref-repo, else $QUANTUM_DEV_DATA/QIS/ref/ideogram46); must print 8d4685de27e2ba222dee8c757842c923f4cbb67d
 
     build/ideo46-venv/bin/python tools/goldens/ideogram46_capture.py --part all --device mps --dtype bf16 \\
         --out $QUANTUM_DEV_DATA/QIS/goldens/ideogram46
@@ -61,11 +61,23 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 PINNED_COMMIT = "8d4685de27e2ba222dee8c757842c923f4cbb67d"
 PINNED_WEIGHTS_REVISION = "3293483fef40536b15b2edbb9696ecb870432493"
-DEFAULT_REF_REPO = Path.home() / ".hermes/cache/scratch/ideo46/gh"
-DEFAULT_WEIGHTS = Path("$QUANTUM_DEV_DATA/Ideogram46/Ideogram-4.6-dev")
+def _dev_data(sub: str) -> str:
+    """`$QUANTUM_DEV_DATA/<sub>`: the root of the developer data (goldens, upstream checkpoints, converted models)."""
+    import os
+    import sys
+
+    root = os.environ.get("QUANTUM_DEV_DATA")
+    if not root:
+        sys.exit("QUANTUM_DEV_DATA is not set: set it to the folder that holds the developer data "
+                 f"(this tool needs {sub!r} below it), or pass the path explicitly")
+    return os.path.join(root, sub)
+
+
+DEFAULT_REF_REPO_REL = "QIS/ref/ideogram46"
+DEFAULT_WEIGHTS_REL = "Ideogram46/Ideogram-4.6-dev"
 ALL_PARTS = ("prompt", "text", "refs", "vae", "block", "sampler", "e2e")
 EXACT_PARTS = ("exact-vae", "exact-transformer", "exact-text", "exact-substeps", "exact-sensitivity", "exact-sampler")
-DEFAULT_CONVERTED = Path("$QUANTUM_DEV_DATA/QIS/converted/ideogram46-parity")
+DEFAULT_CONVERTED_REL = "QIS/converted/ideogram46-parity"   # below $QUANTUM_DEV_DATA
 
 SEED = 42
 PROMPT_T2I = (
@@ -675,12 +687,15 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--part", action="append", choices=(*ALL_PARTS, *EXACT_PARTS, "all"), default=None)
-    ap.add_argument("--converted", type=Path, default=DEFAULT_CONVERTED, help="converted model directory the exact parts take their weights from")
+    ap.add_argument("--converted", type=Path, default=None, help="converted model directory the exact parts take their weights from (default: $QUANTUM_DEV_DATA/" + DEFAULT_CONVERTED_REL + ")")
     ap.add_argument("--device", choices=("cpu", "mps"), default="mps")
     ap.add_argument("--dtype", choices=("fp32", "bf16"), default="bf16")
-    ap.add_argument("--ref-repo", type=Path, default=DEFAULT_REF_REPO)
-    ap.add_argument("--weights", type=Path, default=DEFAULT_WEIGHTS)
+    ap.add_argument("--ref-repo", type=Path, default=None, help="default: $QUANTUM_DEV_DATA/" + DEFAULT_REF_REPO_REL)
+    ap.add_argument("--weights", type=Path, default=None, help="default: $QUANTUM_DEV_DATA/" + DEFAULT_WEIGHTS_REL)
     args = ap.parse_args()
+    args.converted = args.converted or Path(_dev_data(DEFAULT_CONVERTED_REL))
+    args.ref_repo = args.ref_repo or Path(_dev_data(DEFAULT_REF_REPO_REL))
+    args.weights = args.weights or Path(_dev_data(DEFAULT_WEIGHTS_REL))
     parts = set(ALL_PARTS) if not args.part or "all" in args.part else set(args.part)
     exact_parts = parts & set(EXACT_PARTS)
     parts -= exact_parts

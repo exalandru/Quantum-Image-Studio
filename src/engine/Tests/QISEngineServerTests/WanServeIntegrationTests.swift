@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import QISTestSupport
 import XCTest
 
 /// Real `qis-engine --serve` process, family `wan22`, driven over stdin/stdout. The refusal tests need the converted TI2V-5B and I2V-A14B folders (the
@@ -7,7 +8,7 @@ import XCTest
 /// folders are not there (`QIS_WAN_CONVERTED`, default `$QUANTUM_DEV_DATA/QIS/converted/wan`).
 final class WanServeIntegrationTests: XCTestCase {
     static var converted: URL {
-        URL(fileURLWithPath: ProcessInfo.processInfo.environment["QIS_WAN_CONVERTED"] ?? "$QUANTUM_DEV_DATA/QIS/converted/wan", isDirectory: true)
+        URL(fileURLWithPath: ProcessInfo.processInfo.environment["QIS_WAN_CONVERTED"] ?? RealWeights.devData("QIS/converted/wan"), isDirectory: true)
     }
 
     /// The `weights` object of a converted model folder: `models[0].files` maps the logical path (relative to the folder) to the absolute file.

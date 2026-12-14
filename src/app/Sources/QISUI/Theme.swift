@@ -97,7 +97,7 @@ extension ButtonStyle where Self == QISPlainButtonStyle {
     static var qisPlain: QISPlainButtonStyle { QISPlainButtonStyle() }
 }
 
-/// Design tokens ported directly from `.hermes/mockups/qis-main.html` `:root` and `UI-DIRECTION.md`.
+/// Design tokens ported directly from the main-window design (`UI-DIRECTION.md`).
 enum Theme {
     // Surfaces & lines
     static let bg = Color(hex: 0x0d1117)

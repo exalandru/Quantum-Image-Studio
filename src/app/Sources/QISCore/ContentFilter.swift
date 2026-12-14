@@ -23,7 +23,7 @@ public enum HoldReason: String, Codable, Equatable, Sendable {
     /// never say "not installed" about an installed filter. "Retry check" asks again.
     case filterFailed
 
-    /// The line on the blurred tile / stage (mockup `qis-content-filter.html`).
+    /// The line on the blurred tile / stage (content-filter design).
     public var title: String {
         switch self {
         case .flagged: return "May contain nudity"

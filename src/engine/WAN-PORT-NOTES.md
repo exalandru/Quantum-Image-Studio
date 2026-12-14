@@ -2,7 +2,7 @@
 
 Reference: `Wan-Video/Wan2.2` @ `1ea34ff48f87168174e12956e200b1d908b1c5ff` (official code, run unmodified on CPU fp32 as the oracle; the
 SDPA fallback `attention()` of the official file stands in for `flash_attn`). Models: `Wan-AI/Wan2.2-TI2V-5B` @ `921dbaf3`, `Wan2.2-T2V-A14B`
-@ `c8c270b1`, `Wan2.2-I2V-A14B` @ `206a9ee1`; Lightning `lightx2v/Wan2.2-Distill-Loras` @ `57adea58`. Sources, hashes: `build/agents/wan/PUBLISH-FACTS.md`.
+@ `c8c270b1`, `Wan2.2-I2V-A14B` @ `206a9ee1`; Lightning `lightx2v/Wan2.2-Distill-Loras` @ `57adea58`.
 Prior art `Blaizzy/mlx-video` (MIT) was a reading aid only; nothing was copied; the xocialize Swift repos (no licence) were not read.
 
 ## Layout (`Sources/QISEngine/Wan22/`)
@@ -24,7 +24,7 @@ Goldens: `tools/goldens/wan_capture.py` (`t5`, `tokens`, `dit`, `dita14`, `unipc
 ## Decisions
 
 - **Exact twin** parity: the official code runs on the weights dequantized from the converted q8 bytes (float32), so quantization error is excluded and the Swift fp32 path is compared with the official fp32 forward on identical numbers. Dense F32 original weights were also compared (TI2V-5B) to show the twin is the right oracle.
-- **q8, q6, q4** (group 64, predicate version 1; q6 and q4 added 2026-12-11 with `qis-bench convert wan --bits 6|4`, same tensors at every width, render check against q8 pending). The converter streams: the F32 sources are 20 GB (5B) and 57 GB per A14B expert; each shard is downloaded, hashed, converted (8 s per 10 GB shard) and deleted (`build/agents/wan/stream_convert.sh`).
+- **q8, q6, q4** (group 64, predicate version 1; q6 and q4 added 2026-12-11 with `qis-bench convert wan --bits 6|4`, same tensors at every width, render check against q8 pending). The converter streams: the F32 sources are 20 GB (5B) and 57 GB per A14B expert; each shard is downloaded, hashed, converted (8 s per 10 GB shard) and deleted.
 - **Lightning is applied at run time**, never fused into the q8 weights: one base file serves Lightning and CFG runs; the LoRA is rank 64 (about 2.5 % extra FLOPs); `diff` / `diff_b` / `diff_m` entries (I2V file and T2V file: norm weights, biases, modulation, head, patch embedding) are folded into the small unquantized tensors they name. Parity is against the lightx2v merge semantics (`W + up @ down`) applied to the twin in fp32.
 - **Lightning sampling** = lightx2v: `denoising_step_list [1000, 750, 500, 250]` over the shifted 1000-step table at shift 5, an Euler step `x + (sigma_next - sigma) v` (last sigma_next 0), CFG 1 (one forward), boundary 0.9 (I2V) / 0.875 (T2V): 2 steps on each expert. The T2V shift of 5 under Lightning is the recommended setting of the I2V card and the lightx2v pipeline default; it is not stated separately for T2V (not proven).
 - **Experts**: switch when `t >= boundary * 1000` (official `_prepare_model_for_timestep`), one resident (15 GB q8), the other released first (`WanExperts`). The switch happens once per run.
@@ -72,4 +72,4 @@ Everything above runs in `Tests/QISEngineTests/Wan*Tests.swift`; goldens in `$QU
 | TI2V-5B T2V, product length | 1280x704, 121, 4 (of 50) | denoise 285 (71.5 s/step with CFG: 50 steps = 60 min), decode 100.5 | 32.4 (decode) | 397 s |
 | I2V-A14B Lightning, product size | 1248x720, 81, 4 | encode 51.3 (26.1 GB), denoise 2092 (517 / 526 / 535 / 515 s per step, 74k tokens, expert loads included), decode 69.5 | 34.5 | 2221 s (37 min) |
 
-The scout's estimate for I2V-A14B Lightning at 720p x 81 frames (20 min) was 1.8x too low: at 74k tokens attention dominates and runs below the LTX-measured 23 TFLOP/s. Resident sets: TI2V-5B 5.1 GB DiT (+ 6 GB umT5 during text only); A14B one 15 GB expert + 0.6 GB LoRA. Renders: `$QUANTUM_DEV_DATA/QIS/renders/wan/`.
+The first estimate for I2V-A14B Lightning at 720p x 81 frames (20 min) was 1.8x too low: at 74k tokens attention dominates and runs below the LTX-measured 23 TFLOP/s. Resident sets: TI2V-5B 5.1 GB DiT (+ 6 GB umT5 during text only); A14B one 15 GB expert + 0.6 GB LoRA.

@@ -1,6 +1,6 @@
 # Footprints, LTX-2.5 distilled (measured)
 
-M3 Ultra 96 GB, release build, `qis-engine --serve` driven by `build/agents/p1b/serve_client.py` (command: `build/agents/p1b/run_fp.sh <bf16|q8|q6> <w> <h>`), one T2V clip, 121 frames at 24 fps, **with sound**, seed 42, fox prompt, `/usr/bin/time -l` around the engine process. **Every number is a single run (no repeats, no variance); the first run of a precision reads its weights cold from disk, later ones partly from the page cache** (text encoder / DiT load seconds especially). bf16 = the official snapshot loaded as it is; q8 / q6 = the converted directories (`MODEL-FORMAT.md`). Stage times are wall seconds of that stage as logged by the engine; MLX peak = max over the stages of `Memory.peakMemory` (active buffers only); the peak footprint is the kernel's `phys_footprint` high-water mark of the whole process: the number the install sheet needs.
+M3 Ultra 96 GB, release build, `qis-engine --serve` driven over its stdin/stdout protocol (`PROTOCOL.md`) by a small client, one T2V clip, 121 frames at 24 fps, **with sound**, seed 42, fox prompt, `/usr/bin/time -l` around the engine process. **Every number is a single run (no repeats, no variance); the first run of a precision reads its weights cold from disk, later ones partly from the page cache** (text encoder / DiT load seconds especially). bf16 = the official snapshot loaded as it is; q8 / q6 = the converted directories (`MODEL-FORMAT.md`). Stage times are wall seconds of that stage as logged by the engine; MLX peak = max over the stages of `Memory.peakMemory` (active buffers only); the peak footprint is the kernel's `phys_footprint` high-water mark of the whole process: the number the install sheet needs.
 
 ## 768x512x121 (stage 1 1536 video tokens at half size, stage 2 6144 at full size)
 
@@ -37,9 +37,9 @@ e2e_small stage-1 first call (6x4x5 latent, sigma 1.0, fox contexts), the whole 
 
 Per-module quantization quality (relL2 of the DiT velocity with one Linear kind quantized, per kind, q8 and q6): `QUANT-TABLE.md`.
 
-## Warm engine and faster decode (brief P4; supersedes the decode and load columns above for the shipped engine)
+## Warm engine and faster decode (supersedes the decode and load columns above for the shipped engine)
 
-Same machine and request (121 frames, 24 fps, with sound), release `qis-engine --serve` (`build/agents/p4/warm_client.py`), **single runs**, page cache warm. The converted q8 / q6 components now stay resident between requests (`PROTOCOL.md`, "Residency"); the decode runs with MLX's Winograd conv off and a decode window sized by a budget (whole clip at 768x512, 8 latent frames at 1344x768) instead of 2 + 6 context frames; `silu(pixelNorm(x))` runs as one compiled kernel.
+Same machine and request (121 frames, 24 fps, with sound), release `qis-engine --serve`, **single runs**, page cache warm. The converted q8 / q6 components now stay resident between requests (`PROTOCOL.md`, "Residency"); the decode runs with MLX's Winograd conv off and a decode window sized by a budget (whole clip at 768x512, 8 latent frames at 1344x768) instead of 2 + 6 context frames; `silu(pixelNorm(x))` runs as one compiled kernel.
 
 | precision | size | request | wall (s) | video decode (s) | MLX peak in decode (GB) | process peak footprint (GB) | resident set, MLX active (GB) |
 |---|---|---|---|---|---|---|---|
@@ -53,7 +53,7 @@ Times drifted upward by 5-10 % between runs of the same configuration later in t
 
 Warm resident set (MLX active memory with Gemma, connectors, DiT, video encoder/decoder, audio VAE, vocoder and upsampler held, q8): **43.9 GB** after request 1 at 768x512 (43.85 GB `resident` event; 44.0 GB in the 1344x768 run); q6 38.3 GB. Process peak footprint = resident set + the working set of the request (59.1 GB at 768x512, 67.8 GB at 1344x768 for q8).
 
-Stage seconds after the P4 changes, q8, single runs (`build/agents/p4/warmB768.stderr`, `warmB1344.stderr`; these are the figures `LTXEstimate` is built from; 768x512 = request 2 of the warm run, 1344x768 = one request, 1344 not 1408 wide):
+Stage seconds after the warm-engine changes, q8, single runs (these are the figures `LTXEstimate` is built from; 768x512 = request 2 of the warm run, 1344x768 = one request, 1344 not 1408 wide):
 
 | size | text enc. (s) | DiT load (s) | stage 1 x8 (s) | upscale (s) | stage 2 x3 (s) | audio (s) | video decode (s) | wall (s) |
 |---|---|---|---|---|---|---|---|---|

@@ -3,11 +3,11 @@ import XCTest
 
 // Test support shared by the engine test targets: where the real-weight data lives, and what a missing piece does.
 //
-// DATA LAYOUT (one root, `$QUANTUM_DEV_DATA/QIS`; every default has one variable):
-//   goldens    `$QIS_GOLDENS`  (default $QUANTUM_DEV_DATA/QIS/goldens)   one folder per family: <root>/<family>/...
-//   originals  `$QIS_WEIGHTS`  (default $QUANTUM_DEV_DATA/QIS/weights)   upstream checkpoints, one folder per family
+// DATA LAYOUT (one root, `$QUANTUM_DEV_DATA/QIS`; every default has one variable; with QUANTUM_DEV_DATA unset the tests skip):
+//   goldens    `$QIS_GOLDENS`  (default $QUANTUM_DEV_DATA/QIS/goldens) one folder per family: <root>/<family>/...
+//   originals  `$QIS_WEIGHTS`  (default $QUANTUM_DEV_DATA/QIS/weights) upstream checkpoints, one folder per family
 //              (a family's own variable, e.g. QIS_KREA2_SNAPSHOT, replaces `<root>/<family>`)
-//   references `$QIS_REF`      (default $QUANTUM_DEV_DATA/QIS/ref)       upstream code clones (capture tools only)
+//   references `$QIS_REF`      (default $QUANTUM_DEV_DATA/QIS/ref) upstream code clones (capture tools only)
 //   converted models of the families the catalogue publishes come from the shared model store (`QISDevStore`);
 //   a family that is not published (Ideogram 4.6) has a local-folder variable (QIS_IDEOGRAM46_CONVERTED).
 //
@@ -67,14 +67,20 @@ public enum RealWeights {
         return v
     }
 
-    /// `$QIS_GOLDENS`, else `$QUANTUM_DEV_DATA/QIS/goldens` (the engine's `Goldens.directory` reads the same variable).
-    public static var goldensRoot: URL {
-        URL(fileURLWithPath: env("QIS_GOLDENS") ?? "$QUANTUM_DEV_DATA/QIS/goldens", isDirectory: true)
+    /// `<QUANTUM_DEV_DATA>/<subpath>`: the root of the developer data (goldens, upstream checkpoints, converted models, bench
+    /// outputs). With the variable unset the result is a relative path that does not exist, so the tests that need it skip.
+    public static func devData(_ subpath: String) -> String {
+        (env("QUANTUM_DEV_DATA") ?? "QUANTUM_DEV_DATA-unset") + "/" + subpath
     }
 
-    /// `$QIS_WEIGHTS`, else `$QUANTUM_DEV_DATA/QIS/weights`.
+    /// `$QIS_GOLDENS`, else `<QUANTUM_DEV_DATA>/QIS/goldens` (the engine's `Goldens.directory` reads the same variables).
+    public static var goldensRoot: URL {
+        URL(fileURLWithPath: env("QIS_GOLDENS") ?? devData("QIS/goldens"), isDirectory: true)
+    }
+
+    /// `$QIS_WEIGHTS`, else `<QUANTUM_DEV_DATA>/QIS/weights`.
     static var weightsRoot: URL {
-        URL(fileURLWithPath: env("QIS_WEIGHTS") ?? "$QUANTUM_DEV_DATA/QIS/weights", isDirectory: true)
+        URL(fileURLWithPath: env("QIS_WEIGHTS") ?? devData("QIS/weights"), isDirectory: true)
     }
 
     /// The folder of a family's upstream checkpoint: `$<variable>`, else `<QIS_WEIGHTS>/<subpath>`.

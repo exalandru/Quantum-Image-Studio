@@ -4,12 +4,12 @@ import QISEngine
 
 /// Where a family's upstream checkpoint folder is by default: `<QIS_WEIGHTS>/<family>` (`QIS_WEIGHTS`, else `$QUANTUM_DEV_DATA/QIS/weights`).
 private func originalsPath(_ family: String) -> String {
-    (ProcessInfo.processInfo.environment["QIS_WEIGHTS"] ?? "$QUANTUM_DEV_DATA/QIS/weights") + "/" + family
+    (ProcessInfo.processInfo.environment["QIS_WEIGHTS"] ?? DevData.path("QIS/weights")) + "/" + family
 }
 
 private let defaultKrea2SnapshotPath = originalsPath("krea2")
 
-private let defaultIdeogram46SnapshotPath = "$QUANTUM_DEV_DATA/Ideogram46/Ideogram-4.6-dev"
+private let defaultIdeogram46SnapshotPath = DevData.path("Ideogram46/Ideogram-4.6-dev")
 
 private let defaultH3ImageSnapshotPath = originalsPath("h3image")
 

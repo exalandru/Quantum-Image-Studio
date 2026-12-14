@@ -78,7 +78,7 @@ public final class LTXDistilledPipeline {
 
     /// Latent frames per decode window. The window is `chunk + 2 x context(3)` latent frames, so a small chunk repeats most of the
     /// work (chunk 2 decodes ~3.5x the clip). The budget keeps the window's activations bounded: 8 latent frames at 1344x768
-    /// (1008 latent positions per frame), the whole clip at 768x512 (measured, `build/agents/p4`: 25 GB MLX peak at 1344x768).
+    /// (1008 latent positions per frame), the whole clip at 768x512 (measured: 25 GB MLX peak at 1344x768).
     /// Added to the clip seed (x 1_000_003) for the DiffVAE decode noise; the DiT noise tags are small ints.
     static let decoderNoiseTag: UInt64 = 0xD1FF
 

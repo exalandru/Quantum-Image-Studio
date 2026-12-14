@@ -18,7 +18,7 @@ sd = torch.load(src, map_location="cpu", weights_only=True)
 assert isinstance(sd, dict), type(sd)
 out = {k: v.contiguous() for k, v in sd.items()}
 if kind:
-    sys.path.insert(0, os.environ.get("QIS_WAN_REF", "$QUANTUM_DEV_DATA/QIS/ref/wan22"))
+    sys.path.insert(0, (os.environ.get("QIS_WAN_REF") or (os.environ.get("QUANTUM_DEV_DATA") and os.path.join(os.environ["QUANTUM_DEV_DATA"], "QIS/ref/wan22")) or sys.exit("set QIS_WAN_REF (or QUANTUM_DEV_DATA) to the Wan 2.2 reference checkout")))
     torch.cuda.current_device = lambda: 0   # import shim, see wan_capture.py
     import types, importlib
     for _ in range(20):

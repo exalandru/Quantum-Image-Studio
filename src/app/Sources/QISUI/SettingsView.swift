@@ -54,7 +54,7 @@ public struct SettingsView: View {
                 }
             }
 
-            // ADR 0008 / mockup `qis-content-filter.html`: on by default; the three licence-required models ignore it.
+            // ADR 0008: on by default; the three licence-required models ignore it.
             Section("Content filter") {
                 HStack(alignment: .top, spacing: 12) {
                     VStack(alignment: .leading, spacing: 6) {

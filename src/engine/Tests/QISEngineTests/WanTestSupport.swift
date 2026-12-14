@@ -10,7 +10,7 @@ enum WanTestPaths {
     static let weights = RealWeights.originals(variable: "QIS_WAN_WEIGHTS", subpath: "wan")
     /// The converter's output (`qis-bench convert wan`): `$QIS_WAN_CONVERTED` or `$QUANTUM_DEV_DATA/QIS/converted/wan`.
     static var converted: URL {
-        URL(fileURLWithPath: ProcessInfo.processInfo.environment["QIS_WAN_CONVERTED"] ?? "$QUANTUM_DEV_DATA/QIS/converted/wan", isDirectory: true)
+        URL(fileURLWithPath: ProcessInfo.processInfo.environment["QIS_WAN_CONVERTED"] ?? RealWeights.devData("QIS/converted/wan"), isDirectory: true)
     }
     static var umt5Original: URL { weights.appendingPathComponent("ti2v/umt5-xxl-enc-bf16.safetensors") }
     static var umt5Q8Dir: URL { converted.appendingPathComponent("umt5-q8/text_encoder", isDirectory: true) }

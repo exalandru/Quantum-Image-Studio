@@ -29,10 +29,22 @@ import numpy as np
 import torch
 from safetensors.numpy import load_file, save_file
 
-SNAPSHOT = Path(
-    "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--MiniMaxAI--MiniMax-H3-Image/snapshots/"
+def _dev_data(sub: str) -> str:
+    """`$QUANTUM_DEV_DATA/<sub>`: the root of the developer data (goldens, upstream checkpoints, converted models)."""
+    import os
+    import sys
+
+    root = os.environ.get("QUANTUM_DEV_DATA")
+    if not root:
+        sys.exit("QUANTUM_DEV_DATA is not set: set it to the folder that holds the developer data "
+                 f"(this tool needs {sub!r} below it), or pass the path explicitly")
+    return os.path.join(root, sub)
+
+
+SNAPSHOT = Path(_dev_data(
+    "AI Models/Diffusion/hub/models--MiniMaxAI--MiniMax-H3-Image/snapshots/"
     "8ced60068623def5b74b4d10558117cb61d6482d"
-)
+))
 # Directory with the H3 text-encoder shards (identical files to the H3-Image repo's text_encoder/).
 TEXT_ENCODER = Path(os.environ.get("QIS_H3_TEXT_ENCODER", SNAPSHOT / "text_encoder"))
 PROMPT = (

@@ -16,7 +16,19 @@ from pathlib import Path
 import numpy as np
 from safetensors import safe_open
 
-GOLDENS_ROOT = Path("$QUANTUM_DEV_DATA/QIS/goldens")
+def _dev_data(sub: str) -> str:
+    """`$QUANTUM_DEV_DATA/<sub>`: the root of the developer data (goldens, upstream checkpoints, converted models)."""
+    import os
+    import sys
+
+    root = os.environ.get("QUANTUM_DEV_DATA")
+    if not root:
+        sys.exit("QUANTUM_DEV_DATA is not set: set it to the folder that holds the developer data "
+                 f"(this tool needs {sub!r} below it), or pass the path explicitly")
+    return os.path.join(root, sub)
+
+
+GOLDENS_ROOT_REL = "QIS/goldens"   # below $QUANTUM_DEV_DATA
 
 # Exact constants from IdeogramLatentNorm.swift
 IDEOGRAM_LATENT_SHIFT = np.array([
@@ -436,10 +448,12 @@ def format_swift(results: dict[str, dict]) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--goldens", type=Path, default=GOLDENS_ROOT)
+    parser.add_argument("--goldens", type=Path, default=None, help="default: $QUANTUM_DEV_DATA/" + GOLDENS_ROOT_REL)
     parser.add_argument("--json", type=Path, default=None, help="Optional JSON dump path")
     parser.add_argument("--write-swift", type=Path, default=None, help="Optional LatentPreview.swift output path")
     args = parser.parse_args()
+    if args.goldens is None:
+        args.goldens = Path(_dev_data(GOLDENS_ROOT_REL))
 
     pairs = collect_pairs(args.goldens)
     results = {}

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Generate src/app/Sources/QISCore/Resources/footprints.json from
-build/agents/q1-results.json and src/engine/FOOTPRINTS.md.
+build/bench/quantization-results.json and src/engine/FOOTPRINTS.md.
 
 Formula for missing (unmeasured) entries:
   - Quantized affine weights (group_size=64) take (bits + 0.5) bits/element
@@ -11,7 +11,7 @@ Formula for missing (unmeasured) entries:
   - Peak generating footprint at the model's default resolution =
     active_weights_gb(bits) + family_non_weight_overhead_gb
     where non_weight_overhead_gb is derived from the family's measured peak footprint
-    minus its active weight size in q1-results.json or FOOTPRINTS.md.
+    minus its active weight size in quantization-results.json or FOOTPRINTS.md.
   - All estimated entries are flagged "measured": false so the install sheet displays "~".
 """
 import json
@@ -19,7 +19,7 @@ import re
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-Q1_RESULTS = REPO_ROOT / "build/agents/q1-results.json"
+Q1_RESULTS = REPO_ROOT / "build/bench/quantization-results.json"
 FOOTPRINTS_MD = REPO_ROOT / "src/engine/FOOTPRINTS.md"
 OUT_JSON = REPO_ROOT / "src/app/Sources/QISCore/Resources/footprints.json"
 

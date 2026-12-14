@@ -6,7 +6,7 @@ import QISTestSupport
 @testable import QISEngine
 
 /// Converter + converted-layout loader (product path). One fresh 8-bit conversion of the official snapshot per test run
-/// (set `QIS_LTX25_KEEP_FIXTURE=1` to keep it), written under `$QIS_LTX25_TEST_TMP` (default `$QUANTUM_DEV_DATA/QIS/tmp`).
+/// (set `QIS_LTX25_KEEP_FIXTURE=1` to keep it), written under `$QIS_LTX25_TEST_TMP` (default `$QUANTUM_DEV_DATA/QIS/tmp`, else the system temporary directory).
 final class LTXConverterTests: XCTestCase {
     /// `QIS_TEST_DEVICE=cpu` keeps the weight-free tests of this class off the GPU.
     override func invokeTest() { TestSupport.runOnConfiguredDevice { super.invokeTest() } }
@@ -16,7 +16,10 @@ final class LTXConverterTests: XCTestCase {
 
     static var tokenizerDir: URL { LTXTestPaths.tokenizerDir }
     static var scratchBase: URL {
-        URL(fileURLWithPath: ProcessInfo.processInfo.environment["QIS_LTX25_TEST_TMP"] ?? "$QUANTUM_DEV_DATA/QIS/tmp", isDirectory: true)
+        let env = ProcessInfo.processInfo.environment
+        if let p = env["QIS_LTX25_TEST_TMP"] { return URL(fileURLWithPath: p, isDirectory: true) }
+        if let r = env["QUANTUM_DEV_DATA"], !r.isEmpty { return URL(fileURLWithPath: RealWeights.devData("QIS/tmp"), isDirectory: true) }
+        return FileManager.default.temporaryDirectory
     }
 
     override class func setUp() {

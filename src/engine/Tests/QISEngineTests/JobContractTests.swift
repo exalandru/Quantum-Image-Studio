@@ -224,7 +224,7 @@ final class JobContractTests: XCTestCase {
         func refusal(_ weights: [String: Any]) -> String? {
             do { _ = try JobWeights.parse(weights); return nil } catch let e as JobWeightsError { return e.message } catch { return "\(error)" }
         }
-        let old = refusal(["converted": "$QUANTUM_DEV_DATA/QIS/converted/krea2/q8"])
+        let old = refusal(["converted": "/models/converted/krea2/q8"])
         XCTAssertNotNil(old)
         XCTAssertTrue(old?.contains("converted") == true, old ?? "")
         XCTAssertNotNil(refusal([:]))

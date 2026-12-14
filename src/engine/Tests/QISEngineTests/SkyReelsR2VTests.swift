@@ -11,7 +11,7 @@ import XCTest
 enum SkyReelsTestPaths {
     /// The converted model (`qis-bench convert wan`, diffusers-layout source): `$QIS_SKYREELS_CONVERTED` or `$QUANTUM_DEV_DATA/QIS/converted/skyreels-q8`.
     static var converted: URL {
-        URL(fileURLWithPath: ProcessInfo.processInfo.environment["QIS_SKYREELS_CONVERTED"] ?? "$QUANTUM_DEV_DATA/QIS/converted/skyreels-q8", isDirectory: true)
+        URL(fileURLWithPath: ProcessInfo.processInfo.environment["QIS_SKYREELS_CONVERTED"] ?? RealWeights.devData("QIS/converted/skyreels-q8"), isDirectory: true)
     }
     static func golden(_ case_: String, _ name: String) throws -> MLXArray {
         let u = SkyReelsGoldens.url(case_, name)

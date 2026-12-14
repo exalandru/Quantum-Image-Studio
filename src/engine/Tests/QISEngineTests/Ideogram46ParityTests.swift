@@ -22,7 +22,7 @@ final class Ideogram46ParityTests: XCTestCase {
     /// `$QIS_IDEOGRAM46_CONVERTED`, else the q8 parity conversion `qis-bench convert ideogram46` wrote.
     static var convertedDirectory: URL {
         let path = ProcessInfo.processInfo.environment["QIS_IDEOGRAM46_CONVERTED"].flatMap { $0.isEmpty ? nil : $0 }
-            ?? "$QUANTUM_DEV_DATA/QIS/converted/ideogram46-parity"
+            ?? RealWeights.devData("QIS/converted/ideogram46-parity")
         return URL(fileURLWithPath: path, isDirectory: true)
     }
 

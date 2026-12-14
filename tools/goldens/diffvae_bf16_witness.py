@@ -10,7 +10,7 @@ import torch
 sys.path.insert(0, str(Path(__file__).parent))
 import ltx25_capture as cap  # noqa: E402
 
-GOLD = Path(os.environ.get("QIS_GOLDENS", "$QUANTUM_DEV_DATA/QIS/goldens")) / "ltx25"
+GOLD = Path(os.environ.get("QIS_GOLDENS") or cap._dev_data("QIS/goldens")) / "ltx25"
 SRC = GOLD / "diffvae"
 OUT = GOLD / "diffvae_bf16"
 

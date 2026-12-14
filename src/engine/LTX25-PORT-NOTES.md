@@ -38,7 +38,7 @@ MLX core 0.32.4. Tests run with MLX_CONV_WINOGRAD=0, upstream no-fast-math metal
 
 ## Mutation
 DiT theta 10000 -> 10100 (x1.01): DiTParityTests 26 failures (testBlocksWithResidualDelta, testVelocityHead, ...). Reverted by
-anchored exact inverse (build/agents/p1a/mutate.py).
+anchored exact inverse.
 
 ## Open points
 - Video VAE: the CONV decoder is ported (official lighter alternative). The official default diffusion decoder
@@ -48,8 +48,7 @@ anchored exact inverse (build/agents/p1a/mutate.py).
 - e2e golden capture (official pipeline small shape) was killed after its last stage hung at 100% CPU; all transformer
   call inputs/outputs, noise and sigma goldens for 8+3 steps had been written and are used; no final-decode golden from it.
 - Audio level follows the prompt: the fox prompt (silent scene) gives mean -54.6 dB / peak -40 dB; a loud prompt
-  (street drummer, crowd cheering, seed 7) gives mean -12.7 dB / peak 0.0 dB (Hermes check 2026-12-02,
-  `build/agents/p1a/check-audio.mp4`). Not a level bug. No listening test yet.
+  (street drummer, crowd cheering, seed 7) gives mean -12.7 dB / peak 0.0 dB (checked 2026-12-02). Not a level bug. No listening test yet.
 - The MP4 has not been watched; only 3 frames viewed (coherent fox).
 - Bench is a single run, no repeat variance.
 
@@ -89,7 +88,7 @@ Docs: `PROTOCOL.md` (final shapes), `MODEL-FORMAT.md`, `QUANT-TABLE.md` (measure
 
 ## Mutation (P1b)
 Conditioning mask dropped (conditioned tokens treated as noisy): `ConditioningParityTests` 15 failures in 3 tests (stage-1 state, stage-2 state, first transformer call), reverted by the exact
-inverse (`build/agents/p1b/mutate.py fwd|rev`).
+inverse.
 
 ## Open points
 - Cancel is honoured at step / chunk / load boundaries, not inside one transformer step.
@@ -150,7 +149,7 @@ Untiled DiffVAE at 1344x768x241 is 123.5 s and 82.9 GB MLX peak; the transformer
 `DiffusionVideoDecoder.decodeTiled(_:noise:budgetBytes:isCancelled:onFrames:)` (`VAE/DiffusionVideoDecoder+Tiled.swift`, schedule + planner in
 `VAE/DiffVAETiling.swift`); `planTiling(latentShape:budgetBytes:)` gives the plan. Frames stream out in float32 slices of at most 256 MB, in order.
 
-**Official scheme, reproduced** (`diffusion_video_decoder.py:1460`, `diffusion_tiling.py`, `tiling.py` @ c3a7efb1; file:line in `build/agents/d7/REPORT.md`):
+**Official scheme, reproduced** (`diffusion_video_decoder.py:1460`, `diffusion_tiling.py`, `tiling.py` @ c3a7efb1):
 stages 1-3 once on the whole volume; stages 4-5 per tile on the stage-4 INPUT grid (one cell = 2 frames x 8 x 8 px). Overlaps derived from the header
 like the official code: halos stage 4 (2,4,4), stage 5 (20,20,20) cells -> **40 frames / 160 px** (20 cells); min tile (6,6,6); `split_by_size` with the grown
 short last tile; causal temporal propagation (non-origin tiles start one frame early, the leading duplicate frame is dropped only on the origin tile; the

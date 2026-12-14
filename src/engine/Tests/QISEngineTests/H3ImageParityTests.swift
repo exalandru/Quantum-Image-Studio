@@ -365,7 +365,7 @@ final class H3ImageParityTests: XCTestCase {
         // runs of the same seed, visually the same image. Catches a broken pipeline, not drift.
         XCTAssertLessThan(rImg, 0.25, "e2e q8 image_u8 relL2 exceeded 0.25")
 
-        let outURL = TestSupport.repoRoot.appendingPathComponent("build/agents/s6-h3image.png")
+        let outURL = TestSupport.repoRoot.appendingPathComponent("build/test-output/s6-h3image.png")
         try writeH3ImageUInt8PNG(imageU8, to: outURL)
         XCTAssertTrue(FileManager.default.fileExists(atPath: outURL.path))
     }

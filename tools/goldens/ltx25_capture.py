@@ -34,8 +34,20 @@ from pathlib import Path
 import numpy as np
 
 REPO = Path(__file__).resolve().parents[2]
-REF = Path(os.environ.get("QIS_LTX25_REF", "$QUANTUM_DEV_DATA/QIS/weights/ltx25/LTX-2.5"))
-OUT = Path(os.environ.get("QIS_GOLDENS", "$QUANTUM_DEV_DATA/QIS/goldens")) / "ltx25"
+def _dev_data(sub: str) -> str:
+    """`$QUANTUM_DEV_DATA/<sub>`: the root of the developer data (goldens, upstream checkpoints, converted models)."""
+    import os
+    import sys
+
+    root = os.environ.get("QUANTUM_DEV_DATA")
+    if not root:
+        sys.exit("QUANTUM_DEV_DATA is not set: set it to the folder that holds the developer data "
+                 f"(this tool needs {sub!r} below it), or pass the path explicitly")
+    return os.path.join(root, sub)
+
+
+REF = Path(os.environ.get("QIS_LTX25_REF") or _dev_data("QIS/weights/ltx25/LTX-2.5"))
+OUT = Path(os.environ.get("QIS_GOLDENS") or _dev_data("QIS/goldens")) / "ltx25"
 # The marker written into every group's meta.json; the tool only touches folders carrying it, so the value stays the
 # one the existing goldens were written with.
 PRODUCER = "qfm-ltx25-capture"

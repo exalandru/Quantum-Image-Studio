@@ -6,8 +6,8 @@ Needs numpy, pillow and opencv-python-headless (CPU only, no torch). The referen
 (which pulls in torch) is not needed:
 
     python3 -m venv /tmp/cv && /tmp/cv/bin/pip install numpy pillow opencv-python-headless
-    git -C ~/.notes/cache/scratch/ideo46/gh rev-parse HEAD    # 8d4685de27e2ba222dee8c757842c923f4cbb67d
-    /tmp/cv/bin/python tools/goldens/ideogram46_snapback_fixture.py --ref-repo ~/.notes/cache/scratch/ideo46/gh
+    git -C <ref-repo> rev-parse HEAD    # 8d4685de27e2ba222dee8c757842c923f4cbb67d (a clone of github.com/ideogram-oss/ideogram4.6)
+    /tmp/cv/bin/python tools/goldens/ideogram46_snapback_fixture.py --ref-repo <ref-repo>
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ OUT = Path(__file__).resolve().parents[2] / "src/engine/Tests/QISEngineTests/Fix
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--ref-repo", type=Path, default=Path.home() / ".hermes/cache/scratch/ideo46/gh")
+    ap.add_argument("--ref-repo", type=Path, required=True, help="a clone of github.com/ideogram-oss/ideogram4.6")
     args = ap.parse_args()
     spec = importlib.util.spec_from_file_location("snapback", args.ref_repo / "src/ideogram4/snapback.py")
     module = importlib.util.module_from_spec(spec)

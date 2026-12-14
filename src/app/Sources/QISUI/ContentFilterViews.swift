@@ -2,7 +2,7 @@ import AppKit
 import QISCore
 import SwiftUI
 
-// ADR 0008 / mockup `.hermes/mockups/qis-content-filter.html`: what a hidden output looks like. The picture behind is the 40 px
+// ADR 0008: what a hidden output looks like. The picture behind is the 40 px
 // stand-in `ImageCache` returns for held files (`HeldBlur`), blurred again and darkened; the real pixels are never loaded.
 
 /// The eye-slash disc, the title, (the detail on the stage), "Show anyway" and, when the filter is missing, "Install".

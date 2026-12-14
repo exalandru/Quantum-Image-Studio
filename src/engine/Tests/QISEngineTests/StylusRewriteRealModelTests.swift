@@ -10,7 +10,7 @@ import QISTestSupport
 final class StylusRewriteRealModelTests: XCTestCase {
     /// `$QIS_STYLUS_DIR`, else the Stylus 4B q8 quant (the family is not published: a local folder).
     static let stylusDirectory = ProcessInfo.processInfo.environment["QIS_STYLUS_DIR"].flatMap { $0.isEmpty ? nil : $0 }
-        ?? "$QUANTUM_DEV_DATA/QuantumStylus/quants/Stylus-4B-q8"
+        ?? RealWeights.devData("QuantumStylus/quants/Stylus-4B-q8")
 
     /// The job files of a folder the way QISCore's `CustomRewriterFolder` maps them: `model/…` for config,
     /// weights, index and the `stylus.json` marker, `tokenizer/…` for the tokenizer files that are present.

@@ -52,7 +52,7 @@ func runConvertLTX25(_ args: [String]) throws {
 /// `--measure-quant dit|dit-model|velocity-compare|text`, `--profile-decode`, `--diffvae-decode`, `--dump-preview-fit <dir>`.
 func runLTX25(_ args: [String]) async throws {
     func opt(_ n: String, _ d: String? = nil) -> String? { args.firstIndex(of: n).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } ?? d }
-    let weightsRoot = ProcessInfo.processInfo.environment["QIS_WEIGHTS"] ?? "$QUANTUM_DEV_DATA/QIS/weights"
+    let weightsRoot = ProcessInfo.processInfo.environment["QIS_WEIGHTS"] ?? DevData.path("QIS/weights")
     let defaultRoot = ProcessInfo.processInfo.environment["QIS_LTX25_REF"] ?? weightsRoot + "/ltx25/LTX-2.5"
     let defaultTokenizer = ProcessInfo.processInfo.environment["QIS_LTX25_TOKENIZER"] ?? weightsRoot + "/ltx25/LTX-2.5-Diffusers/tokenizer"
     if let p = ProcessInfo.processInfo.environment["QIS_MLX_METALLIB"] { GPU.metallib = URL(fileURLWithPath: p) }

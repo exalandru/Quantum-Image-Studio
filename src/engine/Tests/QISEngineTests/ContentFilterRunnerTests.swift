@@ -125,19 +125,21 @@ final class ContentFilterRunnerTests: XCTestCase {
 
     // MARK: real classifier smoke (skipped without the weights)
 
+    /// The folder of the three ordinary fixture images: `$QUANTUM_CF_FIXTURES` (none: the real-classifier tests skip).
+    private var fixturesDirectory: URL? {
+        ProcessInfo.processInfo.environment["QUANTUM_CF_FIXTURES"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
+    }
+
     private func weightsURL() -> URL? {
         let env = ProcessInfo.processInfo.environment
         var c: [String] = []
         if let e = env["QUANTUM_CF_WEIGHTS"] { c.append(e) }
-        if env["QUANTUM_CF_NO_STAGING"] == nil {
-            c.append("$QUANTUM_DEV_DATA/Projects/Quantum-Suite/QuantumPublish/build/staging/content-filter-freepik/native/model")
-        }
         return c.first { FileManager.default.fileExists(atPath: $0) }.map { URL(fileURLWithPath: $0) }
     }
 
     func testRealClassifierPassesThreeOrdinaryFixtures() throws {
-        guard let weights = weightsURL() else { throw XCTSkip("content-filter weights not found (QUANTUM_CF_WEIGHTS or the staged store model)") }
-        let fixtures = URL(fileURLWithPath: "$QUANTUM_DEV_DATA/Projects/Quantum-Suite/QuantumKit/ContentFilter/Tests/ContentFilterTests/Fixtures/images")
+        guard let weights = weightsURL() else { throw XCTSkip("content-filter weights not found (QUANTUM_CF_WEIGHTS)") }
+        guard let fixtures = fixturesDirectory else { throw XCTSkip("fixture images not found (QUANTUM_CF_FIXTURES)") }
         let names = ["cm_164376982.png" /* landscape */, "cm_150745037.png" /* architecture */, "coco_000000360393.png" /* food */]
         for n in names where !FileManager.default.fileExists(atPath: fixtures.appendingPathComponent(n).path) { throw XCTSkip("fixture \(n) missing") }
         Memory.memoryLimit = 8 << 30
@@ -159,7 +161,8 @@ final class ContentFilterRunnerTests: XCTestCase {
         guard let weights = weightsURL() else { throw XCTSkip("content-filter weights not found") }
         let file = weights.hasDirectoryPath || !weights.path.hasSuffix(".safetensors") ? weights.appendingPathComponent("model.safetensors") : weights
         guard FileManager.default.fileExists(atPath: file.path) else { throw XCTSkip("no model.safetensors at \(weights.path)") }
-        let image = URL(fileURLWithPath: "$QUANTUM_DEV_DATA/Projects/Quantum-Suite/QuantumKit/ContentFilter/Tests/ContentFilterTests/Fixtures/images/cm_164376982.png")
+        guard let fixtures = fixturesDirectory else { throw XCTSkip("fixture images not found (QUANTUM_CF_FIXTURES)") }
+        let image = fixtures.appendingPathComponent("cm_164376982.png")
         guard FileManager.default.fileExists(atPath: image.path) else { throw XCTSkip("fixture missing") }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("qis-cf-store-\(UUID().uuidString)")
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }

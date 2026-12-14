@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-Brief Q1 benchmark runner:
-- Converts each family x bits (8, 6, 4) to $QUANTUM_DEV_DATA/QIS/converted/<family>/q<bits>
-- Checks free disk space on $QUANTUM_DEV_DATA before every conversion (never < 20 GB free)
+Quantization benchmark runner:
+- Converts each family x bits (8, 6, 4) to $QIS_CONVERTED (default $QUANTUM_DEV_DATA/QIS/converted)/<family>/q<bits>
+- Checks free disk space on the volume of the converted root before every conversion (never < 20 GB free)
 - Runs 4 fixed prompts at default resolution (+ 1 run at 2048x2048 for footprint)
 - Records conversion time/peak, disk size, wall time, /usr/bin/time -l peak footprint,
   MLX peak, image relL2 / PSNR / mean_abs_u8 vs reference, and final denoising latent relL2
-- Builds a 4x4 contact sheet PNG per family in build/agents/q1-sheets/<family>.png
+- Builds a 4x4 contact sheet PNG per family in build/bench/quantization-sheets/<family>.png
 - Deletes converted dirs after each precision (keeping only krea2/q8 and qwen21/q8)
 - Checkpoints every result to JSON so runs are resumable.
 """
@@ -26,10 +26,22 @@ from safetensors.numpy import load_file as load_safetensors
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BENCH_BIN = REPO_ROOT / "src/engine/.build/release/qis-bench"
-CONVERTED_ROOT = Path("$QUANTUM_DEV_DATA/QIS/converted")
-SHEETS_DIR = REPO_ROOT / "build/agents/q1-sheets"
-WORK_DIR = REPO_ROOT / "build/agents/q1-work"
-RESULTS_JSON = REPO_ROOT / "build/agents/q1-results.json"
+def _dev_data(sub: str) -> str:
+    """`$QUANTUM_DEV_DATA/<sub>`: the root of the developer data (goldens, upstream checkpoints, converted models)."""
+    import os
+    import sys
+
+    root = os.environ.get("QUANTUM_DEV_DATA")
+    if not root:
+        sys.exit("QUANTUM_DEV_DATA is not set: set it to the folder that holds the developer data "
+                 f"(this tool needs {sub!r} below it), or pass the path explicitly")
+    return os.path.join(root, sub)
+
+
+CONVERTED_ROOT = Path(os.environ.get("QIS_CONVERTED") or _dev_data("QIS/converted"))
+SHEETS_DIR = REPO_ROOT / "build/bench/quantization-sheets"
+WORK_DIR = REPO_ROOT / "build/bench/quantization-work"
+RESULTS_JSON = REPO_ROOT / "build/bench/quantization-results.json"
 
 MIN_FREE_GB = 30.0
 
@@ -51,7 +63,7 @@ EST_CONVERTED_GB = {
 
 FAMILY_CFG = {
     "flux3": {"default_res": 1024, "steps": 16, "ref": "original", "keep_q8": False},
-    # The app keeps its own Krea 2 / Qwen-Image 2.1 q8 under $QUANTUM_DEV_DATA/QIS/models: nothing to keep here.
+    # The app keeps its own Krea 2 / Qwen-Image 2.1 q8 in the model store: nothing to keep here.
     "krea2": {"default_res": 1024, "steps": 8, "ref": "original", "keep_q8": False},
     "qwen21": {"default_res": 1024, "steps": 40, "ref": "original", "keep_q8": False},
     "h3image": {"default_res": 2048, "steps": 6, "ref": "q8", "keep_q8": False},
@@ -239,7 +251,7 @@ def run_family(family: str, bits_list: list[int], skip_original: bool = False) -
 
         # Convert if not already on disk.
         if not (conv_dir / "qis-model.json").exists():
-            avail = free_gb(Path("$QUANTUM_DEV_DATA"))
+            avail = free_gb(CONVERTED_ROOT if CONVERTED_ROOT.exists() else CONVERTED_ROOT.parent)
             est = EST_CONVERTED_GB[(family, bits)]
             if avail - est < MIN_FREE_GB:
                 msg = f"SKIP {conv_key}: free={avail:.2f} GB, est={est:.1f} GB -> would drop below {MIN_FREE_GB:.0f} GB floor"
@@ -322,7 +334,7 @@ def run_family(family: str, bits_list: list[int], skip_original: bool = False) -
             if conv_dir.exists():
                 print(f"[cleanup] deleting {conv_dir}", flush=True)
                 shutil.rmtree(conv_dir)
-                print(f"[cleanup] free space now {free_gb(Path('$QUANTUM_DEV_DATA')):.2f} GB", flush=True)
+                print(f"[cleanup] free space now {free_gb(CONVERTED_ROOT if CONVERTED_ROOT.exists() else CONVERTED_ROOT.parent):.2f} GB", flush=True)
 
     # Build contact sheet for this family.
     cols = ["q8", "q6", "q4"] if family == "h3image" else ["original", "q8", "q6", "q4"]

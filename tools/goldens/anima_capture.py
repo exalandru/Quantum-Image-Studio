@@ -30,10 +30,22 @@ from qds.anima import config as anima_config
 from qds.anima.latent_creator import AnimaLatentCreator
 from qds.anima.model import Anima
 
+def _dev_data(sub: str) -> str:
+    """`$QUANTUM_DEV_DATA/<sub>`: the root of the developer data (goldens, upstream checkpoints, converted models)."""
+    import os
+    import sys
+
+    root = os.environ.get("QUANTUM_DEV_DATA")
+    if not root:
+        sys.exit("QUANTUM_DEV_DATA is not set: set it to the folder that holds the developer data "
+                 f"(this tool needs {sub!r} below it), or pass the path explicitly")
+    return os.path.join(root, sub)
+
+
 DEFAULT_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "img2img_512.png"
 
-DEFAULT_MAIN_PATH = (
-    "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/models--circlestone-labs--Anima/"
+DEFAULT_MAIN_REL = (
+    "AI Models/Diffusion/hub/models--circlestone-labs--Anima/"
     "snapshots/6e0b2da2112573380abfb6a1435a60a994b254f2"
 )
 
@@ -482,10 +494,12 @@ def part_img2img_variant(
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--model-path", type=str, default=DEFAULT_MAIN_PATH)
+    parser.add_argument("--model-path", type=str, default=None, help="default: $QUANTUM_DEV_DATA/" + DEFAULT_MAIN_REL)
     parser.add_argument("--part", default="all", choices=["scheduler", "text", "e2e", "img2img", "all"])
     parser.add_argument("--fixture", type=Path, default=DEFAULT_FIXTURE)
     args = parser.parse_args()
+    if args.model_path is None:
+        args.model_path = _dev_data(DEFAULT_MAIN_REL)
 
     args.out.mkdir(parents=True, exist_ok=True)
     exact_rope.install()

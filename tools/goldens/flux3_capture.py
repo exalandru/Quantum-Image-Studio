@@ -27,8 +27,20 @@ import mlx.core as mx
 import numpy as np
 from PIL import Image
 
-DEFAULT_MODEL_PATH = (
-    "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/"
+def _dev_data(sub: str) -> str:
+    """`$QUANTUM_DEV_DATA/<sub>`: the root of the developer data (goldens, upstream checkpoints, converted models)."""
+    import os
+    import sys
+
+    root = os.environ.get("QUANTUM_DEV_DATA")
+    if not root:
+        sys.exit("QUANTUM_DEV_DATA is not set: set it to the folder that holds the developer data "
+                 f"(this tool needs {sub!r} below it), or pass the path explicitly")
+    return os.path.join(root, sub)
+
+
+DEFAULT_MODEL_REL = (
+    "AI Models/Diffusion/hub/"
     "models--black-forest-labs--flux-3-image-klein/snapshots/"
     "3b767ff9b5261d71645e2ec49d87d298d955238d"
 )
@@ -569,9 +581,11 @@ def part_edit(model, out: Path, meta: dict) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--model-path", type=str, default=DEFAULT_MODEL_PATH)
+    ap.add_argument("--model-path", type=str, default=None, help="default: $QUANTUM_DEV_DATA/" + DEFAULT_MODEL_REL)
     ap.add_argument("--part", default="all", choices=["text", "transformer", "e2e", "vae", "edit", "all"])
     args = ap.parse_args()
+    if args.model_path is None:
+        args.model_path = _dev_data(DEFAULT_MODEL_REL)
 
     exact_rope.install()
 

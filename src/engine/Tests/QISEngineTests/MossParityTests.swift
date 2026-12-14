@@ -274,7 +274,7 @@ final class MossParityTests: XCTestCase {
 
     func testConverterRoundTrip4Bit() throws {
         let p = try requirePaths()
-        let outDir = URL(fileURLWithPath: "$QUANTUM_DEV_DATA/QIS/converted/moss/test-q4", isDirectory: true)
+        let outDir = URL(fileURLWithPath: RealWeights.devData("QIS/converted/moss/test-q4"), isDirectory: true)
         let parentDir = outDir.deletingLastPathComponent()
         defer {
             try? FileManager.default.removeItem(at: parentDir)

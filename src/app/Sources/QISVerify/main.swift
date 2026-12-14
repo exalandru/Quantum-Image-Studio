@@ -20,7 +20,7 @@ import SwiftUI
 ///      The Models sheet (`models.png`) and the sheet opened from the composer by a missing model (`models-needed.png`),
 ///      through the same `AppModel` calls the toolbar and the Generate button make. Loads no model.
 ///   7. `QP_STORE_ROOT=<temp store> qis-verify --filter-shots <out-dir>`
-///      The content filter (`.hermes/mockups/qis-content-filter.html`): the Gallery with three blurred tiles, the Light Table on a hidden
+///      The content filter (mockups in `$QIS_VERIFY_MOCKUPS`): the Gallery with three blurred tiles, the Light Table on a hidden
 ///      image, the Settings switch, the model menu note (`filter-*.png`). A fake classifier flags three of the mockup's own ordinary
 ///      pictures; fresh data root, nothing is generated and no model is read.
 ///   6. `QP_STORE_ROOT=<temp store> qis-verify --upscale-shots <out-dir>`
@@ -108,6 +108,13 @@ enum RepoPaths {
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     }()
+
+    /// The design mockups (HTML and pictures) the `--filter-shots` / `--video-shots` fixtures read: `$QIS_VERIFY_MOCKUPS`; they are not in
+    /// the repository, so without the variable those two modes fail with a missing-file error.
+    static var mockupsRoot: URL {
+        let env = ProcessInfo.processInfo.environment["QIS_VERIFY_MOCKUPS"].flatMap { $0.isEmpty ? nil : $0 }
+        return URL(fileURLWithPath: env ?? "QIS_VERIFY_MOCKUPS-unset", isDirectory: true)
+    }
 }
 
 enum VerifyMode {

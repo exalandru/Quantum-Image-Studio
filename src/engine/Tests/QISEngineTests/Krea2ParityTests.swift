@@ -159,7 +159,7 @@ final class Krea2ParityTests: XCTestCase {
         let paths = Krea2ModelPaths(snapshotRoot: TestPaths.snapshotRoot)
         let pipeline = Krea2Pipeline(paths: paths, transformer: transformer, vae: vae)
 
-        let agentsDir = TestSupport.repoRoot.appendingPathComponent("build/agents", isDirectory: true)
+        let agentsDir = TestSupport.repoRoot.appendingPathComponent("build/test-output", isDirectory: true)
 
         for scheduler in Krea2SchedulerKind.allCases {
             let golden = try TestPaths.loadGolden("krea2/e2e_\(scheduler.rawValue)_512x512.safetensors")

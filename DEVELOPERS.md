@@ -65,12 +65,12 @@ database) until "Show anyway" (`Store.revealImage` / `revealClip`). On by defaul
 models of `ContentFilterPolicy.requiredModelIDs` / `requiredFamilies` (Krea 2 + styles, FLUX.3 klein, Ideogram 4.6). Debug builds only:
 `QUANTUM_CONTENT_FILTER=off` bypasses it. The classifier is the store model `content-filter-freepik` (required in `quantum-requirements.json`).
 Tests: `ContentFilterTests` (app, FakeQISEngine verdicts via `FAKE_ENGINE_CF_FLAG_SEEDS` / `FAKE_ENGINE_CF_MODE`) and `ContentFilterRunnerTests`
-(engine; the real-weights smoke needs `QUANTUM_CF_WEIGHTS` or the staged store model). Older queue tests build their queue with
+(engine; the real-weights smoke needs `QUANTUM_CF_WEIGHTS` and `QUANTUM_CF_FIXTURES`, the folder of the fixture images). Older queue tests build their queue with
 `GenerationQueue.unfiltered(...)`. Screenshots of the states: `QP_STORE_ROOT=<temp> QIS_QDS_PLAYGROUND_DIR=<empty dir> qis-verify --filter-shots <out-dir>`.
 
 ## Real-weight tests
 
-One data root, `$QUANTUM_DEV_DATA/QIS`; every default has one variable (`src/engine/Tests/QISTestSupport/RealWeights.swift` is the only place that knows the layout):
+One data root, `$QUANTUM_DEV_DATA/QIS` (`QUANTUM_DEV_DATA` is the folder that holds the developer data: set it, without it these tests skip); every default has one variable (`src/engine/Tests/QISTestSupport/RealWeights.swift` is the only place that knows the layout):
 
 | What | Variable | Default |
 |---|---|---|

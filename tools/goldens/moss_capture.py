@@ -26,8 +26,20 @@ import mlx.core as mx
 import numpy as np
 from PIL import Image
 
-DEFAULT_MODEL_PATH = (
-    "$QUANTUM_DEV_DATA/AI Models/Diffusion/hub/"
+def _dev_data(sub: str) -> str:
+    """`$QUANTUM_DEV_DATA/<sub>`: the root of the developer data (goldens, upstream checkpoints, converted models)."""
+    import os
+    import sys
+
+    root = os.environ.get("QUANTUM_DEV_DATA")
+    if not root:
+        sys.exit("QUANTUM_DEV_DATA is not set: set it to the folder that holds the developer data "
+                 f"(this tool needs {sub!r} below it), or pass the path explicitly")
+    return os.path.join(root, sub)
+
+
+DEFAULT_MODEL_REL = (
+    "AI Models/Diffusion/hub/"
     "models--OpenMOSS-Team--MOSS-Image-SFT/snapshots/"
     "f972bd4b4b9e3852133cc5da954d87bc32cd8fb9"
 )
@@ -284,8 +296,10 @@ def part_e2e(model, out: Path, meta: dict, w: int = 512, h: int = 512) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", required=True)
-    parser.add_argument("--model-path", default=DEFAULT_MODEL_PATH)
+    parser.add_argument("--model-path", default=None, help="default: $QUANTUM_DEV_DATA/" + DEFAULT_MODEL_REL)
     args = parser.parse_args()
+    if args.model_path is None:
+        args.model_path = _dev_data(DEFAULT_MODEL_REL)
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)

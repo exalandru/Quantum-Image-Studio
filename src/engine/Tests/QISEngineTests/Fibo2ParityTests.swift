@@ -332,7 +332,7 @@ final class Fibo2ParityTests: XCTestCase {
 
     func testConverterRoundTrip() throws {
         try requireGoldensAndWeights()
-        let outDir = URL(fileURLWithPath: "$QUANTUM_DEV_DATA/QIS/converted/fibo2/test-q4", isDirectory: true)
+        let outDir = URL(fileURLWithPath: RealWeights.devData("QIS/converted/fibo2/test-q4"), isDirectory: true)
         defer {
             try? FileManager.default.removeItem(at: outDir)
         }

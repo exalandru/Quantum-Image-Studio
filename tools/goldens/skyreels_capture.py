@@ -18,10 +18,22 @@ import argparse, glob, hashlib, importlib.util, json, os, sys, types
 import numpy as np
 import torch
 
-REF = os.environ.get("QIS_SKY_REF", "$QUANTUM_DEV_DATA/QIS/ref/skyreels-v3")
-WEIGHTS = os.environ.get("QIS_SKY_WEIGHTS", "$QUANTUM_DEV_DATA/QIS/weights/skyreels")
-OUT = os.environ.get("QIS_SKY_GOLDENS", "$QUANTUM_DEV_DATA/QIS/goldens/skyreels")
-WANOUT = os.environ.get("QIS_WAN_GOLDENS", "$QUANTUM_DEV_DATA/QIS/goldens/wan")
+def _dev_data(sub: str) -> str:
+    """`$QUANTUM_DEV_DATA/<sub>`: the root of the developer data (goldens, upstream checkpoints, converted models)."""
+    import os
+    import sys
+
+    root = os.environ.get("QUANTUM_DEV_DATA")
+    if not root:
+        sys.exit("QUANTUM_DEV_DATA is not set: set it to the folder that holds the developer data "
+                 f"(this tool needs {sub!r} below it), or pass the path explicitly")
+    return os.path.join(root, sub)
+
+
+REF = os.environ.get("QIS_SKY_REF") or _dev_data("QIS/ref/skyreels-v3")
+WEIGHTS = os.environ.get("QIS_SKY_WEIGHTS") or _dev_data("QIS/weights/skyreels")
+OUT = os.environ.get("QIS_SKY_GOLDENS") or _dev_data("QIS/goldens/skyreels")
+WANOUT = os.environ.get("QIS_WAN_GOLDENS") or _dev_data("QIS/goldens/wan")
 PRODUCER = "qis-skyreels-capture"
 REF_COMMIT = "28c771e8456341be6a213e3d1133ed1fd19bf75d"
 torch.set_num_threads(int(os.environ.get("QIS_SKY_THREADS", "8")))

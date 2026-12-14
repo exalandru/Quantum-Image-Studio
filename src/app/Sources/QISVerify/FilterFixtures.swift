@@ -3,8 +3,8 @@ import Foundation
 import QISCore
 import QISUI
 
-/// `qis-verify --filter-shots`: a fake library for `.hermes/mockups/qis-content-filter.html` on a fresh data root. The pictures are the
-/// mockup's own ordinary illustrations (`.hermes/mockups/img`, read only); three of them (the mockup's `FLAG` = 3, 8, 14) are "flagged"
+/// `qis-verify --filter-shots`: a fake library for the content-filter mockup on a fresh data root. The pictures are the
+/// mockup's own ordinary illustrations (`$QIS_VERIFY_MOCKUPS/img`, read only; the mockups are not in the repository); three of them (the mockup's `FLAG` = 3, 8, 14) are "flagged"
 /// by a FAKE classifier seam: they are put through the same `Store.holdImage` the queue calls when the engine's verdict says
 /// flagged, with their file in quarantine, so the views run the real code. No real explicit content anywhere.
 @MainActor
@@ -18,7 +18,7 @@ enum FilterFixtures {
         var heldPositions: [Int: (generationID: String, position: Int)]
     }
 
-    static var images: URL { RepoPaths.root.appendingPathComponent(".hermes/mockups/img", isDirectory: true) }
+    static var images: URL { RepoPaths.mockupsRoot.appendingPathComponent("img", isDirectory: true) }
 
     static func loadData() throws -> [[String: Any]] {
         let text = try String(contentsOf: images.appendingPathComponent("data.js"), encoding: .utf8)
